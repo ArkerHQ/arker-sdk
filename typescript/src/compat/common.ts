@@ -99,6 +99,10 @@ export function isStringRecord(value: unknown): value is Record<string, string> 
     Object.values(value).every((entry) => typeof entry === "string");
 }
 
+export function isShellEnvironmentName(value: string): boolean {
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(value);
+}
+
 export function shellQuote(value: string): string {
   if (value === "") return "''";
   if (/^[A-Za-z0-9_./:@%+=,-]+$/.test(value)) return value;

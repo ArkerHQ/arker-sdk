@@ -46,6 +46,34 @@ console.log(new TextDecoder().decode(data));
 await vm.delete();
 ```
 
+## Provider REST facades
+
+`@arker-ai/sdk/facades` exposes an experimental, bounded translation layer. It
+is not a drop-in implementation of any provider SDK. `PROVIDER_CAPABILITIES`
+marks every declared route as `implemented` or `unsupported`:
+
+| Provider | Implemented | Explicit `501` refusal |
+| --- | --- | --- |
+| E2B | JSON delete | JSON create/list/inspect; Connect process RPC; PTY WebSocket |
+| Modal | None | Sandbox and exec gRPC; PTY WebSocket |
+| Daytona | JSON command | JSON create/list/inspect/delete; PTY WebSocket |
+| Blaxel | None | JSON create/list/inspect/delete; process JSON/NDJSON; PTY WebSocket |
+
+The routes and payload fields in that bounded surface follow the corresponding
+provider client wire paths. Unknown or unrepresentable payload fields fail
+closed; the facade does not infer provider behavior or silently ignore options.
+Inventory routes are unsupported because ComputeSDK does not carry provider
+pagination cursors or the fields required by provider list and inspect DTOs.
+Blaxel process execution is unsupported because ComputeSDK does not expose the
+guest process identifier required by `ProcessResponse`.
+
+Every facade requires either `{ trusted: true }` for a listener behind an
+existing trusted boundary or an `authorize` callback that approves each
+operation and sandbox ID. Do not expose a trusted facade directly to end users.
+ComputeSDK's Arker adapter resolves inventories and volumes across the Arker
+organization associated with its API key; provider credentials and request
+metadata do not turn that privileged scope into per-user tenant isolation.
+
 ## Documentation and examples
 
 Read the [Arker documentation](https://arker.ai/docs) and browse the runnable [examples](../examples).

@@ -323,6 +323,12 @@ async function testInternalArkerProvider(): Promise<void> {
   await sandbox.runCommand("sleep 1", { timeout: 1_500 });
   const runBody = JSON.parse(fetch.calls[2]!.body!) as Record<string, unknown>;
   assert.equal(runBody.timeout, 2);
+
+  await assert.rejects(
+    () => sandbox.runCommand("true", { env: { "SAFE; touch /tmp/injected": "value" } }),
+    /Invalid environment variable name/,
+  );
+  assert.equal(fetch.calls.length, 3);
 }
 
 async function testInternalArkerProviderRequiresSource(): Promise<void> {

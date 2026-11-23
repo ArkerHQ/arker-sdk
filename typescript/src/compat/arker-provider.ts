@@ -15,7 +15,7 @@ import {
   type RunOptions,
   type VM,
 } from "../index.js";
-import { emitFinalOutput, shellQuote } from "./common.js";
+import { emitFinalOutput, isShellEnvironmentName, shellQuote } from "./common.js";
 
 export interface ArkerComputeProviderConfig extends ArkerOptions {
   source?: string;
@@ -114,6 +114,8 @@ class ArkerComputeSandbox implements SandboxInterface {
     let fullCommand = command;
 
     if (options?.env && Object.keys(options.env).length > 0) {
+      const invalidName = Object.keys(options.env).find((name) => !isShellEnvironmentName(name));
+      if (invalidName !== undefined) throw new Error(`Invalid environment variable name: ${invalidName}`);
       const envPrefix = Object.entries(options.env)
         .map(([key, value]) => `${key}=${shellQuote(String(value))}`)
         .join(" ");
