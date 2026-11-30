@@ -2935,6 +2935,40 @@ async function testAFailedDockerfileBuildDeletesTheVm(): Promise<void> {
   );
 }
 
+async function testAFailedBuildWarnsWithTheVmIdWhenCleanupNeverSucceeds(): Promise<void> {
+  const fetch = new FakeFetch();
+  fetch.addJson(
+    (method, url) => method === "POST" && url === "https://test.invalid/api/v1/fork",
+    200,
+    { vm_id: "vm_left", owner_org_id: "o", created_at: "now", public: false, state: "idle", sessions: [] },
+  );
+  fetch.addJson(
+    (method, url) => method === "POST" && url === "https://test.invalid/api/v1/vms/vm_left/runs",
+    200,
+    { stdout: "", stdout_encoding: "utf-8", stderr: "nope", stderr_encoding: "utf-8", exit_code: 1 },
+  );
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    fetch.addJson(
+      (method, url) => method === "DELETE" && url === "https://test.invalid/api/v1/vms/vm_left",
+      503,
+      { error: { code: "unavailable", message: "service temporarily unavailable" } },
+    );
+  }
+  const warnings: string[] = [];
+  const onWarning = (warning: Error) => warnings.push(warning.message);
+  process.on("warning", onWarning);
+  try {
+    await withFakeClock(() =>
+      assert.rejects(() => client(fetch).fork({ dockerfile: "FROM ubuntu\nRUN boom\n" }), BuildError),
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+  } finally {
+    process.off("warning", onWarning);
+  }
+
+  assert.ok(warnings.some((message) => message.includes("vm_left")), "a VM the build could not delete must be named");
+}
+
 testDockerfileParsingBasics();
 testDockerfileRefusalsAreNamed();
 testDockerfileShell();
@@ -2947,3 +2981,4 @@ await testBuildStepsInheritTheForkQueueingWindow();
 await testBuildStepsOmitTheWindowWhenTheForkHadNone();
 await testForkDockerfileGivesBuildStepsTheQueueingWindow();
 await testAFailedDockerfileBuildDeletesTheVm();
+await testAFailedBuildWarnsWithTheVmIdWhenCleanupNeverSucceeds();

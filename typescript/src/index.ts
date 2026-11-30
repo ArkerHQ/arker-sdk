@@ -627,8 +627,11 @@ async function deleteAfterFailedBuild(vm: VM, attempts = 3, baseDelayMs = 1000):
     try {
       await vm.delete();
       return;
-    } catch {
-      if (attempt === attempts - 1) return;
+    } catch (error) {
+      if (attempt === attempts - 1) {
+        process.emitWarning(`build failed and VM ${vm.id} could not be deleted: ${String(error)}`);
+        return;
+      }
       await new Promise((resolve) => setTimeout(resolve, baseDelayMs * (attempt + 1)));
     }
   }
