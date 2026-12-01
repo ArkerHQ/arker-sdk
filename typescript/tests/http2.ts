@@ -132,6 +132,30 @@ async function testHttp2MultiplexesConcurrentRequests(): Promise<void> {
   await shutdown(server, sessions);
 }
 
+// Node's default 64 KiB receive window makes a large body arrive one window per round
+// trip. The client must grant a large window both per stream and for the session.
+async function testHttp2GrantsALargeReceiveWindow(): Promise<void> {
+  const granted: { stream?: number; session?: number }[] = [];
+  const server = http2.createServer();
+  const sessions = trackSessions(server);
+  server.on("stream", (stream: http2.ServerHttp2Stream) => {
+    granted.push({
+      stream: stream.session?.remoteSettings.initialWindowSize,
+      session: stream.session?.state.remoteWindowSize,
+    });
+    stream.respond({ ":status": 200, "content-type": "application/json" });
+    stream.end(RUN_BODY);
+  });
+  const port = await listen(server);
+
+  await h2client(port).vm("vm_1").run("printf hi");
+
+  const window = 16 * 1024 * 1024;
+  assert.deepEqual(granted, [{ stream: window, session: window }]);
+
+  await shutdown(server, sessions);
+}
+
 async function testAbortedRequestSettlesWithoutHanging(): Promise<void> {
   let streamCount = 0;
   const server = http2.createServer();
@@ -217,6 +241,7 @@ async function testFirstHttp2MutationFailureDoesNotReplayOrDisableHttp2(): Promi
 await testHttp2HappyPath();
 await testHttp2DeclaresContentLength();
 await testHttp2MultiplexesConcurrentRequests();
+await testHttp2GrantsALargeReceiveWindow();
 await testAbortedRequestSettlesWithoutHanging();
 await testFirstHttp2MutationFailureDoesNotReplayOrDisableHttp2();
 await testHttp1MutationWorksWithoutAnEarlierRead();

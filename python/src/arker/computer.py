@@ -23,6 +23,7 @@ import threading
 import time
 import types
 import urllib.parse
+import warnings
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from importlib.resources import files as package_files
@@ -2069,8 +2070,11 @@ def _delete_after_failed_build(vm: VM, attempts: int = 3, base_delay_s: float = 
         try:
             vm.delete()
             return
-        except Exception:
+        except Exception as error:
             if attempt == attempts - 1:
+                warnings.warn(
+                    f"build failed and VM {vm.id} could not be deleted: {error}", RuntimeWarning, stacklevel=4
+                )
                 return
             time.sleep(base_delay_s * (attempt + 1))
 

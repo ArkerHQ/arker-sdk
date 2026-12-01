@@ -302,6 +302,7 @@ POOL = {
     "created_at": "2026-10-15T00:00:00Z",
     "resources_reserved": POOL_REQUEST["resources"],
     "resources_provisioned": {"vcpu": 0, "memory_mib": 0, "disk_mib": 0},
+    "resources_overcommit_factor": {},
     "commitments": [{"starts_at": "2026-10-01T00:00:00Z", "ends_at": "2026-10-02T00:00:00Z"}],
 }
 
@@ -2794,7 +2795,7 @@ def test_a_failed_build_step_deletes_the_vm_it_created(tmp_path, monkeypatch):
     assert deleted == ["vmh-fake"]
 
 
-def test_a_delete_that_fails_does_not_mask_the_build_error(tmp_path, monkeypatch):
+def test_a_delete_that_fails_warns_with_the_vm_id_and_keeps_the_build_error(tmp_path, monkeypatch):
     import arker.build as build_mod
     from arker.build import BuildError
 
@@ -2805,6 +2806,7 @@ def test_a_delete_that_fails_does_not_mask_the_build_error(tmp_path, monkeypatch
 
     arker = sdk.Arker(api_key="ark_live_test", base_url="https://test.invalid/api", retry=False)
     monkeypatch.setattr(sdk.Arker, "_fork", lambda self, options, *, base_url: fake_vm)
+    monkeypatch.setattr(sdk.time, "sleep", lambda _s: None)
 
     def failing_step(vm, steps, context_root, **kwargs):
         raise BuildError("RUN exited 1")
@@ -2814,8 +2816,9 @@ def test_a_delete_that_fails_does_not_mask_the_build_error(tmp_path, monkeypatch
     dockerfile = tmp_path / "Dockerfile"
     dockerfile.write_text("FROM ubuntu:24.04\nRUN false\n")
 
-    with pytest.raises(BuildError, match="RUN exited 1"):
+    with pytest.warns(RuntimeWarning, match="vmh-fake") as caught, pytest.raises(BuildError, match="RUN exited 1"):
         arker.fork(dockerfile=str(dockerfile))
+    assert caught[0].filename == __file__
 
 
 def _dockerfile(tmp_path) -> str:

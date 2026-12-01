@@ -7,6 +7,7 @@ import { validateHttpError, validateFileError } from "./generated/error-validato
  */
 
 import { RUN_POLL_MARGIN_MS, runPollBudgetMs } from "./internal/run-poll.js";
+import { trimSlashes, trimTrailingSlashes } from "./internal/slashes.js";
 import type { components, operations } from "./generated/api-types.js";
 
 type ApiSchema<Name extends keyof components["schemas"]> = components["schemas"][Name];
@@ -626,8 +627,11 @@ async function deleteAfterFailedBuild(vm: VM, attempts = 3, baseDelayMs = 1000):
     try {
       await vm.delete();
       return;
-    } catch {
-      if (attempt === attempts - 1) return;
+    } catch (error) {
+      if (attempt === attempts - 1) {
+        process.emitWarning(`build failed and VM ${vm.id} could not be deleted: ${String(error)}`);
+        return;
+      }
       await new Promise((resolve) => setTimeout(resolve, baseDelayMs * (attempt + 1)));
     }
   }
@@ -1293,7 +1297,7 @@ export class VM {
     const fsp = fs.promises;
 
     const localRoot = nodePath.resolve(localDir);
-    const remoteRoot = "/" + remoteDir.replace(/^\/+/, "").replace(/\/+$/, "");
+    const remoteRoot = "/" + trimSlashes(remoteDir);
 
     // 1. Authoritative remote manifest: relative path -> content hash and mode. A directory that
     //    doesn't exist yet (or an empty VM) yields {} -> everything is sent.
@@ -2036,7 +2040,7 @@ function clampPtyDimension(value: number): number {
 }
 
 function normalizeBaseUrl(baseUrl: string): string {
-  const trimmed = baseUrl.trim().replace(/\/+$/, "");
+  const trimmed = trimTrailingSlashes(baseUrl.trim());
   if (!trimmed) throw new Error("baseUrl must not be empty");
   return trimmed;
 }
@@ -2540,6 +2544,12 @@ const BUN_RUNTIME = Boolean((globalThis as unknown as {
   process?: { versions?: { bun?: string } };
 }).process?.versions?.bun);
 
+// Node advertises a 64 KiB receive window by default, so a large response body
+// drains one window per round trip. Raise it for each stream and for the session.
+// Every request reads its body as it arrives and keeps all of it, so the window
+// changes how fast a body arrives, not how much of it is held.
+const HTTP2_RECEIVE_WINDOW_BYTES = 16 * 1024 * 1024;
+
 // One HTTP/2 session per origin; concurrent requests multiplex over it as streams.
 // Protocol negotiation completes before any application request is sent. A TLS
 // handshake that selected h2 via ALPN is proof enough, a round trip before the
@@ -2551,8 +2561,11 @@ class Http2Connection {
   private readonly session: Http2Session;
 
   constructor(http2: Http2Module, origin: string) {
-    this.session = http2.connect(origin);
+    this.session = http2.connect(origin, { settings: { initialWindowSize: HTTP2_RECEIVE_WINDOW_BYTES } });
     this.session.on("error", () => {});
+    // Node has no connect option for the session window and rejects the call before
+    // the socket connects. Every request waits for "connect", so none starts before it.
+    this.session.once("connect", () => this.session.setLocalWindowSize(HTTP2_RECEIVE_WINDOW_BYTES));
     this.ready = new Promise<void>((resolve, reject) => {
       const cleanup = () => {
         clearTimeout(timeout);
