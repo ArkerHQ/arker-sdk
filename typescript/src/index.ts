@@ -2317,6 +2317,11 @@ function canRetryAgain(
 /** A policy read back (`vm.policies`) also reports fields an update refuses. */
 function withoutReadOnlyPolicyFields(policies: PolicyUpdate): PolicyUpdate {
   const { hostname: _h, mitm_domains: _m, warnings: _w, ...update } = policies as PolicyUpdate & Partial<PolicyDoc>;
+  // A policy read back masks its secrets as `***`, which a write refuses;
+  // leaving them out keeps them as they are.
+  if (update.secrets) {
+    update.secrets = Object.fromEntries(Object.entries(update.secrets).filter(([, value]) => value !== "***"));
+  }
   return update;
 }
 
