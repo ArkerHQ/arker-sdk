@@ -300,6 +300,7 @@ POOL = {
     "created_at": "2026-10-15T00:00:00Z",
     "resources_reserved": POOL_REQUEST["resources"],
     "resources_provisioned": {"vcpu": 0, "memory_mib": 0, "disk_mib": 0},
+    "resources_overcommit_factor": {},
     "commitments": [{"starts_at": "2026-10-01T00:00:00Z", "ends_at": "2026-10-02T00:00:00Z"}],
 }
 
