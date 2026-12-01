@@ -665,21 +665,21 @@ func TestListEventsSendsTheFilterAsFlatParameters(t *testing.T) {
 	var got string
 	c := twoPlane(t, reject(t, "regional"), func(w http.ResponseWriter, r *http.Request) {
 		got = r.URL.Path + "?" + r.URL.RawQuery
-		fmt.Fprint(w, `{"events":[{"id":"ev_1","action":"run","category":"compute","state":"completed","vm_id":"vm_1",`+
+		fmt.Fprint(w, `{"events":[{"id":"ev_1","action":"vm_run","category":"compute","state":"completed","vm_id":"vm_1",`+
 			`"requested_at":"2026-10-20T00:00:00Z","started_at":null,"ended_at":"2026-10-20T00:00:01Z",`+
-			`"duration_ms":1000,"actor":{"via":"arker"},"region":null,"request_id":null,"error_code":null,`+
-			`"attributes":{}}],"next_cursor":null}`)
+			`"duration_ms":1000,"actor":{"type":"api_key","api_key_id":"key_1"},"region":null,"request_id":null,"error_code":null,`+
+			`"resources_provisioned":{"vcpu":2,"memory_mib":4096,"disk_mib":10240},"resources_reserved":null,"attributes":{}}],"next_cursor":null}`)
 	})
 	exit, under := 1, int64(5000)
 	page, err := c.ListEvents(context.Background(), arker.ListEventsOptions{
 		Filter: arker.EventFilter{
 			Search:     "bad_request",
 			Category:   "compute",
-			Actions:    []string{"run", "fork"},
+			Actions:    []string{"vm_run", "vm_fork"},
 			States:     []string{"completed"},
 			VMIDs:      []string{"vm_1"},
 			Actors:     []string{"me"},
-			Via:        []string{"api", "ssh"},
+			ActorTypes: []string{"api_key", "ssh_key"},
 			ExitCode:   &exit,
 			EndedAt:    arker.TimeRange{GTE: "2026-10-20T00:00:00Z"},
 			DurationMS: arker.DurationRange{LT: &under},
@@ -691,9 +691,10 @@ func TestListEventsSendsTheFilterAsFlatParameters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "/v1/events?actions=run&actions=fork&actors=me&category=compute&duration_ms_lt=5000" +
+	want := "/v1/events?actions=vm_run&actions=vm_fork&actor_types=api_key&actor_types=ssh_key&actors=me" +
+		"&category=compute&duration_ms_lt=5000" +
 		"&ended_at_gte=2026-10-20T00%3A00%3A00Z&exit_code=1&limit=10&order=asc&order_by=ended_at" +
-		"&search=bad_request&states=completed&via=api&via=ssh&vm_ids=vm_1"
+		"&search=bad_request&states=completed&vm_ids=vm_1"
 	if got != want {
 		t.Fatalf("control plane saw %q, want %q", got, want)
 	}
@@ -701,7 +702,8 @@ func TestListEventsSendsTheFilterAsFlatParameters(t *testing.T) {
 		t.Fatalf("page = %+v", page)
 	}
 	if e := page.Events[0]; e.State != "completed" || e.Category != "compute" || e.EndedAt == nil || e.Actor == nil ||
-		e.Actor.Via != "arker" || e.Actor.ID != nil {
+		e.Actor.Type != "api_key" || e.Actor.APIKeyID != "key_1" || e.Actor.MemberEmail != "" ||
+		e.ResourcesProvisioned == nil || e.ResourcesProvisioned.VCPU != 2 || e.ResourcesReserved != nil {
 		t.Fatalf("event = %+v", e)
 	}
 }

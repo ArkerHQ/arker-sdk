@@ -23,6 +23,7 @@ import threading
 import time
 import types
 import urllib.parse
+import warnings
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from importlib.resources import files as package_files
@@ -301,7 +302,8 @@ class EventFilter(TypedDict, total=False):
     error code, attribute values or member's email. `category` is `compute`
     or `organization`, which only admins can read; without it, every event
     the caller can read. `actors` takes member emails or `me`, API key ids
-    and SSH key ids."""
+    and SSH key ids; `actor_types` takes `member`, `api_key`, `ssh_key` or
+    `arker`."""
 
     search: str
     category: str
@@ -310,7 +312,7 @@ class EventFilter(TypedDict, total=False):
     regions: list[str]
     vm_ids: list[str]
     actors: list[str]
-    via: list[str]
+    actor_types: list[str]
     request_ids: list[str]
     error_codes: list[str]
     exit_code: int
@@ -604,7 +606,7 @@ class Arker:
             regions=filter.get("regions"),
             vm_ids=filter.get("vm_ids"),
             actors=filter.get("actors"),
-            via=filter.get("via"),
+            actor_types=filter.get("actor_types"),
             request_ids=filter.get("request_ids"),
             error_codes=filter.get("error_codes"),
             exit_code=filter.get("exit_code"),
@@ -2150,8 +2152,11 @@ def _delete_after_failed_build(vm: VM, attempts: int = 3, base_delay_s: float = 
         try:
             vm.delete()
             return
-        except Exception:
+        except Exception as error:
             if attempt == attempts - 1:
+                warnings.warn(
+                    f"build failed and VM {vm.id} could not be deleted: {error}", RuntimeWarning, stacklevel=4
+                )
                 return
             time.sleep(base_delay_s * (attempt + 1))
 

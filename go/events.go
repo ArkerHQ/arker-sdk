@@ -5,31 +5,46 @@ import (
 	"strconv"
 )
 
-// EventActor is who initiated an action, and how. Via is "console", "api",
-// "ssh" or "arker"; ID is a member's email, an API key's id or an SSH key's
-// id, and nil when Arker acted.
+// EventActor is who initiated an action. Type is "member", "api_key",
+// "ssh_key" or "arker"; the field for that type is set and the others are
+// empty.
 type EventActor struct {
-	Via string  `json:"via"`
-	ID  *string `json:"id"`
+	Type        string `json:"type"`
+	MemberEmail string `json:"member_email,omitempty"`
+	APIKeyID    string `json:"api_key_id,omitempty"`
+	SSHKeyID    string `json:"ssh_key_id,omitempty"`
+}
+
+// EventResources is a size in vCPUs, memory and disk.
+type EventResources struct {
+	VCPU      int64 `json:"vcpu"`
+	MemoryMiB int64 `json:"memory_mib"`
+	DiskMiB   int64 `json:"disk_mib"`
 }
 
 // Event is one action in the organization's activity. A nil field is one
 // the action does not have, or does not have yet.
 type Event struct {
-	ID          string         `json:"id"`
-	Action      string         `json:"action"`
-	Category    string         `json:"category"` // "compute" or "organization"
-	State       string         `json:"state"`
-	VMID        *string        `json:"vm_id"`
-	RequestedAt string         `json:"requested_at"`
-	StartedAt   *string        `json:"started_at"`
-	EndedAt     *string        `json:"ended_at"`
-	DurationMS  *int64         `json:"duration_ms"`
-	Actor       *EventActor    `json:"actor"`
-	Region      *string        `json:"region"`
-	RequestID   *string        `json:"request_id"`
-	ErrorCode   *string        `json:"error_code"`
-	Attributes  map[string]any `json:"attributes"`
+	ID          string      `json:"id"`
+	Action      string      `json:"action"`
+	Category    string      `json:"category"` // "compute" or "organization"
+	State       string      `json:"state"`
+	VMID        *string     `json:"vm_id"`
+	RequestedAt string      `json:"requested_at"`
+	StartedAt   *string     `json:"started_at"`
+	EndedAt     *string     `json:"ended_at"`
+	DurationMS  *int64      `json:"duration_ms"`
+	Actor       *EventActor `json:"actor"`
+	Region      *string     `json:"region"`
+	RequestID   *string     `json:"request_id"`
+	ErrorCode   *string     `json:"error_code"`
+	// ResourcesProvisioned is the VM's size, on vm_fork, vm_update, vm_delete
+	// and vm_running.
+	ResourcesProvisioned *EventResources `json:"resources_provisioned"`
+	// ResourcesReserved is a managed pool's reservation, on pool_create and
+	// pool_update.
+	ResourcesReserved *EventResources `json:"resources_reserved"`
+	Attributes        map[string]any  `json:"attributes"`
 }
 
 // EventList is one page of events.
@@ -61,7 +76,7 @@ type EventFilter struct {
 	Regions     []string
 	VMIDs       []string
 	Actors      []string // member emails or "me", API key ids, SSH key ids
-	Via         []string // "console", "api", "ssh" or "arker"
+	ActorTypes  []string // "member", "api_key", "ssh_key" or "arker"
 	RequestIDs  []string
 	ErrorCodes  []string
 	ExitCode    *int
@@ -93,7 +108,7 @@ func (c *Client) ListEvents(ctx context.Context, opts ListEventsOptions) (*Event
 	q.each("regions", f.Regions)
 	q.each("vm_ids", f.VMIDs)
 	q.each("actors", f.Actors)
-	q.each("via", f.Via)
+	q.each("actor_types", f.ActorTypes)
 	q.each("request_ids", f.RequestIDs)
 	q.each("error_codes", f.ErrorCodes)
 	q.numPtr("exit_code", f.ExitCode)

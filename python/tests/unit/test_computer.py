@@ -300,6 +300,7 @@ POOL = {
     "created_at": "2026-10-15T00:00:00Z",
     "resources_reserved": POOL_REQUEST["resources"],
     "resources_provisioned": {"vcpu": 0, "memory_mib": 0, "disk_mib": 0},
+    "resources_overcommit_factor": {},
     "commitments": [{"starts_at": "2026-10-01T00:00:00Z", "ends_at": "2026-10-02T00:00:00Z"}],
 }
 
@@ -753,14 +754,14 @@ def test_list_events_sends_the_filter_as_flat_parameters() -> None:
         lambda method, url: (
             method == "GET"
             and url
-            == "https://control.invalid/api/v1/events?search=bad_request&category=compute&actions=run&actions=fork&states=completed&vm_ids=vm_1&actors=me&via=api&via=ssh&exit_code=1&ended_at_gte=2026-10-20T00%3A00%3A00Z&duration_ms_lt=5000&order_by=ended_at&order=asc&limit=10"
+            == "https://control.invalid/api/v1/events?search=bad_request&category=compute&actions=vm_run&actions=vm_fork&states=completed&vm_ids=vm_1&actors=me&actor_types=api_key&actor_types=ssh_key&exit_code=1&ended_at_gte=2026-10-20T00%3A00%3A00Z&duration_ms_lt=5000&order_by=ended_at&order=asc&limit=10"
         ),
         200,
         {
             "events": [
                 {
                     "id": "ev_1",
-                    "action": "run",
+                    "action": "vm_run",
                     "category": "compute",
                     "state": "completed",
                     "vm_id": "vm_1",
@@ -768,10 +769,12 @@ def test_list_events_sends_the_filter_as_flat_parameters() -> None:
                     "started_at": None,
                     "ended_at": "2026-10-20T00:00:01Z",
                     "duration_ms": 1000,
-                    "actor": {"via": "arker"},
+                    "actor": {"type": "api_key", "api_key_id": "key_1"},
                     "region": None,
                     "request_id": None,
                     "error_code": None,
+                    "resources_provisioned": {"vcpu": 2, "memory_mib": 4096, "disk_mib": 10240},
+                    "resources_reserved": None,
                     "attributes": {},
                 }
             ],
@@ -789,11 +792,11 @@ def test_list_events_sends_the_filter_as_flat_parameters() -> None:
             filter={
                 "search": "bad_request",
                 "category": "compute",
-                "actions": ["run", "fork"],
+                "actions": ["vm_run", "vm_fork"],
                 "states": ["completed"],
                 "vm_ids": ["vm_1"],
                 "actors": ["me"],
-                "via": ["api", "ssh"],
+                "actor_types": ["api_key", "ssh_key"],
                 "exit_code": 1,
                 "ended_at": {"gte": "2026-10-20T00:00:00Z"},
                 "duration_ms": {"lt": 5000},
@@ -805,7 +808,8 @@ def test_list_events_sends_the_filter_as_flat_parameters() -> None:
     assert page.next_cursor is None
     [event] = page.events
     assert event.state == "completed" and event.ended_at == "2026-10-20T00:00:01Z"
-    assert event.actor is not None and event.actor.via == "arker" and event.actor.id is None
+    assert event.actor is not None and event.actor.type == "api_key" and event.actor.api_key_id == "key_1"
+    assert event.resources_provisioned is not None and event.resources_provisioned.vcpu == 2
 
 
 def test_list_runs_uses_control_plane_and_filters() -> None:
@@ -2853,7 +2857,7 @@ def test_a_failed_build_step_deletes_the_vm_it_created(tmp_path, monkeypatch):
     assert deleted == ["vmh-fake"]
 
 
-def test_a_delete_that_fails_does_not_mask_the_build_error(tmp_path, monkeypatch):
+def test_a_delete_that_fails_warns_with_the_vm_id_and_keeps_the_build_error(tmp_path, monkeypatch):
     import arker.build as build_mod
     from arker.build import BuildError
 
@@ -2864,6 +2868,7 @@ def test_a_delete_that_fails_does_not_mask_the_build_error(tmp_path, monkeypatch
 
     arker = sdk.Arker(api_key="ark_live_test", base_url="https://test.invalid/api", retry=False)
     monkeypatch.setattr(sdk.Arker, "_fork", lambda self, options, *, base_url: fake_vm)
+    monkeypatch.setattr(sdk.time, "sleep", lambda _s: None)
 
     def failing_step(vm, steps, context_root, **kwargs):
         raise BuildError("RUN exited 1")
@@ -2873,8 +2878,9 @@ def test_a_delete_that_fails_does_not_mask_the_build_error(tmp_path, monkeypatch
     dockerfile = tmp_path / "Dockerfile"
     dockerfile.write_text("FROM ubuntu:24.04\nRUN false\n")
 
-    with pytest.raises(BuildError, match="RUN exited 1"):
+    with pytest.warns(RuntimeWarning, match="vmh-fake") as caught, pytest.raises(BuildError, match="RUN exited 1"):
         arker.fork(dockerfile=str(dockerfile))
+    assert caught[0].filename == __file__
 
 
 def _dockerfile(tmp_path) -> str:
