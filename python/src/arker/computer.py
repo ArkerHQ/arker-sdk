@@ -1926,8 +1926,14 @@ def _policy_update(policies: Any) -> Any:
         policies = {field.name: getattr(policies, field.name) for field in dataclasses.fields(policies)}
     if not isinstance(policies, dict):
         return policies
+    # A policy read back masks its secrets as ``***``, which a write refuses;
+    # leaving them out keeps them as they are.
     return {
-        key: {name: _EXPLICIT_NULL if item is None else item for name, item in value.items()}
+        key: {
+            name: _EXPLICIT_NULL if item is None else item
+            for name, item in value.items()
+            if not (key == "secrets" and item == "***")
+        }
         if key in ("rules", "secrets") and isinstance(value, dict)
         else value
         for key, value in policies.items()
