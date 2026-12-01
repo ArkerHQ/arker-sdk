@@ -247,6 +247,39 @@ func TestServerRetryableFalseBeatsTheStatus(t *testing.T) {
 	}
 }
 
+func TestMutationIsRetriedOnlyWhenItCannotRunTwice(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		key  string
+		body string
+		want int32
+	}{
+		{"no recovery", "", `{"error":{"code":"unavailable","message":"x"}}`, 1},
+		{"work unknown", "", `{"error":{"code":"unavailable","message":"x","recovery":{"work":"unknown"}}}`, 1},
+		{"not started", "", `{"error":{"code":"unavailable","message":"x","recovery":{"work":"not_started"}}}`, 4},
+		{"not an envelope", "", `upstream timed out`, 1},
+		{"idempotency key", "run-1", `{"error":{"code":"unavailable","message":"x"}}`, 4},
+		{"keyed but work unknown", "run-1", `{"error":{"code":"unavailable","message":"x","recovery":{"work":"unknown"}}}`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var n int32
+			c, done := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+				atomic.AddInt32(&n, 1)
+				w.WriteHeader(http.StatusServiceUnavailable)
+				fmt.Fprint(w, tc.body)
+			})
+			defer done()
+
+			if _, err := c.VM("vm_1").Run(context.Background(), arker.RunRequest{Command: "true", IdempotencyKey: tc.key}); err == nil {
+				t.Fatal("expected an error")
+			}
+			if got := atomic.LoadInt32(&n); got != tc.want {
+				t.Fatalf("sent %d times, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
 // ── Error shape ─────────────────────────────────────────────────────────
 
 func TestDeleteTreatsAbsentAsSuccess(t *testing.T) {
