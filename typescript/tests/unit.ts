@@ -187,6 +187,21 @@ async function testForkThroughTheControlPlaneAddressesTheVmRegion(): Promise<voi
   assert.equal(vm.baseUrl, "https://aws-us-west-2.arker.ai/api");
 }
 
+async function testRequestsNameTheSdkAndItsPackageVersion(): Promise<void> {
+  const fetch = new FakeFetch();
+  fetch.addJson((method, url) => method === "GET" && url.endsWith("/v1/whoami"), 200, {
+    org_id: "org_01",
+    org_name: "ArkerHQ",
+  });
+
+  await client(fetch).whoami();
+
+  const { version } = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
+    version: string;
+  };
+  assert.equal(fetch.calls[0]!.headers["user-agent"], `arker-ts/${version}`);
+}
+
 async function testForkPostsDirectlyToSourceVm(): Promise<void> {
   const fetch = new FakeFetch();
   // VM.fork() uses the top-level operation and supplies its own ID.
@@ -626,6 +641,36 @@ async function testRunSendsEndAfterAllSubprocessesOnlyWhenSet(): Promise<void> {
   }
 }
 
+async function testRunAppliesPoliciesWithUpdateBeforeTheCommand(): Promise<void> {
+  const fetch = new FakeFetch();
+  fetch.addJson(
+    (method, url) => method === "PATCH" && url === "https://test.invalid/api/v1/vms/vm_1",
+    200,
+    {
+      vm_id: "vm_1",
+      owner_org_id: "owner",
+      created_at: "now",
+      public: false,
+      state: "idle",
+      sessions: [],
+      resources: {},
+      network: {},
+    },
+  );
+  fetch.addJson(
+    (method, url) => method === "POST" && url === "https://test.invalid/api/v1/vms/vm_1/runs",
+    200,
+    { stdout: "", stdout_encoding: "utf-8", stderr: "", stderr_encoding: "utf-8", exit_code: 0 },
+  );
+  const policies = { secrets: { TOKEN: "value" } };
+
+  await client(fetch).vm("vm_1").run("true", { policies });
+
+  assert.deepEqual(fetch.calls.map((call) => call.method), ["PATCH", "POST"]);
+  assert.deepEqual(JSON.parse(fetch.calls[0]!.body!), { policies });
+  assert.deepEqual(JSON.parse(fetch.calls[1]!.body!), { command: "true" });
+}
+
 async function testConfiguredPlacementRoutesNamedSourcesToMainEndpoint(): Promise<void> {
   const fetch = new FakeFetch();
   fetch.addJson(
@@ -725,7 +770,7 @@ async function testWhoamiUsesControlPlane(): Promise<void> {
 // ── Pools ──────────────────────────────────────────────────────────────
 
 const POOL_REQUEST = { type: "managed" as const, platform: "icelake", resources: { vcpu: 8, memory_mib: 32768, disk_mib: 0 } };
-const POOL = { ...POOL_REQUEST, pool_id: "pool-1", name: null, region: "aws-us-west-2", provider: "aws", state: "active", reason: null, created_at: "2026-10-15T00:00:00Z", resources_reserved: POOL_REQUEST.resources, resources_provisioned: { vcpu: 0, memory_mib: 0, disk_mib: 0 }, commitments: [{ starts_at: "2026-10-01T00:00:00Z", ends_at: "2026-10-02T00:00:00Z" }] };
+const POOL = { ...POOL_REQUEST, pool_id: "pool-1", name: null, region: "aws-us-west-2", provider: "aws", state: "running", reason: null, created_at: "2026-10-15T00:00:00Z", resources_reserved: POOL_REQUEST.resources, resources_provisioned: { vcpu: 0, memory_mib: 0, disk_mib: 0 }, commitments: [{ starts_at: "2026-10-01T00:00:00Z", ends_at: "2026-10-02T00:00:00Z" }] };
 function poolClient(fetch: FakeFetch, attempts = 1): Arker {
   return new Arker({ apiKey: "k", baseUrl: "https://test.invalid/api", controlBaseUrl: "https://control.invalid/api", fetch: fetch.fetch, retry: { attempts, baseDelayMs: 1, maxDelayMs: 1, jitterMs: 0 } });
 }
@@ -1358,6 +1403,7 @@ await testSyncRunPollsBackgroundedRunToCompletion();
 await testRunPollBudgetIsUnboundedWithoutACallerTimeout();
 await testExplicitZeroReturnsAckWithoutPolling();
 await testRunSendsEndAfterAllSubprocessesOnlyWhenSet();
+await testRunAppliesPoliciesWithUpdateBeforeTheCommand();
 await testConfiguredPlacementRoutesNamedSourcesToMainEndpoint();
 testArbitraryProviderBuildsEndpoint();
 testPlacementRequiresSeparateProviderAndRegion();
@@ -3013,6 +3059,7 @@ async function testAFailedBuildWarnsWithTheVmIdWhenCleanupNeverSucceeds(): Promi
 
 testVmEndpointCasesSharedByEverySdk();
 await testForkThroughTheControlPlaneAddressesTheVmRegion();
+await testRequestsNameTheSdkAndItsPackageVersion();
 testDockerfileParsingBasics();
 testDockerfileRefusalsAreNamed();
 testDockerfileShell();
@@ -3025,4 +3072,74 @@ await testBuildStepsInheritTheForkQueueingWindow();
 await testBuildStepsOmitTheWindowWhenTheForkHadNone();
 await testForkDockerfileGivesBuildStepsTheQueueingWindow();
 await testAFailedDockerfileBuildDeletesTheVm();
+
+type RunResultFixture = {
+  name: string;
+  options: Record<string, unknown>;
+  responses: Array<{ method: string; path: string; body: unknown }>;
+  expect: Record<string, unknown>;
+};
+
+const RUN_RESULT_FIELDS: Record<string, string> = {
+  type: "type",
+  run_id: "runId",
+  session_id: "sessionId",
+  state: "state",
+  exit_code: "exitCode",
+  stdout: "stdout",
+  stderr: "stderr",
+  fail_reason: "failReason",
+};
+
+async function testRunResultsMatchTheSharedContractFixtures(): Promise<void> {
+  const fixtures = JSON.parse(
+    fs.readFileSync(new URL("../../tests/contract-fixtures/run-results.json", import.meta.url), "utf8"),
+  ) as { cases: RunResultFixture[] };
+  for (const fixture of fixtures.cases) {
+    const fetch = new FakeFetch();
+    for (const response of fixture.responses) {
+      fetch.addJson(
+        (method, url) => method === response.method && url.endsWith(response.path),
+        200,
+        response.body,
+      );
+    }
+    const result = (await client(fetch).vm("vm_1").run("true", fixture.options)) as unknown as Record<string, unknown>;
+    const actual = Object.fromEntries(
+      Object.keys(fixture.expect).map((field) => [field, result[RUN_RESULT_FIELDS[field]!]]),
+    );
+    assert.deepEqual(actual, fixture.expect, fixture.name);
+    assert.equal(fetch.calls.length, fixture.responses.length, `${fixture.name}: every recorded response is consumed`);
+  }
+}
+
+async function testRetryHintIsHonouredOnAnUnvalidatedErrorBody(): Promise<void> {
+  // A code this SDK's schema does not know yet still carries the hint.
+  const fetchImpl = new FakeFetch();
+  const getVm = (m: string, u: string) => m === "GET" && u.endsWith("/v1/vms/vm-1");
+  fetchImpl.addJson(getVm, 503, { error: { code: "unavailable", message: "busy", retry_after_seconds: 1 } });
+  fetchImpl.addJson(getVm, 200, { vm_id: "vm-1", state: "running" });
+  const arker = new Arker({
+    apiKey: "k",
+    baseUrl: "http://x",
+    fetch: fetchImpl.fetch,
+    retry: { attempts: 2, baseDelayMs: 1, jitterMs: 0 },
+  });
+  const started = Date.now();
+  await arker.getVm("vm-1");
+  assert.ok(Date.now() - started >= 950, "the one-second hint must drive the sleep");
+}
+
+async function testNonObjectSuccessBodyIsRejected(): Promise<void> {
+  const fetch = new FakeFetch();
+  fetch.addJson((m, u) => m === "GET" && u.endsWith("/v1/vms/vm-1"), 200, ["not", "an", "object"]);
+  await assert.rejects(
+    client(fetch).getVm("vm-1"),
+    (error: unknown) => error instanceof ArkerError && error.code === "internal" && error.status === 200,
+  );
+}
+
+await testRunResultsMatchTheSharedContractFixtures();
+await testRetryHintIsHonouredOnAnUnvalidatedErrorBody();
+await testNonObjectSuccessBodyIsRejected();
 await testAFailedBuildWarnsWithTheVmIdWhenCleanupNeverSucceeds();

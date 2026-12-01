@@ -6,7 +6,7 @@ import { validateHttpError, validateFileError } from "./generated/error-validato
  * Arker endpoints, or pass baseUrl directly for a custom endpoint.
  */
 
-import { runPollBudgetMs } from "./internal/run-poll.js";
+import { RUN_POLL_MARGIN_MS, runPollBudgetMs } from "./internal/run-poll.js";
 import { trimSlashes, trimTrailingSlashes } from "./internal/slashes.js";
 import type { components, operations } from "./generated/api-types.js";
 
@@ -188,6 +188,13 @@ const RETRYABLE_CODES: ReadonlySet<string> = new Set([
 const ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 export type ComputeProvider = string;
 const DEFAULT_CONTROL_BASE_URL = "https://arker.ai/api";
+// This SDK's release, sent in the User-Agent. Kept equal to package.json by a unit test.
+const SDK_VERSION = "1.3.0";
+// A browser sets its own User-Agent; only server runtimes name the SDK.
+const CLIENT_HEADERS: Readonly<Record<string, string>> =
+  typeof process !== "undefined" && process.versions?.node
+    ? { "user-agent": `arker-ts/${SDK_VERSION}` }
+    : {};
 
 type FetchLike = typeof fetch;
 type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -943,9 +950,7 @@ export class Arker {
     retryNetworkFailures?: boolean,
   ): Promise<T> {
     const url = `${baseUrl}${path}`;
-    const headers: Record<string, string> = {
-      authorization: `Bearer ${this.apiKey}`,
-    };
+    const headers: Record<string, string> = this._authHeaders();
     if (extraHeaders) {
       for (const [key, value] of Object.entries(extraHeaders)) {
         if (value !== undefined) headers[key] = value;
@@ -981,7 +986,7 @@ export class Arker {
 
   /** @internal */
   _authHeaders(): Record<string, string> {
-    return { authorization: `Bearer ${this.apiKey}` };
+    return { ...CLIENT_HEADERS, authorization: `Bearer ${this.apiKey}` };
   }
 
   /**
@@ -1089,7 +1094,7 @@ export class VM {
    * Run `command` in this VM via `POST /v1/vms/{id}/runs`.
    *
    * Synchronous by default. If the run outlives the server sync window
-   * (`time_to_background`, default 120s) the API returns a background ack
+   * (`time_to_background`, default 300s) the API returns a background ack
    * with a `run_id`; run() then transparently polls {@link getRun} until the
    * run reaches a terminal state and resolves to the completed run - so a
    * synchronous caller always receives the final result. Polling is bounded
@@ -1114,7 +1119,10 @@ export class VM {
   async run(command: string, options: RunOptions): Promise<RunResult>;
   async run(command: string, options: RunOptions = {}): Promise<RunResult> {
     rejectUnsupportedRunNetworkInputs(options);
-    const { idempotencyKey, onOutput, ...body } = options;
+    const { idempotencyKey, onOutput, policies, ...body } = options;
+    // A run's policies are set with update() first, and the command runs only
+    // once they are applied.
+    if (policies != null) await this.update({ policies });
     const headers = idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined;
     const request: RunRequest = { ...body, command };
     const response = await this._client._request<unknown>(
@@ -2228,6 +2236,7 @@ function runToCompletedResult(run: RunRecord): CompletedRunResult {
     stderrBytes: run.stderrBytes,
     exitCode: run.exit_code ?? (run.state === "completed" ? 0 : 1),
     failReason: run.fail_reason ?? null,
+    sessionId: run.session_id ?? null,
   };
 }
 
@@ -2296,6 +2305,9 @@ async function requestJson<T>(
           status,
         );
       }
+      if (!isObject(payload)) {
+        throw new ArkerError("internal", "response must be a JSON object", status);
+      }
 
       return payload as T;
     } catch (error) {
@@ -2329,6 +2341,11 @@ function canRetryAgain(
 /** A policy read back (`vm.policies`) also reports fields an update refuses. */
 function withoutReadOnlyPolicyFields(policies: PolicyUpdate): PolicyUpdate {
   const { hostname: _h, mitm_domains: _m, warnings: _w, ...update } = policies as PolicyUpdate & Partial<PolicyDoc>;
+  // A policy read back masks its secrets as `***`, which a write refuses;
+  // leaving them out keeps them as they are.
+  if (update.secrets) {
+    update.secrets = Object.fromEntries(Object.entries(update.secrets).filter(([, value]) => value !== "***"));
+  }
   return update;
 }
 
@@ -2372,8 +2389,10 @@ function retryDelay(retry: RetryConfig, attempt: number, error?: ArkerError): nu
   // The server's hint beats backoff, bounded by an explicitly configured
   // maxDelayMs - the caller's latency budget outranks the server. The DEFAULT
   // max only shapes backoff; applying it here would neuter real capacity waits.
-  const hint = error?.body && "retry_after_seconds" in error.body
-    ? wireRetryAfter(error.body.retry_after_seconds) : undefined;
+  // Read from the raw envelope: the hint is on every typed error, including
+  // codes newer than the schema this SDK validates bodies against.
+  const envelope = error?.raw ?? error?.body;
+  const hint = isObject(envelope) ? wireRetryAfter(envelope.retry_after_seconds) : undefined;
   if (hint !== undefined) {
     return Math.min(hint * 1000, retry.hintCapMs ?? Number.POSITIVE_INFINITY) + jitter(retry.jitterMs);
   }
@@ -2541,9 +2560,11 @@ function loadHttp2(): Promise<Http2Module | null> {
   })());
 }
 
-// Must exceed the server's 120s sync window, or the request is torn down just
-// as the background ack arrives and run() never gets to poll.
-const HTTP2_REQUEST_TIMEOUT_MS = 300_000;
+// The contract's longest sync window (`time_to_background`). A request must
+// outlive it, or it is torn down just as the background ack arrives and run()
+// never gets to poll.
+const MAX_TIME_TO_BACKGROUND_MS = 300_000;
+const HTTP2_REQUEST_TIMEOUT_MS = MAX_TIME_TO_BACKGROUND_MS + RUN_POLL_MARGIN_MS;
 const BUN_RUNTIME = Boolean((globalThis as unknown as {
   process?: { versions?: { bun?: string } };
 }).process?.versions?.bun);

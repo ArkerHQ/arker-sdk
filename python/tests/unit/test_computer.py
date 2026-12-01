@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import hashlib
 import json
+import re
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -331,6 +333,23 @@ def test_fork_through_the_control_plane_addresses_the_vm_region() -> None:
     assert vm.base_url == "https://aws-us-west-2.arker.ai/api"
 
 
+def test_requests_name_the_sdk_and_its_package_version() -> None:
+    t = FakeTransport()
+    t.add_json(
+        lambda method, url: method == "GET" and url.endswith("/v1/whoami"),
+        200,
+        {"org_id": "org_01", "org_name": "ArkerHQ"},
+    )
+
+    with use_transport(t):
+        sdk.Arker(api_key="ark_live_test", control_base_url="https://control.invalid/api", retry=False).whoami()
+
+    pyproject = (Path(__file__).parents[2] / "pyproject.toml").read_text()
+    version = re.search(r'^version = "([^"]+)"$', pyproject, re.MULTILINE)
+    assert version is not None
+    assert t.calls[0]["headers"]["user-agent"] == f"arker-python/{version[1]}"
+
+
 POOL_REQUEST = {
     "type": "managed",
     "platform": "icelake",
@@ -342,7 +361,7 @@ POOL = {
     "name": None,
     "region": "aws-us-west-2",
     "provider": "aws",
-    "state": "active",
+    "state": "running",
     "reason": None,
     "created_at": "2026-10-15T00:00:00Z",
     "resources_reserved": POOL_REQUEST["resources"],
@@ -990,8 +1009,23 @@ def test_removed_background_argument_is_rejected() -> None:
         client().vm("vm_1").run("sleep 999", background=True)  # type: ignore[call-arg]
 
 
-def test_run_sends_policies() -> None:
+def test_run_applies_policies_with_update_before_the_command() -> None:
     t = FakeTransport()
+    t.add_json(
+        lambda method, url: method == "PATCH" and url.endswith("/v1/vms/vm_1"),
+        200,
+        {
+            "vm_id": "vm_1",
+            "owner_org_id": "owner",
+            "created_at": "now",
+            "description": None,
+            "public": False,
+            "state": "idle",
+            "sessions": [],
+            "resources": {"vcpu": 2, "memory_mib": 1024, "disk_mib": 4096},
+            "network": {},
+        },
+    )
     t.add_json(
         lambda method, url: method == "POST" and url.endswith("/v1/vms/vm_1/runs"),
         200,
@@ -1022,10 +1056,9 @@ def test_run_sends_policies() -> None:
     with use_transport(t):
         client().vm("vm_1").run("curl https://example.com", policies=policies)
 
-    assert json.loads(t.calls[0]["body"]) == {
-        "command": "curl https://example.com",
-        "policies": policies,
-    }
+    assert [call["method"] for call in t.calls] == ["PATCH", "POST"]
+    assert json.loads(t.calls[0]["body"]) == {"policies": policies}
+    assert json.loads(t.calls[1]["body"]) == {"command": "curl https://example.com"}
 
 
 @pytest.mark.parametrize(
@@ -3129,3 +3162,99 @@ def test_pool_shell_is_refused_before_creating_session() -> None:
         with pytest.raises(ValueError, match="interactive shells"):
             vm.connect_pty()
     assert t.calls == []
+
+
+RUN_RESULT_FIXTURES = json.loads(
+    (Path(__file__).resolve().parents[3] / "tests" / "contract-fixtures" / "run-results.json").read_text()
+)["cases"]
+
+
+@pytest.mark.parametrize("case", RUN_RESULT_FIXTURES, ids=[case["name"] for case in RUN_RESULT_FIXTURES])
+def test_run_result_matches_the_shared_contract_fixture(monkeypatch, case: dict[str, Any]) -> None:
+    monkeypatch.setattr(sdk.time, "sleep", lambda _s: None)
+    t = FakeTransport()
+    for response in case["responses"]:
+        t.add_json(
+            lambda method, url, r=response: method == r["method"] and url.endswith(r["path"]),
+            200,
+            response["body"],
+        )
+
+    with use_transport(t):
+        result = client().vm("vm_1").run("true", **case["options"])
+
+    assert {field: getattr(result, field) for field in case["expect"]} == case["expect"]
+    assert not t.script, "every recorded response must be consumed"
+
+
+def test_env_values_are_trimmed(monkeypatch) -> None:
+    monkeypatch.setenv("ARKER_API_KEY", " ark_live_env\n")
+    monkeypatch.setenv("ARKER_BASE_URL", "  ")
+    monkeypatch.setenv("ARKER_PROVIDER", "provider-one ")
+    monkeypatch.setenv("ARKER_REGION", "\tregion-one")
+    arker = sdk.Arker()
+    assert arker._api_key == "ark_live_env"
+    assert arker.base_url == "https://provider-one-region-one.arker.ai/api"
+
+
+def test_request_timeout_outlives_the_longest_sync_window() -> None:
+    contract = json.loads(sdk.package_files("arker").joinpath("_openapi.json").read_text())
+    window = contract["components"]["schemas"]["RunRequest"]["properties"]["time_to_background"]
+    assert window["maximum"] == sdk.MAX_TIME_TO_BACKGROUND_S
+    assert sdk.REQUEST_TIMEOUT_S > sdk.MAX_TIME_TO_BACKGROUND_S
+
+
+def test_failed_presigned_read_raises_arker_error() -> None:
+    t = FakeTransport()
+    t.add_json(
+        lambda method, url: method == "POST" and url.endswith("/sync"),
+        200,
+        {
+            "ok": True,
+            "op": "read",
+            "path": "/home/user/big",
+            "size": 5,
+            "presigned_url": "https://s3.invalid/file",
+            "expires_in": 900,
+            "method": "GET",
+        },
+    )
+    t.add_raw(lambda method, url: method == "GET" and url == "https://s3.invalid/file", 403, b"expired")
+
+    with use_transport(t), pytest.raises(sdk.ArkerError) as excinfo:
+        client().vm("vm_1").sync("/home/user/big")
+
+    assert (excinfo.value.code, excinfo.value.status) == ("internal", 403)
+
+
+def test_sync_dir_resends_a_file_whose_permissions_changed(tmp_path, monkeypatch) -> None:
+    script = tmp_path / "run.sh"
+    script.write_bytes(b"echo hi\n")
+    script.chmod(0o755)
+    digest = hashlib.sha256(b"echo hi\n").hexdigest()
+
+    def manifest(mode: int) -> dict[str, Any]:
+        return {
+            "root": "/app",
+            "hash_algo": "sha256",
+            "entries": [{"path": "run.sh", "size": 8, "mode": 0o100000 | mode, "hash": digest}],
+            "truncated": False,
+        }
+
+    uploaded: list[list[str]] = []
+    vm = client().vm("vm_1")
+    monkeypatch.setattr(
+        vm, "_upload_and_extract_tarball", lambda changed, _root: uploaded.append([r for r, _ in changed])
+    )
+    t = FakeTransport()
+    sync = lambda method, url: method == "POST" and url.endswith("/sync")
+    t.add_json(sync, 200, manifest(0o644))
+    t.add_json(sync, 200, manifest(0o755))
+
+    with use_transport(t):
+        changed = vm.sync_dir(str(tmp_path), "/app")
+        unchanged = vm.sync_dir(str(tmp_path), "/app")
+
+    assert (changed.sent, changed.skipped) == (1, 0)
+    assert (unchanged.sent, unchanged.skipped) == (0, 1)
+    assert uploaded == [["run.sh"]]

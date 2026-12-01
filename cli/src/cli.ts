@@ -1612,7 +1612,7 @@ async function cmdPools(args: ParsedArgs, client: Arker): Promise<void> {
         const setup = "account_id" in pool.byoc
           ? `Open ${pool.byoc.setup_url} signed in to AWS account ${pool.byoc.account_id} and create the stack.`
           : `Open ${pool.byoc.setup_url} and run in project ${pool.byoc.project_id}:\n${pool.byoc.setup_command}`;
-        out(`${setup}\nThen run arker pools get ${pool.pool_id} until state is active.`);
+        out(`${setup}\nThen run arker pools get ${pool.pool_id} until state is running.`);
       }
       return;
     }

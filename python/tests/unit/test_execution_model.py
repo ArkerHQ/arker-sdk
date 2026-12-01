@@ -149,9 +149,14 @@ def test_typed_inbound_ssh_and_pty_rules_round_trip() -> None:
     assert {name: vm.policies.rules[name] for name in rules} == rules
 
 
-def test_a_policy_read_back_updates_without_its_read_only_fields() -> None:
+def test_a_policy_read_back_updates_without_its_read_only_fields_or_masked_secrets() -> None:
     payload = vm_payload("idle")
-    payload["policies"] = {**payload["policies"], "secrets": {"KEY": "***"}, "mitm_domains": ["a"], "warnings": ["w"]}
+    payload["policies"] = {
+        **payload["policies"],
+        "secrets": {"KEY": "***", "NEW": "v"},
+        "mitm_domains": ["a"],
+        "warnings": ["w"],
+    }
     t = FakeTransport()
     t.add_json(lambda m, u: m == "GET", 200, payload)
     t.add_json(lambda m, u: m == "PATCH", 200, payload)
@@ -159,7 +164,7 @@ def test_a_policy_read_back_updates_without_its_read_only_fields() -> None:
         vm = client().vm("vm_1").refresh()
         vm.update(policies=vm.policies)
     sent = json.loads(t.calls[1]["body"])["policies"]
-    assert sent == {"rules": POLICY_RULES, "secrets": {"KEY": "***"}}
+    assert sent == {"rules": POLICY_RULES, "secrets": {"NEW": "v"}}
 
 
 def test_typed_policy_surface_has_no_withdrawn_shapes() -> None:
