@@ -295,7 +295,7 @@ POOL = {
     "name": None,
     "region": "aws-us-west-2",
     "provider": "aws",
-    "state": "active",
+    "state": "running",
     "reason": None,
     "created_at": "2026-10-15T00:00:00Z",
     "resources_reserved": POOL_REQUEST["resources"],

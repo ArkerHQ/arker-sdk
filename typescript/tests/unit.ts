@@ -683,7 +683,7 @@ async function testWhoamiUsesControlPlane(): Promise<void> {
 // ── Pools ──────────────────────────────────────────────────────────────
 
 const POOL_REQUEST = { type: "managed" as const, platform: "icelake", resources: { vcpu: 8, memory_mib: 32768, disk_mib: 0 } };
-const POOL = { ...POOL_REQUEST, pool_id: "pool-1", name: null, region: "aws-us-west-2", provider: "aws", state: "active", reason: null, created_at: "2026-10-15T00:00:00Z", resources_reserved: POOL_REQUEST.resources, resources_provisioned: { vcpu: 0, memory_mib: 0, disk_mib: 0 }, commitments: [{ starts_at: "2026-10-01T00:00:00Z", ends_at: "2026-10-02T00:00:00Z" }] };
+const POOL = { ...POOL_REQUEST, pool_id: "pool-1", name: null, region: "aws-us-west-2", provider: "aws", state: "running", reason: null, created_at: "2026-10-15T00:00:00Z", resources_reserved: POOL_REQUEST.resources, resources_provisioned: { vcpu: 0, memory_mib: 0, disk_mib: 0 }, commitments: [{ starts_at: "2026-10-01T00:00:00Z", ends_at: "2026-10-02T00:00:00Z" }] };
 function poolClient(fetch: FakeFetch, attempts = 1): Arker {
   return new Arker({ apiKey: "k", baseUrl: "https://test.invalid/api", controlBaseUrl: "https://control.invalid/api", fetch: fetch.fetch, retry: { attempts, baseDelayMs: 1, maxDelayMs: 1, jitterMs: 0 } });
 }
