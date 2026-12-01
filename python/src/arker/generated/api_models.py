@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Literal, TypeAlias
 
+from arker._autoscaling import ResourcesAutoscalingUpdate
 from typing_extensions import deprecated
 
 
@@ -462,13 +463,6 @@ class DiskAutoscalingRule:
 
 @dataclass(frozen=True)
 class ResourcesAutoscaling:
-    vcpu: AutoscalingRule | None = None
-    memory_mib: AutoscalingRule | None = None
-    disk_mib: DiskAutoscalingRule | None = None
-
-
-@dataclass(frozen=True)
-class ResourcesAutoscalingUpdate:
     vcpu: AutoscalingRule | None = None
     memory_mib: AutoscalingRule | None = None
     disk_mib: DiskAutoscalingRule | None = None
