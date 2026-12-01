@@ -1,11 +1,9 @@
-import type { CreateSandboxOptions, SandboxInterface } from "computesdk";
+import type { SandboxInterface } from "computesdk";
 
 import type { FacadeOperation, ProviderFacade } from "./capabilities.js";
 
 export interface SandboxManager {
-  create(options?: CreateSandboxOptions): Promise<SandboxInterface>;
   getById(sandboxId: string): Promise<SandboxInterface | null>;
-  list(): Promise<SandboxInterface[]>;
   destroy(sandboxId: string): Promise<void>;
 }
 
@@ -23,12 +21,7 @@ export type FacadeAuthorization =
 export interface FacadeOptions {
   readonly provider: ProviderFacade;
   readonly manager: SandboxManager;
-  /**
-   * ComputeSDK's Arker volume and inventory lookups use the API key's whole
-   * organization. A facade must therefore declare a trusted boundary or make
-   * an authorization decision for every request; provider credentials alone
-   * are not tenant isolation.
-   */
+  /** Require a trusted network boundary or authorize every request. */
   readonly authorization?: FacadeAuthorization;
 }
 

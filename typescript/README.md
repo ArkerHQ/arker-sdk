@@ -48,31 +48,27 @@ await vm.delete();
 
 ## Provider REST facades
 
-`@arker-ai/sdk/facades` exposes an experimental, bounded translation layer. It
-is not a drop-in implementation of any provider SDK. `PROVIDER_CAPABILITIES`
-marks every declared route as `implemented` or `unsupported`:
+`@arker-ai/sdk/facades` is an experimental adapter for two provider-client
+operations. It is not a provider API emulator and does not support other
+provider routes.
 
-| Provider | Implemented | Explicit `501` refusal |
-| --- | --- | --- |
-| E2B | JSON delete | JSON create/list/inspect; Connect process RPC; PTY WebSocket |
-| Modal | None | Sandbox and exec gRPC; PTY WebSocket |
-| Daytona | JSON command | JSON create/list/inspect/delete; PTY WebSocket |
-| Blaxel | None | JSON create/list/inspect/delete; process JSON/NDJSON; PTY WebSocket |
+| Client | Tested version | Supported operation | HTTP route |
+| --- | --- | --- | --- |
+| `e2b` | `2.35.0` | `Sandbox.kill(id)` | `DELETE /sandboxes/:sandboxId` |
+| `@daytonaio/sdk` | `0.192.0` | `sandbox.process.executeCommand(...)` | `POST /toolbox/:sandboxId/process/execute` |
 
-The routes and payload fields in that bounded surface follow the corresponding
-provider client wire paths. Unknown or unrepresentable payload fields fail
-closed; the facade does not infer provider behavior or silently ignore options.
-Inventory routes are unsupported because ComputeSDK does not carry provider
-pagination cursors or the fields required by provider list and inspect DTOs.
-Blaxel process execution is unsupported because ComputeSDK does not expose the
-guest process identifier required by `ProcessResponse`.
+Daytona execution is synchronous. It accepts `command`, `cwd`, `envs`, and
+`timeout` (seconds), and returns `exitCode` and `result`. Unknown fields and
+query parameters are rejected. Every other path returns `404`.
+
+The tested client versions are pinned in this repository. A newer or older
+client version is not supported until its observed request and response remain
+compatible in the real-client contract tests. Treat the facade export and its
+route set as experimental and subject to change between SDK releases.
 
 Every facade requires either `{ trusted: true }` for a listener behind an
 existing trusted boundary or an `authorize` callback that approves each
 operation and sandbox ID. Do not expose a trusted facade directly to end users.
-ComputeSDK's Arker adapter resolves inventories and volumes across the Arker
-organization associated with its API key; provider credentials and request
-metadata do not turn that privileged scope into per-user tenant isolation.
 
 ## Documentation and examples
 

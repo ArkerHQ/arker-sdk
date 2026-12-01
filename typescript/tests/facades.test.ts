@@ -101,21 +101,22 @@ afterEach(async () => {
 });
 
 describe("provider capability schema", () => {
-  test("declares only truthful provider routes as implemented", () => {
-    assert.deepEqual(Object.keys(PROVIDER_CAPABILITIES).sort(), ["blaxel", "daytona", "e2b", "modal"]);
-    assert.ok(PROVIDER_CAPABILITIES.modal.routes.every((route) => route.support === "unsupported"));
-    for (const capability of Object.values(PROVIDER_CAPABILITIES)) {
-      assert.equal(capability.routes.find((route) => route.operation === "list")?.support, "unsupported");
-    }
-    assert.deepEqual(
-      PROVIDER_CAPABILITIES.daytona.routes.filter((route) => route.support === "implemented").map((route) => route.operation),
-      ["run"],
-    );
-    assert.ok(PROVIDER_CAPABILITIES.blaxel.routes.every((route) => route.support === "unsupported"));
-    assert.deepEqual(
-      PROVIDER_CAPABILITIES.e2b.routes.filter((route) => route.support === "implemented").map((route) => route.operation),
-      ["destroy"],
-    );
+  test("declares only the two verified provider routes", () => {
+    assert.deepEqual(PROVIDER_CAPABILITIES, {
+      e2b: {
+        provider: "e2b",
+        routes: [{ method: "DELETE", path: "/sandboxes/:sandboxId", operation: "destroy", protocol: "json" }],
+      },
+      daytona: {
+        provider: "daytona",
+        routes: [{
+          method: "POST",
+          path: "/toolbox/:sandboxId/process/execute",
+          operation: "run",
+          protocol: "json",
+        }],
+      },
+    });
   });
 
   test("requires a valid authorization boundary at runtime", async () => {
@@ -127,8 +128,12 @@ describe("provider capability schema", () => {
       authorization: {} as { trusted: true },
     });
 
-    assert.equal((await missing(new Request("http://facade.test/sandbox/vm", { method: "DELETE" }))).status, 403);
-    assert.equal((await malformed(new Request("http://facade.test/sandbox/vm", { method: "DELETE" }))).status, 403);
+    const request = () => new Request("http://facade.test/toolbox/vm/process/execute", {
+      method: "POST",
+      body: JSON.stringify({ command: "true" }),
+    });
+    assert.equal((await missing(request())).status, 403);
+    assert.equal((await malformed(request())).status, 403);
     assert.equal(manager.getCalls.length, 0);
   });
 
@@ -204,35 +209,21 @@ describe("provider capability schema", () => {
 });
 
 describe("fail-closed provider surfaces", () => {
-  test("returns 501 for every list route without reading organization inventory", async () => {
-    for (const provider of ["e2b", "daytona", "blaxel"] as const) {
-      const manager = new FakeManager();
-      const path = provider === "e2b" ? "/v2/sandboxes" : provider === "daytona" ? "/sandbox" : "/sandboxes";
-      const handle = createFacadeHandler({ provider, manager, authorization: trustedAuthorization });
-      const response = await handle(new Request(`http://facade.test${path}?cursor=attacker-controlled`));
-      assert.equal(response.status, 501, provider);
-      assert.equal(manager.listCalls.length, 0, provider);
-    }
-  });
+  test("does not advertise or dispatch undeclared provider routes", async () => {
+    const manager = new FakeManager();
+    const e2b = createFacadeHandler({ provider: "e2b", manager, authorization: trustedAuthorization });
+    const daytona = createFacadeHandler({ provider: "daytona", manager, authorization: trustedAuthorization });
 
-  test("refuses unrepresentable create, inspect, and delete DTOs before manager side effects", async () => {
-    for (const provider of ["daytona", "blaxel"] as const) {
-      const manager = new FakeManager();
-      const root = provider === "daytona" ? "/sandbox" : "/sandboxes";
-      const handle = createFacadeHandler({ provider, manager, authorization: trustedAuthorization });
-      const create = await handle(new Request(`http://facade.test${root}`, {
-        method: "POST",
-        body: JSON.stringify(provider === "daytona" ? { buildInfo: { dockerfileContent: "FROM ubuntu" } } : {}),
-      }));
-      const inspect = await handle(new Request(`http://facade.test${root}/vm-1`));
-      const destroy = await handle(new Request(`http://facade.test${root}/vm-1`, { method: "DELETE" }));
-      assert.equal(create.status, 501, provider);
-      assert.equal(inspect.status, 501, provider);
-      assert.equal(destroy.status, 501, provider);
-      assert.equal(manager.createCalls.length, 0, provider);
-      assert.equal(manager.getCalls.length, 0, provider);
-      assert.equal(manager.destroyCalls.length, 0, provider);
-    }
+    assert.equal((await e2b(new Request("http://facade.test/v2/sandboxes"))).status, 404);
+    assert.equal((await e2b(new Request("http://facade.test/pty"))).status, 404);
+    assert.equal((await daytona(new Request("http://facade.test/sandbox"))).status, 404);
+    assert.equal((await daytona(new Request(
+      "http://facade.test/toolbox/vm/process/pty/create-connect",
+    ))).status, 404);
+    assert.equal(manager.createCalls.length, 0);
+    assert.equal(manager.listCalls.length, 0);
+    assert.equal(manager.getCalls.length, 0);
+    assert.equal(manager.destroyCalls.length, 0);
   });
 
   test("uses a canonical authorization URL instead of the Host header", async () => {
@@ -529,25 +520,5 @@ describe("implemented lifecycle and command routes", () => {
 
     assert.equal(response.status, 413);
     assert.equal(sandbox.runCalls.length, 0);
-  });
-});
-
-describe("unsupported protocols", () => {
-  test("returns 501 without dispatching RPC, PTY, or Blaxel process requests", async () => {
-    const manager = new FakeManager();
-    manager.sandboxes.set("vm-1", new FakeSandbox("vm-1"));
-    const e2b = createFacadeHandler({ provider: "e2b", manager, authorization: trustedAuthorization });
-    const modal = createFacadeHandler({ provider: "modal", manager, authorization: trustedAuthorization });
-    const blaxel = createFacadeHandler({ provider: "blaxel", manager, authorization: trustedAuthorization });
-
-    assert.equal((await e2b(new Request("http://facade.test/process.Process/Start", { method: "POST" }))).status, 501);
-    assert.equal((await e2b(new Request("http://facade.test/pty"))).status, 501);
-    assert.equal((await modal(new Request("http://facade.test/modal.client.ModalClient/SandboxCreate", { method: "POST" }))).status, 501);
-    assert.equal((await blaxel(new Request("http://facade.test/blaxel/vm-1/process", {
-      method: "POST",
-      headers: { accept: "text/event-stream" },
-      body: JSON.stringify({ command: "true" }),
-    }))).status, 501);
-    assert.equal(manager.getCalls.length, 0);
   });
 });

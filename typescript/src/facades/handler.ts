@@ -24,11 +24,9 @@ export function createFacadeHandler(options: FacadeOptions): (request: Request) 
     try {
       const match = matchRoute(capability, request);
       if (!match) return json({ error: "not_found", message: "Unsupported provider route" }, 404);
-      if (!await authorize(options, match.route.operation, resolveSandboxId(match, request), request)) {
+      if (!await authorize(options, match.route.operation, resolveSandboxId(match), request)) {
         return authorizationDenied(options.authorization === undefined);
       }
-      if (match.route.support === "unsupported") return unsupportedResponse(options.provider, match.route);
-
       const queryFields = [...new URL(request.url).searchParams.keys()];
       if (queryFields.length > 0) {
         return json({
@@ -50,25 +48,19 @@ export function createFacadeHandler(options: FacadeOptions): (request: Request) 
 async function dispatchJson(options: FacadeOptions, match: RouteMatch, request: Request): Promise<Response> {
   const { manager, provider } = options;
   switch (match.route.operation) {
-    case "create":
-    case "list":
-    case "inspect":
-      return unsupportedResponse(provider, match.route);
     case "destroy": {
-      const sandbox = await findSandbox(options, match, request);
-      if (!sandbox) return notFound(resolveSandboxId(match, request));
+      const sandbox = await findSandbox(options, match);
+      if (!sandbox) return notFound(resolveSandboxId(match));
       await manager.destroy(sandbox.sandboxId);
       const body = destroyResponse(provider);
       return body === undefined ? new Response(null, { status: 204 }) : json(body);
     }
     case "run": {
       const command = commandOptions(provider, await requestJson(request));
-      const sandbox = await findSandbox(options, match, request);
-      if (!sandbox) return notFound(resolveSandboxId(match, request));
+      const sandbox = await findSandbox(options, match);
+      if (!sandbox) return notFound(resolveSandboxId(match));
       return runResponse(provider, sandbox, command);
     }
-    case "pty":
-      return unsupportedResponse(provider, match.route);
   }
 }
 
@@ -102,15 +94,6 @@ function authorizationDenied(missing: boolean): Response {
   }, 403);
 }
 
-function unsupportedResponse(provider: string, route: CapabilityRoute): Response {
-  const surface = route.protocol === "websocket"
-    ? "PTY translation"
-    : route.protocol === "grpc" || route.protocol === "connect"
-      ? "streaming RPC translation"
-      : `${route.operation} translation`;
-  return json({ error: "not_implemented", message: `${provider} ${surface} is not implemented` }, 501);
-}
-
 function providerErrorStatus(error: unknown): number {
   if (error !== null && typeof error === "object" && "status" in error) {
     const status = (error as { status?: unknown }).status;
@@ -120,7 +103,7 @@ function providerErrorStatus(error: unknown): number {
 }
 
 async function runResponse(
-  provider: "e2b" | "modal" | "daytona" | "blaxel",
+  provider: "e2b" | "daytona",
   sandbox: SandboxInterface,
   command: ReturnType<typeof commandOptions>,
 ): Promise<Response> {
@@ -136,9 +119,8 @@ async function runResponse(
 async function findSandbox(
   options: FacadeOptions,
   match: RouteMatch,
-  request: Request,
 ): Promise<SandboxInterface | null> {
-  const requestedId = resolveSandboxId(match, request);
+  const requestedId = resolveSandboxId(match);
   if (!requestedId) return null;
   const sandbox = await options.manager.getById(requestedId);
   if (!sandbox) return null;
@@ -148,10 +130,8 @@ async function findSandbox(
   return sandbox;
 }
 
-function resolveSandboxId(match: RouteMatch, request: Request): string | undefined {
-  if (match.sandboxId) return match.sandboxId;
-  const header = match.route.sandboxIdHeader;
-  return header ? request.headers.get(header) ?? undefined : undefined;
+function resolveSandboxId(match: RouteMatch): string | undefined {
+  return match.sandboxId;
 }
 
 function matchRoute(capability: ProviderCapability, request: Request): RouteMatch | undefined {
