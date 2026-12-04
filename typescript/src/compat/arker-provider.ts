@@ -17,6 +17,11 @@ import {
 } from "../index.js";
 import { emitFinalOutput, shellQuote } from "./common.js";
 
+// A drop-in replacement forks this golden in this region unless the
+// configuration or the environment names others.
+const DEFAULT_SOURCE = "ubuntu-small";
+const DEFAULT_PLACEMENT = { provider: "aws", region: "us-east-1" } as const;
+
 export interface ArkerComputeProviderConfig extends ArkerOptions {
   source?: string;
 }
@@ -38,7 +43,9 @@ function env(key: string): string | undefined {
 }
 
 function makeClient(config: ArkerComputeProviderConfig = {}): Arker {
-  return new Arker(config);
+  const placed =
+    config.baseUrl || config.provider || config.region || env("ARKER_BASE_URL") || env("ARKER_PROVIDER") || env("ARKER_REGION");
+  return new Arker(placed ? config : { ...DEFAULT_PLACEMENT, ...config });
 }
 
 function decode(bytes: Uint8Array): string {
@@ -193,10 +200,13 @@ export function createArkerComputeProvider(config: ArkerComputeProviderConfig = 
     sandbox: {
       create: async (options?: CreateSandboxOptions): Promise<SandboxInterface> => {
         const client = makeClient(config);
-        const source = options?.templateId || options?.snapshotId || config.source || env("ARKER_SOURCE") || env("ARKER_SOURCE_VM");
-        if (!source) {
-          throw new Error("Arker source is required; pass templateId, configure source, or set ARKER_SOURCE or ARKER_SOURCE_VM");
-        }
+        const source =
+          options?.templateId ||
+          options?.snapshotId ||
+          config.source ||
+          env("ARKER_SOURCE") ||
+          env("ARKER_SOURCE_VM") ||
+          DEFAULT_SOURCE;
         const vm = await client.fork({
           source_vm_name: source,
           ...(options?.name ? { name: options.name } : {}),
