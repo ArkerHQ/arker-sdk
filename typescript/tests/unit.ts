@@ -500,6 +500,15 @@ async function testUpdateSendsPolicies(): Promise<void> {
   assert.deepEqual(JSON.parse(fetch.calls[6]!.body!), { immutable: true });
   assert.equal(frozen.immutable, true);
   assert.equal("immutable" in JSON.parse(fetch.calls[5]!.body!), false);
+
+  // An autoscaling rule set to null turns that resource's autoscaling off.
+  fetch.addJson(isPatch, 200, vm);
+  await client(fetch).vm("vm_1").update({
+    resources_autoscaling: { vcpu: { min: 1, max: 3, target_utilization: 0.6 }, memory_mib: null },
+  });
+  assert.deepEqual(JSON.parse(fetch.calls[7]!.body!), {
+    resources_autoscaling: { vcpu: { min: 1, max: 3, target_utilization: 0.6 }, memory_mib: null },
+  });
 }
 
 async function testNestedErrorWithoutOkStillParses(): Promise<void> {

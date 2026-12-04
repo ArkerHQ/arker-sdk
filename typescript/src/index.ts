@@ -1652,8 +1652,8 @@ export class VM {
   }
 
   /**
-   * Update this VM's description, resources, SSH keys, or network policy,
-   * or make it immutable, via `PATCH /v1/vms/{id}`. Returns the updated
+   * Update this VM's description, resources, autoscaling rules, SSH keys,
+   * or network policy, or make it immutable, via `PATCH /v1/vms/{id}`. Returns the updated
    * `Vm`. A VM's pool is set when it is forked and never changes.
    *
    * Accepts either a `PatchVmRequest` or flat resource fields
@@ -1664,6 +1664,9 @@ export class VM {
    * works the same way. An ordered `policies` list instead replaces the
    * whole policy, and `{ policies: [] }` clears it to allow-all. Omit it to
    * leave the current policy unchanged.
+   * `resources_autoscaling` sets a complete rule for each resource it names
+   * and keeps the rules it does not name; `null` for a resource turns its
+   * autoscaling off.
    *
    * `{ immutable: true }` freezes the VM for good: it can still be viewed,
    * listed, forked, and deleted, but anything that changes or starts it is
@@ -1674,7 +1677,10 @@ export class VM {
     request:
       | PatchVmRequest
       | (ResourcesInput &
-          Pick<PatchVmRequest, "description" | "ssh_public_keys" | "policies" | "immutable">),
+          Pick<
+            PatchVmRequest,
+            "description" | "ssh_public_keys" | "policies" | "immutable" | "resources_autoscaling"
+          >),
   ): Promise<Vm> {
     const r = request as PatchVmRequest &
       ResourcesInput & { resources?: ResourcesInput | null };
@@ -1689,6 +1695,7 @@ export class VM {
       ssh_public_keys: r.ssh_public_keys,
       policies: r.policies && withoutReadOnlyPolicyFields(r.policies),
       immutable: r.immutable,
+      resources_autoscaling: r.resources_autoscaling,
     };
     return this._client._request("PATCH", vmPath(this.id), body, this.baseUrl);
   }
