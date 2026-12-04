@@ -45,7 +45,7 @@ function env(key: string): string | undefined {
 function makeClient(config: ArkerComputeProviderConfig = {}): Arker {
   const placed =
     config.baseUrl || config.provider || config.region || env("ARKER_BASE_URL") || env("ARKER_PROVIDER") || env("ARKER_REGION");
-  return new Arker(placed ? config : { ...DEFAULT_PLACEMENT, ...config });
+  return new Arker(placed ? config : { ...config, ...DEFAULT_PLACEMENT });
 }
 
 function decode(bytes: Uint8Array): string {
