@@ -84,6 +84,7 @@ from .generated.api_models import (
     Pool,
     PoolCommitment,
     PtyTicketResponse,
+    ResourcesAutoscalingUpdate,
     ResourcesInput,
     Run,
     RunRequest,
@@ -940,9 +941,11 @@ class VM:
         ssh_public_keys: list[str] | None = None,
         policies: PolicyUpdate | PolicyDoc | dict[str, Any] | None = None,
         immutable: bool | None = None,
+        resources_autoscaling: ResourcesAutoscalingUpdate | dict[str, Any] | None = None,
     ) -> Vm:
-        """Update this VM's description, resources, SSH keys, or network
-        policy, or make it immutable, via ``PATCH /v1/vms/{id}``. A VM's pool
+        """Update this VM's description, resources, autoscaling rules, SSH
+        keys, or network policy, or make it immutable, via
+        ``PATCH /v1/vms/{id}``. A VM's pool
         is set when it is forked and never changes.
 
         Pass an empty ``ssh_public_keys`` list to remove all authorized keys.
@@ -961,6 +964,15 @@ class VM:
                         "action": "suspend"},
                 "old": None,
             }})
+
+        ``resources_autoscaling`` sets a complete rule for each resource it
+        names and keeps the rules it does not name; ``None`` for a resource
+        turns its autoscaling off::
+
+            vm.update(resources_autoscaling={
+                "vcpu": {"min": 2, "max": 6, "target_utilization": 0.7},
+                "memory_mib": None,
+            })
 
         ``immutable=True`` freezes the VM for good: it can still be viewed,
         listed, forked, and deleted, but anything that changes or starts it is
@@ -984,6 +996,7 @@ class VM:
                 ssh_public_keys=ssh_public_keys,
                 policies=_policy_update(policies),
                 immutable=immutable,
+                resources_autoscaling=_autoscaling_update(resources_autoscaling),
             )
         else:
             body = {
@@ -992,6 +1005,7 @@ class VM:
                 "ssh_public_keys": ssh_public_keys,
                 "policies": _policy_update(policies),
                 "immutable": immutable,
+                "resources_autoscaling": _autoscaling_update(resources_autoscaling),
             }
         payload = self._client._request("PATCH", _vm_path(self.id), body, base_url=self.base_url)
         return _vm_info(payload)
@@ -1961,6 +1975,15 @@ def _policy_update(policies: Any) -> Any:
         for key, value in policies.items()
         if key not in _READ_ONLY_POLICY_FIELDS
     }
+
+
+def _autoscaling_update(rules: Any) -> Any:
+    """A ``None`` rule turns that resource's autoscaling off, so it must reach
+    the wire as ``null`` rather than be pruned like an unset field. In a
+    :class:`ResourcesAutoscalingUpdate`, ``None`` means unset."""
+    if not isinstance(rules, dict):
+        return rules
+    return {name: _EXPLICIT_NULL if rule is None else rule for name, rule in rules.items()}
 
 
 def _drop_none(value: Any) -> Any:
