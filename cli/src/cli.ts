@@ -1648,7 +1648,7 @@ function poolRequestFromArgs(args: ParsedArgs): CreatePoolRequest {
     isolation: args.flags.isolation as "vms"[] | undefined,
     byoc: {
       account_id: args.flags["account-id"] as string | undefined ?? die("--account-id is required"),
-      subnet_ids: args.flags["subnet-id"] as string[] | undefined ?? die("--subnet-id is required"),
+      subnet_ids: args.flags["subnet-id"] as string[] | undefined,
       security_group_ids: args.flags["security-group-id"] as string[] | undefined,
       instance_types: args.flags["instance-type"] as string[] | undefined,
     },
@@ -1866,7 +1866,7 @@ const OPTION_HELP: Record<string, { placeholder?: string; desc: string }> = {
   image: { placeholder: "<reference>", desc: "fork from an OCI image" },
   "idempotency-key": { placeholder: "<key>", desc: "deduplicate retries of this run request" },
   "account-id": { placeholder: "<id>", desc: "AWS account in which the pool launches workers" },
-  "subnet-id": { placeholder: "<id>", desc: "AWS worker subnet; repeatable" },
+  "subnet-id": { placeholder: "<id>", desc: "AWS worker subnet; repeatable; left out, any subnet in the region with outbound internet" },
   "security-group-id": { placeholder: "<id>", desc: "AWS worker security group; repeatable" },
   "instance-type": { placeholder: "<type>", desc: "AWS bare-metal instance type; repeat in preference order" },
   isolation: { placeholder: "<vms>", desc: "store VM snapshots in the pool's AWS account" },

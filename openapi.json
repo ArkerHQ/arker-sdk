@@ -12369,6 +12369,14 @@
         ],
         "description": "The cloud of your account. It decides the shape of `byoc`."
       },
+      "ByocAccess": {
+        "type": "string",
+        "enum": [
+          "waiting",
+          "granted"
+        ],
+        "description": "Whether Arker can act in a `byoc` pool's cloud account: `waiting` until the role or service account its setup creates lets Arker in, then `granted`."
+      },
       "AwsPoolByoc": {
         "type": "object",
         "additionalProperties": false,
@@ -12379,10 +12387,14 @@
           "instance_types",
           "role_name",
           "external_id",
-          "setup_url"
+          "setup_url",
+          "access"
         ],
         "description": "Where a `byoc` pool's workers run in your cloud account. This shape is for `provider: aws`.",
         "properties": {
+          "access": {
+            "$ref": "#/components/schemas/ByocAccess"
+          },
           "account_id": {
             "type": "string",
             "pattern": "^[0-9]{12}$",
@@ -12390,11 +12402,10 @@
           },
           "subnet_ids": {
             "type": "array",
-            "minItems": 1,
             "items": {
               "type": "string"
             },
-            "description": "Subnets the workers launch into (https://console.aws.amazon.com/vpcconsole/home#subnets:, or `aws ec2 describe-subnets`). They need outbound internet access only: a route to a NAT gateway, or to an internet gateway with public IPv4 addresses assigned on launch."
+            "description": "Subnets the workers launch into (https://console.aws.amazon.com/vpcconsole/home#subnets:, or `aws ec2 describe-subnets`). They need outbound internet access only: a route to a NAT gateway, or to an internet gateway with public IPv4 addresses assigned on launch. Empty for a pool that names none: its workers launch into any subnet of the account in the pool's region that has such a route."
           },
           "security_group_ids": {
             "type": "array",
@@ -12437,10 +12448,14 @@
           "instance_types",
           "service_account",
           "setup_url",
-          "setup_command"
+          "setup_command",
+          "access"
         ],
         "description": "Where a `byoc` pool's workers run in your cloud account. This shape is for `provider: gcp`.",
         "properties": {
+          "access": {
+            "$ref": "#/components/schemas/ByocAccess"
+          },
           "project_id": {
             "type": "string",
             "pattern": "^[a-z][a-z0-9-]{4,28}[a-z0-9]$",
@@ -12491,8 +12506,7 @@
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "account_id",
-          "subnet_ids"
+          "account_id"
         ],
         "description": "Where a `byoc` pool's workers run in your cloud account. This shape is for `provider: aws`.",
         "properties": {
@@ -12503,11 +12517,10 @@
           },
           "subnet_ids": {
             "type": "array",
-            "minItems": 1,
             "items": {
               "type": "string"
             },
-            "description": "Subnets the workers launch into (https://console.aws.amazon.com/vpcconsole/home#subnets:, or `aws ec2 describe-subnets`). They need outbound internet access only: a route to a NAT gateway, or to an internet gateway with public IPv4 addresses assigned on launch."
+            "description": "Subnets the workers launch into (https://console.aws.amazon.com/vpcconsole/home#subnets:, or `aws ec2 describe-subnets`). They need outbound internet access only: a route to a NAT gateway, or to an internet gateway with public IPv4 addresses assigned on launch. Left out or empty, every subnet of the account in the pool's region that has such a route; `security_group_ids` then cannot be named."
           },
           "security_group_ids": {
             "type": "array",
@@ -12531,8 +12544,7 @@
         "additionalProperties": false,
         "required": [
           "project_id",
-          "subnetwork",
-          "instance_types"
+          "subnetwork"
         ],
         "description": "Where a `byoc` pool's workers run in your cloud account. This shape is for `provider: gcp`.",
         "properties": {
@@ -12552,7 +12564,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Compute Engine machine types to launch, in order of preference. Required: the platform's types run from a 4-vCPU VM to a 192-vCPU metal host, so a pool names the ones it means."
+            "description": "Compute Engine machine types to launch, in order of preference. Left out, the platform's default: `c3-standard-88-lssd` for `sapphirerapids`."
           }
         }
       },
