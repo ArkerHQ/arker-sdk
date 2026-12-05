@@ -1532,8 +1532,12 @@ PoolName: TypeAlias = str | None
 ByocProvider: TypeAlias = Literal['aws', 'gcp']
 
 
+ByocAccess: TypeAlias = Literal['waiting', 'granted']
+
+
 @dataclass(frozen=True)
 class AwsPoolByoc:
+    access: ByocAccess
     account_id: str
     subnet_ids: list[str]
     security_group_ids: list[str]
@@ -1545,6 +1549,7 @@ class AwsPoolByoc:
 
 @dataclass(frozen=True)
 class GcpPoolByoc:
+    access: ByocAccess
     project_id: str
     subnetwork: str
     instance_types: list[str]
@@ -1559,7 +1564,7 @@ PoolByoc: TypeAlias = AwsPoolByoc | GcpPoolByoc
 @dataclass(frozen=True)
 class AwsCreatePoolByoc:
     account_id: str
-    subnet_ids: list[str]
+    subnet_ids: list[str] | None = None
     security_group_ids: list[str] | None = None
     instance_types: list[str] | None = None
 
@@ -1568,7 +1573,7 @@ class AwsCreatePoolByoc:
 class GcpCreatePoolByoc:
     project_id: str
     subnetwork: str
-    instance_types: list[str]
+    instance_types: list[str] | None = None
 
 
 CreatePoolByoc: TypeAlias = AwsCreatePoolByoc | GcpCreatePoolByoc

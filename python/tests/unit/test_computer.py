@@ -3111,6 +3111,7 @@ def test_pool_variants_decode_and_preserve_setup(pool_type: str) -> None:
                 "role_name": "role",
                 "external_id": "external",
                 "setup_url": "https://console.aws.amazon.com/setup",
+                "access": "granted",
             },
         )
     else:
