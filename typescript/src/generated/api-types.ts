@@ -4847,7 +4847,7 @@ export interface operations {
             query?: {
                 /** @description Window start, within the last 30 days. Defaults to an hour before `started_at_lt`. */
                 started_at_gte?: string;
-                /** @description Window end. Defaults to now. */
+                /** @description Window end. Defaults to now, or to `started_at_gte` when that is later, which gives an empty window. */
                 started_at_lt?: string;
                 /** @description Bucket width in seconds. */
                 step?: 60 | 300 | 3600;
