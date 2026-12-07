@@ -3319,11 +3319,17 @@ export interface components {
          * @enum {string}
          */
         ByocProvider: "aws" | "gcp";
+        /**
+         * @description Whether Arker can act in a `byoc` pool's cloud account: `waiting` until the role or service account its setup creates lets Arker in, then `granted`.
+         * @enum {string}
+         */
+        ByocAccess: "waiting" | "granted";
         /** @description Where a `byoc` pool's workers run in your cloud account. This shape is for `provider: aws`. */
         AwsPoolByoc: {
+            access: components["schemas"]["ByocAccess"];
             /** @description AWS account # the workers run in: `aws sts get-caller-identity --query Account --output text`. */
             account_id: string;
-            /** @description Subnets the workers launch into (https://console.aws.amazon.com/vpcconsole/home#subnets:, or `aws ec2 describe-subnets`). They need outbound internet access only: a route to a NAT gateway, or to an internet gateway with public IPv4 addresses assigned on launch. */
+            /** @description Subnets the workers launch into (https://console.aws.amazon.com/vpcconsole/home#subnets:, or `aws ec2 describe-subnets`). They need outbound internet access only: a route to a NAT gateway, or to an internet gateway with public IPv4 addresses assigned on launch. Empty for a pool that names none: its workers launch into any subnet of the account in the pool's region that has such a route. */
             subnet_ids: string[];
             /** @description Security groups for the workers (https://console.aws.amazon.com/vpcconsole/home#SecurityGroups:, or `aws ec2 describe-security-groups`). No inbound rules are needed. */
             security_group_ids: string[];
@@ -3338,6 +3344,7 @@ export interface components {
         };
         /** @description Where a `byoc` pool's workers run in your cloud account. This shape is for `provider: gcp`. */
         GcpPoolByoc: {
+            access: components["schemas"]["ByocAccess"];
             /** @description Google Cloud project ID the workers run in: `gcloud config get-value project`. */
             project_id: string;
             /** @description Subnetwork the workers launch into, in the pool's region: its name (https://console.cloud.google.com/networking/networks/list, or `gcloud compute networks subnets list`), or its full `projects/…/regions/…/subnetworks/…` path when it is shared from another project. The workers need outbound internet access only: Cloud NAT on the subnetwork's region. */
@@ -3357,8 +3364,8 @@ export interface components {
         AwsCreatePoolByoc: {
             /** @description AWS account # the workers run in: `aws sts get-caller-identity --query Account --output text`. */
             account_id: string;
-            /** @description Subnets the workers launch into (https://console.aws.amazon.com/vpcconsole/home#subnets:, or `aws ec2 describe-subnets`). They need outbound internet access only: a route to a NAT gateway, or to an internet gateway with public IPv4 addresses assigned on launch. */
-            subnet_ids: string[];
+            /** @description Subnets the workers launch into (https://console.aws.amazon.com/vpcconsole/home#subnets:, or `aws ec2 describe-subnets`). They need outbound internet access only: a route to a NAT gateway, or to an internet gateway with public IPv4 addresses assigned on launch. Left out or empty, every subnet of the account in the pool's region that has such a route; `security_group_ids` then cannot be named. */
+            subnet_ids?: string[];
             /** @description Security groups for the workers (https://console.aws.amazon.com/vpcconsole/home#SecurityGroups:, or `aws ec2 describe-security-groups`). No inbound rules are needed. */
             security_group_ids?: string[];
             /** @description AWS instance types to launch, in order of preference: bare-metal types Arker's fleet runs the pool's platform on (`aws ec2 describe-instance-type-offerings --filters Name=instance-type,Values='*.metal'`). Defaults to the platform's preferred type. */
@@ -3370,8 +3377,8 @@ export interface components {
             project_id: string;
             /** @description Subnetwork the workers launch into, in the pool's region: its name (https://console.cloud.google.com/networking/networks/list, or `gcloud compute networks subnets list`), or its full `projects/…/regions/…/subnetworks/…` path when it is shared from another project. The workers need outbound internet access only: Cloud NAT on the subnetwork's region. */
             subnetwork: string;
-            /** @description Compute Engine machine types to launch, in order of preference. Required: the platform's types run from a 4-vCPU VM to a 192-vCPU metal host, so a pool names the ones it means. */
-            instance_types: string[];
+            /** @description Compute Engine machine types to launch, in order of preference. Left out, the platform's default: `c3-standard-88-lssd` for `sapphirerapids`. */
+            instance_types?: string[];
         };
         /** @description Where a `byoc` pool's workers run in your cloud account, in the shape of the request's `provider`. */
         CreatePoolByoc: components["schemas"]["AwsCreatePoolByoc"] | components["schemas"]["GcpCreatePoolByoc"];
