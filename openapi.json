@@ -12564,7 +12564,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Compute Engine machine types to launch, in order of preference. Left out, the platform's default: `c3-standard-88-lssd` for `sapphirerapids`."
+            "description": "Compute Engine machine types to launch, in order of preference. Left out, the platform's default: `z3-highmem-192-highlssd-metal` for `sapphirerapids`, the only type a pool may name there for now."
           }
         }
       },
