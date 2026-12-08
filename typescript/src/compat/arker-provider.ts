@@ -209,19 +209,9 @@ export function createArkerComputeProvider(config: ArkerComputeProviderConfig = 
           source_vm_name: source,
           ...(options?.name ? { name: options.name } : {}),
           // `timeout` is in milliseconds. The sandbox is deleted once it has passed.
-          ...(options?.timeout !== undefined
-            ? {
-                policies: {
-                  rules: {
-                    "sandbox-timeout": {
-                      type: "schedule",
-                      after_created: Math.ceil(options.timeout / 1_000),
-                      action: "delete",
-                    },
-                  },
-                },
-              }
-            : {}),
+          ...(options?.timeout !== undefined && {
+            policies: { rules: { "sandbox-timeout": { type: "schedule", after_created: Math.ceil(options.timeout / 1_000), action: "delete" } } },
+          }),
         });
         return wrap(vm);
       },
