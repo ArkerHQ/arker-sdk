@@ -80,6 +80,7 @@ type CreatePoolRequest struct {
 	Isolation   []string         `json:"isolation,omitempty"`
 	BYOC        *CreatePoolBYOC  `json:"byoc,omitempty"`
 	// ResourcesAutoscaling and ResourcesOvercommitFactor are for BYOC pools.
+	// A new pool's rules cannot be nil.
 	ResourcesAutoscaling      AutoscalingUpdate  `json:"resources_autoscaling,omitempty"`
 	ResourcesOvercommitFactor map[string]float64 `json:"resources_overcommit_factor,omitempty"`
 }

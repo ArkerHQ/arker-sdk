@@ -1,8 +1,7 @@
 package unit
 
 import (
-	"encoding/json"
-	"os"
+	"context"
 	"reflect"
 	"slices"
 	"strings"
@@ -23,129 +22,88 @@ var requestBodies = map[string]any{
 	"createApiKey":  arker.CreateAPIKeyRequest{},
 }
 
-// Operations with a JSON body that this SDK does not encode from a request type.
-var bodyNotTyped = map[string]string{
-	"putVmPolicies":    "takes the policy document itself",
-	"sync":             "sends file bytes",
-	"createMount":      "takes the filesystem id and path as arguments",
-	"createFilesystem": "takes the name as an argument",
+// Operations whose body the SDK builds from arguments. Together, each
+// operation's calls pass every argument its methods take.
+var bodyCalls = map[string][]func(context.Context, *arker.Client) error{
+	"sync": {
+		func(ctx context.Context, c *arker.Client) error {
+			_, err := c.VM("vm_1").ReadFile(ctx, "/f")
+			return err
+		},
+		func(ctx context.Context, c *arker.Client) error {
+			return c.VM("vm_1").WriteFile(ctx, "/f", []byte("x"))
+		},
+	},
+	"createMount": {func(ctx context.Context, c *arker.Client) error {
+		_, err := c.VM("vm_1").CreateMount(ctx, "f", "/mnt")
+		return err
+	}},
+	"createFilesystem": {func(ctx context.Context, c *arker.Client) error {
+		_, err := c.CreateFilesystem(ctx, "n")
+		return err
+	}},
 }
+
+// SetPolicies sends PolicyDoc, which is also the shape the API returns and
+// carries fields a write does not take.
+var bodyNotChecked = map[string]bool{"putVmPolicies": true}
 
 // Body properties the SDK handles itself: the API refuses a Dockerfile, and
 // the SDKs build it.
 var bodyHandledInClient = map[string]string{"fork": "dockerfile"}
 
-// specBodies maps each operation with a JSON request body to its writable
-// properties, and to the subset that is not deprecated.
-func specBodies(t *testing.T) (all, current map[string][]string) {
+func TestEveryOperationWithABodyIsChecked(t *testing.T) {
+	for op, spec := range specOperations(t) {
+		_, typed := requestBodies[op]
+		_, called := bodyCalls[op]
+		if len(spec.Body) > 0 && !typed && !called && !bodyNotChecked[op] {
+			t.Errorf("%s takes a JSON body; add it to requestBodies, bodyCalls or bodyNotChecked", op)
+		}
+	}
+}
+
+// Every name a request carries is declared, and together the requests carry
+// every current property of the body.
+func checkBody(t *testing.T, op string, spec specOperation, names [][]string) {
 	t.Helper()
-	raw, err := os.ReadFile("../../../openapi.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	type schema struct {
-		Ref        string            `json:"$ref"`
-		OneOf      []schema          `json:"oneOf"`
-		Properties map[string]schema `json:"properties"`
-		ReadOnly   bool              `json:"readOnly"`
-		Deprecated bool              `json:"deprecated"`
-	}
-	var spec struct {
-		Paths      map[string]map[string]json.RawMessage `json:"paths"`
-		Components struct {
-			Schemas map[string]schema `json:"schemas"`
-		} `json:"components"`
-	}
-	if err := json.Unmarshal(raw, &spec); err != nil {
-		t.Fatal(err)
-	}
-	var properties func(schema) map[string]schema
-	properties = func(s schema) map[string]schema {
-		if s.Ref != "" {
-			return properties(spec.Components.Schemas[s.Ref[strings.LastIndex(s.Ref, "/")+1:]])
-		}
-		out := map[string]schema{}
-		for _, variant := range s.OneOf {
-			for name, p := range properties(variant) {
-				out[name] = p
-			}
-		}
-		for name, p := range s.Properties {
-			out[name] = p
-		}
-		return out
-	}
-	all, current = map[string][]string{}, map[string][]string{}
-	for _, item := range spec.Paths {
-		if strings.Contains(string(item["parameters"]), "WorkerIncarnation") {
-			continue // the pool worker protocol is spoken by workers, not by the SDK
-		}
-		for method, raw := range item {
-			var op struct {
-				OperationID string `json:"operationId"`
-				RequestBody struct {
-					Content map[string]struct {
-						Schema schema `json:"schema"`
-					} `json:"content"`
-				} `json:"requestBody"`
-			}
-			if method == "parameters" || json.Unmarshal(raw, &op) != nil {
-				continue
-			}
-			body, ok := op.RequestBody.Content["application/json"]
-			if !ok {
-				continue
-			}
-			for name, p := range properties(body.Schema) {
-				if p.ReadOnly {
-					continue
-				}
-				all[op.OperationID] = append(all[op.OperationID], name)
-				if !p.Deprecated {
-					current[op.OperationID] = append(current[op.OperationID], name)
-				}
-			}
+	carried := slices.Concat(names...)
+	for _, name := range spec.CurrentBody {
+		if !slices.Contains(carried, name) && bodyHandledInClient[op] != name {
+			t.Errorf("%s: nothing sends %q", op, name)
 		}
 	}
-	return all, current
-}
-
-func jsonFields(v any) []string {
-	var names []string
-	typ := reflect.TypeOf(v)
-	for i := range typ.NumField() {
-		name, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
-		if name != "" && name != "-" {
-			names = append(names, name)
-		}
-	}
-	return names
-}
-
-func TestEveryOperationWithABodyIsTypedOrNamed(t *testing.T) {
-	all, _ := specBodies(t)
-	for op := range all {
-		if _, ok := requestBodies[op]; !ok && bodyNotTyped[op] == "" {
-			t.Errorf("%s takes a JSON body; add its request type to requestBodies or bodyNotTyped", op)
+	for _, name := range carried {
+		if !slices.Contains(spec.Body, name) {
+			t.Errorf("%s: sends %q, which openapi.json does not declare", op, name)
 		}
 	}
 }
 
-// A request type carries every current property of its body, and nothing the
-// body does not declare.
 func TestRequestTypesMatchTheirBodies(t *testing.T) {
-	all, current := specBodies(t)
+	specs := specOperations(t)
 	for op, body := range requestBodies {
-		fields := jsonFields(body)
-		for _, name := range current[op] {
-			if !slices.Contains(fields, name) && bodyHandledInClient[op] != name {
-				t.Errorf("%s: %T has no field for %q", op, body, name)
+		var fields []string
+		typ := reflect.TypeOf(body)
+		for i := range typ.NumField() {
+			if name, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ","); name != "" && name != "-" {
+				fields = append(fields, name)
 			}
 		}
-		for _, name := range fields {
-			if !slices.Contains(all[op], name) {
-				t.Errorf("%s: %T sends %q, which openapi.json does not declare", op, body, name)
+		checkBody(t, op, specs[op], [][]string{fields})
+	}
+}
+
+func TestCallsSendEveryDeclaredBodyProperty(t *testing.T) {
+	specs := specOperations(t)
+	for op, calls := range bodyCalls {
+		var names [][]string
+		for _, call := range calls {
+			requests := capture(t, call)
+			if len(requests) != 1 {
+				t.Fatalf("%s: want one request, got %d", op, len(requests))
 			}
+			names = append(names, requests[0].body)
 		}
+		checkBody(t, op, specs[op], names)
 	}
 }

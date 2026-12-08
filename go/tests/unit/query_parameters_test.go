@@ -2,12 +2,7 @@ package unit
 
 import (
 	"context"
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
-	"os"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/ArkerHQ/arker-sdk/go"
@@ -15,72 +10,6 @@ import (
 
 // Operations with query parameters that this SDK does not call.
 var notCalled = map[string]bool{"listEvents": true, "getVmMetrics": true}
-
-// specQueryParameters maps each operation in openapi.json to the query
-// parameters it declares. A sync that adds one fails these tests until the
-// SDK sends it.
-func specQueryParameters(t *testing.T) map[string][]string {
-	t.Helper()
-	raw, err := os.ReadFile("../../../openapi.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	type parameter struct {
-		Ref  string `json:"$ref"`
-		Name string `json:"name"`
-		In   string `json:"in"`
-	}
-	var spec struct {
-		Paths      map[string]map[string]json.RawMessage `json:"paths"`
-		Components struct {
-			Parameters map[string]parameter `json:"parameters"`
-		} `json:"components"`
-	}
-	if err := json.Unmarshal(raw, &spec); err != nil {
-		t.Fatal(err)
-	}
-	resolve := func(p parameter) parameter {
-		if p.Ref != "" {
-			return spec.Components.Parameters[p.Ref[strings.LastIndex(p.Ref, "/")+1:]]
-		}
-		return p
-	}
-	found := map[string][]string{}
-	for _, item := range spec.Paths {
-		var shared []parameter
-		if raw, ok := item["parameters"]; ok {
-			if err := json.Unmarshal(raw, &shared); err != nil {
-				t.Fatal(err)
-			}
-		}
-		for method, raw := range item {
-			if method == "parameters" {
-				continue
-			}
-			var op struct {
-				OperationID string      `json:"operationId"`
-				Parameters  []parameter `json:"parameters"`
-			}
-			if err := json.Unmarshal(raw, &op); err != nil {
-				t.Fatal(err)
-			}
-			var names []string
-			workerProtocol := false
-			for _, p := range append(append([]parameter{}, shared...), op.Parameters...) {
-				// The pool worker protocol is spoken by workers, not by the SDK.
-				workerProtocol = workerProtocol || p.Ref == "#/components/parameters/WorkerIncarnation"
-				if p = resolve(p); p.In == "query" {
-					names = append(names, p.Name)
-				}
-			}
-			if len(names) > 0 && !workerProtocol {
-				slices.Sort(names)
-				found[op.OperationID] = names
-			}
-		}
-	}
-	return found
-}
 
 // Each call passes every option its method takes.
 var queryCalls = map[string]func(context.Context, *arker.Client) error{
@@ -121,8 +50,6 @@ var queryCalls = map[string]func(context.Context, *arker.Client) error{
 		_, err := c.VM("vm_1").ListSessions(ctx, arker.ListSessionsOptions{Cursor: "c", Limit: 1, State: "idle"})
 		return err
 	},
-	// The ticket is minted by the SDK, not passed in, so the header-auth path
-	// leaves it out.
 	"attachSessionPty": func(ctx context.Context, c *arker.Client) error {
 		_, err := c.VM("vm_1").ConnectPTY(ctx, arker.PTYOptions{
 			SessionID: "s1", Cols: ptr(80), Rows: ptr(24), Command: "/bin/sh", Persist: ptr(true),
@@ -134,44 +61,28 @@ var queryCalls = map[string]func(context.Context, *arker.Client) error{
 
 const ts = "2026-01-01T00:00:00Z"
 
-func ptr[T any](v T) *T { return &v }
-
 func TestEveryOperationWithQueryParametersIsCalledOrNamed(t *testing.T) {
-	for op := range specQueryParameters(t) {
-		if _, ok := queryCalls[op]; !ok && !notCalled[op] {
+	for op, spec := range specOperations(t) {
+		if _, ok := queryCalls[op]; len(spec.Query) > 0 && !ok && !notCalled[op] {
 			t.Errorf("%s declares query parameters; add it to queryCalls or notCalled", op)
 		}
 	}
 }
 
 func TestCallsSendEveryDeclaredQueryParameter(t *testing.T) {
-	declared := specQueryParameters(t)
+	declared := specOperations(t)
 	for op, call := range queryCalls {
 		t.Run(op, func(t *testing.T) {
-			var sent []string
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				for key := range r.URL.Query() {
-					sent = append(sent, key)
-				}
-				w.WriteHeader(http.StatusTeapot)
-			}))
-			defer server.Close()
-			client, err := arker.New(arker.Options{
-				APIKey: "k", BaseURL: server.URL, ControlBaseURL: server.URL, Retry: &arker.Retry{Attempts: 1},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(declared[op]) == 0 {
-				t.Fatalf("%s is not an operation with query parameters in openapi.json", op)
-			}
-			_ = call(context.Background(), client)
-			want := slices.DeleteFunc(slices.Clone(declared[op]), func(name string) bool {
+			// The ticket is minted by the SDK, not passed in.
+			want := slices.DeleteFunc(slices.Clone(declared[op].Query), func(name string) bool {
 				return op == "attachSessionPty" && name == "ticket"
 			})
-			slices.Sort(sent)
-			if !slices.Equal(sent, want) {
-				t.Errorf("sent %v, openapi.json declares %v", sent, want)
+			if len(want) == 0 {
+				t.Fatalf("%s is not an operation with query parameters in openapi.json", op)
+			}
+			requests := capture(t, call)
+			if len(requests) != 1 || !slices.Equal(requests[0].query, want) {
+				t.Errorf("sent %v, openapi.json declares %v", requests, want)
 			}
 		})
 	}
