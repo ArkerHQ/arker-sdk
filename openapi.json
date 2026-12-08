@@ -791,7 +791,7 @@
             "in": "query",
             "name": "started_at_lt",
             "required": false,
-            "description": "Window end. Defaults to now.",
+            "description": "Window end. Defaults to now, or to `started_at_gte` when that is later, which gives an empty window.",
             "schema": {
               "type": "string",
               "format": "date-time"
