@@ -541,10 +541,15 @@ export interface PtyConnectOptions {
   /** Defaults to the backend's persistent detach semantics. */
   persist?: boolean;
   /**
-   * Auto-cancel the PTY run after this many seconds with no terminal I/O. When
-   * the window elapses the server completes the underlying run and DESTROYS the
-   * shell (not just a detach) - a reconnect to the same `sessionId` starts
-   * fresh. Unset (default) means no auto-cancel.
+   * Destroy the PTY after this many seconds with no terminal input or output.
+   * Unset or zero disables it. Not with `cancelTtlSecs`.
+   */
+  idleTimeout?: number;
+  /**
+   * Prefer `idleTimeout`. Auto-cancel the PTY run after this many seconds with
+   * no terminal I/O. When the window elapses the server completes the
+   * underlying run and DESTROYS the shell (not just a detach) - a reconnect to
+   * the same `sessionId` starts fresh. Unset (default) means no auto-cancel.
    */
   cancelTtlSecs?: number;
   /** @internal Test/runtime override for browser-ticket vs Node-header auth. */
@@ -1828,6 +1833,7 @@ export class VM {
       rows: options.rows,
       command: options.command,
       persist: options.persist,
+      idle_timeout: options.idleTimeout,
       cancel_ttl_secs:
         options.cancelTtlSecs && options.cancelTtlSecs > 0
           ? Math.floor(options.cancelTtlSecs)
@@ -1866,7 +1872,7 @@ function buildPtyWebSocketUrl(
   baseUrl: string,
   vmId: string,
   sessionId: string,
-  params: { cols?: number; rows?: number; command?: string; persist?: boolean; cancel_ttl_secs?: number; ticket?: string },
+  params: ApiQuery<"attachSessionPty">,
 ): string {
   const url = new URL(`${normalizeBaseUrl(baseUrl)}${vmPath(vmId)}/sessions/${pathSegment(sessionId)}/pty`);
   if (url.protocol === "https:") url.protocol = "wss:";

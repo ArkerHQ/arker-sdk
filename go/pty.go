@@ -25,7 +25,8 @@ type PTYOptions struct {
 	Cols, Rows    *int
 	Command       string
 	Persist       *bool
-	CancelTTLSecs *int
+	IdleTimeout   *int // seconds without input or output before the PTY is destroyed; 0 disables
+	CancelTTLSecs *int // prefer IdleTimeout
 
 	// Env is applied when a session is created; it wins over the plain
 	// defaults, so a caller can override just TERM and keep the rest. Ignored
@@ -99,6 +100,7 @@ func (v *VM) ConnectPTY(ctx context.Context, opts PTYOptions) (*PTY, error) {
 	q.numPtr("rows", clampDim(opts.Rows))
 	q.str("command", opts.Command)
 	q.boolPtr("persist", opts.Persist)
+	q.numPtr("idle_timeout", opts.IdleTimeout)
 	if opts.CancelTTLSecs != nil && *opts.CancelTTLSecs > 0 {
 		q.num("cancel_ttl_secs", *opts.CancelTTLSecs)
 	}
