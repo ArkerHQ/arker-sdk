@@ -16,12 +16,13 @@ function specQueryParameters(): Map<string, string[]> {
   const resolve = (p: Parameter): Parameter =>
     p.$ref ? spec.components.parameters[p.$ref.split('/').pop()!] : p;
   const found = new Map<string, string[]>();
-  for (const [path, item] of Object.entries<Record<string, any>>(spec.paths)) {
-    // The pool worker protocol is spoken by workers, not by the SDK.
-    if (path.includes('/workers/')) continue;
+  for (const item of Object.values<Record<string, any>>(spec.paths)) {
     for (const [method, operation] of Object.entries<any>(item)) {
       if (method === 'parameters') continue;
-      const names = [...(item.parameters ?? []), ...(operation.parameters ?? [])]
+      const raw: Parameter[] = [...(item.parameters ?? []), ...(operation.parameters ?? [])];
+      // The pool worker protocol is spoken by workers, not by the SDK.
+      if (raw.some((p) => p.$ref === '#/components/parameters/WorkerIncarnation')) continue;
+      const names = raw
         .map(resolve)
         .filter((p) => p.in === 'query')
         .map((p) => p.name);

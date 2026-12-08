@@ -22,6 +22,7 @@ T = "2026-01-01T00:00:00Z"
 
 # Operations with query parameters that this SDK does not call.
 NOT_CALLED = {"listEvents", "getVmMetrics"}
+WORKER_PROTOCOL = {"$ref": "#/components/parameters/WorkerIncarnation"}
 
 
 def spec_query_parameters() -> dict[str, set[str]]:
@@ -30,15 +31,15 @@ def spec_query_parameters() -> dict[str, set[str]]:
         return SPEC["components"]["parameters"][ref.rsplit("/", 1)[-1]] if ref else parameter
 
     found: dict[str, set[str]] = {}
-    for path, item in SPEC["paths"].items():
-        # The pool worker protocol is spoken by workers, not by the SDK.
-        if "/workers/" in path:
-            continue
+    for item in SPEC["paths"].values():
         for method, operation in item.items():
             if method == "parameters":
                 continue
-            parameters = map(resolve, item.get("parameters", []) + operation.get("parameters", []))
-            names = {p["name"] for p in parameters if p["in"] == "query"}
+            raw = item.get("parameters", []) + operation.get("parameters", [])
+            # The pool worker protocol is spoken by workers, not by the SDK.
+            if WORKER_PROTOCOL in raw:
+                continue
+            names = {p["name"] for p in map(resolve, raw) if p["in"] == "query"}
             if names:
                 found[operation["operationId"]] = names
     return found
@@ -63,10 +64,6 @@ def capture(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(sdk, "Pty", open_pty)
     with pytest.raises(Sent) as sent:
         yield sent
-
-
-def vm(client: sdk.Arker) -> sdk.VM:
-    return client.vm("vm_1")
 
 
 # Each call passes every option its method takes.
@@ -104,13 +101,13 @@ CALLS: dict[str, Callable[[sdk.Arker], object]] = {
     ),
     "listFilesystems": lambda c: c.list_filesystems(cursor="c", limit=1, name_prefix="n"),
     "listPools": lambda c: c.list_pools(cursor="c", limit=1),
-    "listMounts": lambda c: vm(c).list_mounts(cursor="c", limit=1, filesystem_id="f"),
-    "listRuns": lambda c: vm(c).list_runs(
+    "listMounts": lambda c: c.vm("vm_1").list_mounts(cursor="c", limit=1, filesystem_id="f"),
+    "listRuns": lambda c: c.vm("vm_1").list_runs(
         cursor="c", limit=1, state="running", started_after=T, started_before=T, completed_after=T
     ),
-    "listSessions": lambda c: vm(c).list_sessions(cursor="c", limit=1, state="idle"),
+    "listSessions": lambda c: c.vm("vm_1").list_sessions(cursor="c", limit=1, state="idle"),
     # The ticket is minted by the SDK, not passed in.
-    "attachSessionPty": lambda c: vm(c).connect_pty(
+    "attachSessionPty": lambda c: c.vm("vm_1").connect_pty(
         session_id="s1",
         cols=80,
         rows=24,

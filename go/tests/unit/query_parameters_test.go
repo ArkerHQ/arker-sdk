@@ -46,11 +46,7 @@ func specQueryParameters(t *testing.T) map[string][]string {
 		return p
 	}
 	found := map[string][]string{}
-	for path, item := range spec.Paths {
-		// The pool worker protocol is spoken by workers, not by the SDK.
-		if strings.Contains(path, "/workers/") {
-			continue
-		}
+	for _, item := range spec.Paths {
 		var shared []parameter
 		if raw, ok := item["parameters"]; ok {
 			if err := json.Unmarshal(raw, &shared); err != nil {
@@ -69,12 +65,15 @@ func specQueryParameters(t *testing.T) map[string][]string {
 				t.Fatal(err)
 			}
 			var names []string
+			workerProtocol := false
 			for _, p := range append(append([]parameter{}, shared...), op.Parameters...) {
+				// The pool worker protocol is spoken by workers, not by the SDK.
+				workerProtocol = workerProtocol || p.Ref == "#/components/parameters/WorkerIncarnation"
 				if p = resolve(p); p.In == "query" {
 					names = append(names, p.Name)
 				}
 			}
-			if len(names) > 0 {
+			if len(names) > 0 && !workerProtocol {
 				slices.Sort(names)
 				found[op.OperationID] = names
 			}
@@ -162,6 +161,9 @@ func TestCallsSendEveryDeclaredQueryParameter(t *testing.T) {
 			})
 			if err != nil {
 				t.Fatal(err)
+			}
+			if len(declared[op]) == 0 {
+				t.Fatalf("%s is not an operation with query parameters in openapi.json", op)
 			}
 			_ = call(context.Background(), client)
 			want := slices.DeleteFunc(slices.Clone(declared[op]), func(name string) bool {
