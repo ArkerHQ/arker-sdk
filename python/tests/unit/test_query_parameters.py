@@ -1,4 +1,4 @@
-"""Each SDK call sends every query parameter openapi.json declares for it.
+"""Each SDK call sends every current query parameter openapi.json declares for it, and no deprecated one.
 
 A sync that adds a parameter fails here until the method takes it, so the
 SDK cannot quietly lag its contract.
@@ -39,7 +39,7 @@ def spec_query_parameters() -> dict[str, set[str]]:
             # The pool worker protocol is spoken by workers, not by the SDK.
             if WORKER_PROTOCOL in raw:
                 continue
-            names = {p["name"] for p in map(resolve, raw) if p["in"] == "query"}
+            names = {p["name"] for p in map(resolve, raw) if p["in"] == "query" and not p.get("deprecated")}
             if names:
                 found[operation["operationId"]] = names
     return found
@@ -114,7 +114,6 @@ CALLS: dict[str, Callable[[sdk.Arker], object]] = {
         command="/bin/sh",
         persist=True,
         idle_timeout=60,
-        cancel_ttl_secs=60,
         use_ticket=False,
     ),
 }

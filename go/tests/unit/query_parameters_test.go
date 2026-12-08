@@ -26,9 +26,10 @@ func specQueryParameters(t *testing.T) map[string][]string {
 		t.Fatal(err)
 	}
 	type parameter struct {
-		Ref  string `json:"$ref"`
-		Name string `json:"name"`
-		In   string `json:"in"`
+		Ref        string `json:"$ref"`
+		Name       string `json:"name"`
+		In         string `json:"in"`
+		Deprecated bool   `json:"deprecated"`
 	}
 	var spec struct {
 		Paths      map[string]map[string]json.RawMessage `json:"paths"`
@@ -69,7 +70,7 @@ func specQueryParameters(t *testing.T) map[string][]string {
 			for _, p := range append(append([]parameter{}, shared...), op.Parameters...) {
 				// The pool worker protocol is spoken by workers, not by the SDK.
 				workerProtocol = workerProtocol || p.Ref == "#/components/parameters/WorkerIncarnation"
-				if p = resolve(p); p.In == "query" {
+				if p = resolve(p); p.In == "query" && !p.Deprecated {
 					names = append(names, p.Name)
 				}
 			}
@@ -126,7 +127,7 @@ var queryCalls = map[string]func(context.Context, *arker.Client) error{
 	"attachSessionPty": func(ctx context.Context, c *arker.Client) error {
 		_, err := c.VM("vm_1").ConnectPTY(ctx, arker.PTYOptions{
 			SessionID: "s1", Cols: ptr(80), Rows: ptr(24), Command: "/bin/sh", Persist: ptr(true),
-			IdleTimeout: ptr(60), CancelTTLSecs: ptr(60), UseTicket: ptr(false),
+			IdleTimeout: ptr(60), UseTicket: ptr(false),
 		})
 		return err
 	},

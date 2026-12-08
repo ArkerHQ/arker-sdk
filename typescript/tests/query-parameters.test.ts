@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { Arker } from '../src/index';
 
-type Parameter = { $ref?: string; name: string; in: string };
+type Parameter = { $ref?: string; name: string; in: string; deprecated?: boolean };
 const spec = JSON.parse(fs.readFileSync(new URL('../../openapi.json', import.meta.url), 'utf8'));
 
 // Operations with query parameters that this SDK does not call.
@@ -24,7 +24,7 @@ function specQueryParameters(): Map<string, string[]> {
       if (raw.some((p) => p.$ref === '#/components/parameters/WorkerIncarnation')) continue;
       const names = raw
         .map(resolve)
-        .filter((p) => p.in === 'query')
+        .filter((p) => p.in === 'query' && !p.deprecated)
         .map((p) => p.name);
       if (names.length > 0) found.set(operation.operationId, names.sort());
     }
@@ -54,7 +54,7 @@ const calls: Record<string, (c: Arker) => Promise<unknown>> = {
   // The ticket is minted by the SDK, not passed in, so the header-auth path
   // leaves it out.
   attachSessionPty: (c) => c.vm('vm_1').connectPty({
-    sessionId: 's1', cols: 80, rows: 24, command: '/bin/sh', persist: true, idleTimeout: 60, cancelTtlSecs: 60,
+    sessionId: 's1', cols: 80, rows: 24, command: '/bin/sh', persist: true, idleTimeout: 60,
     useTicket: false,
     webSocketFactory: (url) => {
       sent.push(url);
