@@ -5979,6 +5979,9 @@
               "null"
             ],
             "minItems": 1,
+            "contains": {
+              "const": "disk"
+            },
             "items": {
               "type": "string",
               "enum": [
