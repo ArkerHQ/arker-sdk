@@ -17,7 +17,7 @@ import (
 
 // specOperation is what the SDK must send for one operation in openapi.json.
 type specOperation struct {
-	Query []string // sorted
+	Query []string // sorted, without deprecated parameters
 	// Writable body properties, and the subset that is not deprecated.
 	Body, CurrentBody []string
 }
@@ -31,9 +31,10 @@ func specOperations(t *testing.T) map[string]specOperation {
 		t.Fatal(err)
 	}
 	type parameter struct {
-		Ref  string `json:"$ref"`
-		Name string `json:"name"`
-		In   string `json:"in"`
+		Ref        string `json:"$ref"`
+		Name       string `json:"name"`
+		In         string `json:"in"`
+		Deprecated bool   `json:"deprecated"`
 	}
 	type schema struct {
 		Ref        string            `json:"$ref"`
@@ -96,7 +97,7 @@ func specOperations(t *testing.T) map[string]specOperation {
 				if p.Ref != "" {
 					p = spec.Components.Parameters[refName(p.Ref)]
 				}
-				if p.In == "query" {
+				if p.In == "query" && !p.Deprecated {
 					out.Query = append(out.Query, p.Name)
 				}
 			}

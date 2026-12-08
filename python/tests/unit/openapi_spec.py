@@ -54,7 +54,11 @@ def spec_operations() -> dict[str, Operation]:
                 if not p.get("readOnly")
             }
             found[operation["operationId"]] = Operation(
-                query={p["name"] for p in (_resolve(p, "parameters") for p in raw) if p["in"] == "query"},
+                query={
+                    p["name"]
+                    for p in (_resolve(p, "parameters") for p in raw)
+                    if p["in"] == "query" and not p.get("deprecated")
+                },
                 body=set(body),
                 current_body={name for name, p in body.items() if not p.get("deprecated")},
             )

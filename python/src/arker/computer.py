@@ -1450,7 +1450,6 @@ class VM:
         command: str | None = None,
         persist: bool | None = None,
         idle_timeout: int | None = None,
-        cancel_ttl_secs: int | None = None,
         on_close: Callable[[Pty.CloseEvent], None] | None = None,
         on_error: Callable[[Exception], None] | None = None,
         use_ticket: bool = True,
@@ -1498,7 +1497,6 @@ class VM:
             "command": command,
             "persist": persist,
             "idle_timeout": idle_timeout,
-            "cancel_ttl_secs": int(cancel_ttl_secs) if cancel_ttl_secs and cancel_ttl_secs > 0 else None,
         }
 
         ticket: str | None = None

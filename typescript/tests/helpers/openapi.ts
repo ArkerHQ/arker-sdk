@@ -7,6 +7,7 @@ type Node = {
   $ref?: string;
   name?: string;
   in?: string;
+  deprecated?: boolean;
   oneOf?: Node[];
   properties?: Record<string, Node & { readOnly?: boolean; deprecated?: boolean }>;
 };
@@ -34,7 +35,7 @@ export function specOperations(): Map<string, Operation> {
       const schema = operation.requestBody?.content?.['application/json']?.schema;
       const body = Object.entries(schema ? properties(schema) : {}).filter(([, p]) => !p.readOnly);
       found.set(operation.operationId, {
-        query: raw.map((p) => resolve(p, 'parameters')).filter((p) => p.in === 'query').map((p) => p.name!).sort(),
+        query: raw.map((p) => resolve(p, 'parameters')).filter((p) => p.in === 'query' && !p.deprecated).map((p) => p.name!).sort(),
         body: body.map(([name]) => name),
         currentBody: body.filter(([, p]) => !p.deprecated).map(([name]) => name),
       });

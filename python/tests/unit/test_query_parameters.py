@@ -67,7 +67,6 @@ CALLS: dict[str, Callable[[sdk.Arker], object]] = {
         command="/bin/sh",
         persist=True,
         idle_timeout=60,
-        cancel_ttl_secs=60,
         use_ticket=False,
     ),
 }

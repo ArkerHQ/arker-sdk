@@ -53,7 +53,7 @@ var queryCalls = map[string]func(context.Context, *arker.Client) error{
 	"attachSessionPty": func(ctx context.Context, c *arker.Client) error {
 		_, err := c.VM("vm_1").ConnectPTY(ctx, arker.PTYOptions{
 			SessionID: "s1", Cols: ptr(80), Rows: ptr(24), Command: "/bin/sh", Persist: ptr(true),
-			IdleTimeout: ptr(60), CancelTTLSecs: ptr(60), UseTicket: ptr(false),
+			IdleTimeout: ptr(60), UseTicket: ptr(false),
 		})
 		return err
 	},

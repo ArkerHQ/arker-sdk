@@ -542,16 +542,9 @@ export interface PtyConnectOptions {
   persist?: boolean;
   /**
    * Destroy the PTY after this many seconds with no terminal input or output.
-   * Unset or zero disables it. Not with `cancelTtlSecs`.
+   * Unset or zero disables it.
    */
   idleTimeout?: number;
-  /**
-   * Prefer `idleTimeout`. Auto-cancel the PTY run after this many seconds with
-   * no terminal I/O. When the window elapses the server completes the
-   * underlying run and DESTROYS the shell (not just a detach) - a reconnect to
-   * the same `sessionId` starts fresh. Unset (default) means no auto-cancel.
-   */
-  cancelTtlSecs?: number;
   /** @internal Test/runtime override for browser-ticket vs Node-header auth. */
   useTicket?: boolean;
   /** @internal Test/runtime override for WebSocket construction. */
@@ -1834,10 +1827,6 @@ export class VM {
       command: options.command,
       persist: options.persist,
       idle_timeout: options.idleTimeout,
-      cancel_ttl_secs:
-        options.cancelTtlSecs && options.cancelTtlSecs > 0
-          ? Math.floor(options.cancelTtlSecs)
-          : undefined,
     };
     let ticket: string | undefined;
     if (useTicket) {
