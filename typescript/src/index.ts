@@ -1662,8 +1662,9 @@ export class VM {
    * `policies` changes the VM's network policy: `rules` writes each rule by
    * id (`null` removes one) and keeps the rules it does not name; `secrets`
    * works the same way. An ordered `policies` list instead replaces the
-   * whole policy, and `{ policies: [] }` clears it to allow-all. Omit it to
-   * leave the current policy unchanged.
+   * network rules and keeps schedule rules, and `{ policies: [] }` removes
+   * every network rule, which allows all traffic. Omit it to leave the
+   * current policy unchanged.
    *
    * `{ immutable: true }` freezes the VM for good: it can still be viewed,
    * listed, forked, and deleted, but anything that changes or starts it is
@@ -1705,7 +1706,10 @@ export class VM {
   }
 
   /**
-   * Replace this VM's network policy with `doc`. The response is the stored
+   * Replace this VM's network rules with the ordered list in `doc`. Schedule
+   * rules are kept, and so are secrets `doc` does not name. An empty doc
+   * removes every network rule, which allows all traffic. To change rules by
+   * id, use `update({ policies: { rules } })`. The response is the stored
    * policy document, including response-only hostname and warning fields.
    *
    *     await vm.setPolicies({

@@ -1994,8 +1994,8 @@ const COMMAND_HELP: Record<string, CommandHelp> = {
   },
   policies: {
     synopsis: ["arker policies <get|set> <vm_id> [flags]"],
-    summary: "Read or replace a VM's policy document.",
-    subs: { get: "show the current policy document", set: "replace it (use --file)" },
+    summary: "Read a VM's policy document, or replace its network rules.",
+    subs: { get: "show the current policy document", set: "replace its network rules (use --file)" },
   },
   pools: {
     synopsis: [

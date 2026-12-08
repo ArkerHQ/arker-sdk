@@ -953,8 +953,9 @@ class VM:
         ``policies`` changes the VM's network policy: ``rules`` writes each
         rule by id (``None`` removes one) and keeps the rules it does not
         name; ``secrets`` works the same way. An ordered ``policies`` list
-        instead replaces the whole policy, and ``{"policies": []}`` clears it
-        to allow-all. Omit it to leave the current policy unchanged::
+        instead replaces the network rules and keeps schedule rules, and
+        ``{"policies": []}`` removes every network rule, which allows all
+        traffic. Omit it to leave the current policy unchanged::
 
             vm.update(policies={"rules": {
                 "nap": {"type": "schedule", "after_last_running_start": 600,
@@ -1006,9 +1007,11 @@ class VM:
         return _decode_model(PolicyDoc, payload)
 
     def set_policies(self, doc: PolicyDoc | dict[str, Any]) -> PolicyDoc:
-        """Replace this VM's network policy with ``doc`` via
-        ``PUT /v1/vms/{id}/policies``. An empty
-        doc (``{}`` or ``{"policies": []}``) clears the policy to allow-all.
+        """Replace this VM's network rules with the ordered list in ``doc`` via
+        ``PUT /v1/vms/{id}/policies``. Schedule rules are kept, and so are
+        secrets ``doc`` does not name. An empty doc (``{}`` or
+        ``{"policies": []}``) removes every network rule, which allows all
+        traffic. To change rules by id, use ``vm.update(policies={"rules": ...})``.
 
         Returns the stored policy document, including response-only hostname
         and warning fields::
