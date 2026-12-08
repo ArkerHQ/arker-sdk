@@ -31,6 +31,8 @@ interface DirectProvider {
   };
 }
 
+const CREATE_OPTION_KEYS = new Set(["templateId", "snapshotId", "name", "timeout"]);
+
 function env(key: string): string | undefined {
   const value = globalThis.process?.env?.[key];
   const trimmed = value?.trim();
@@ -197,9 +199,29 @@ export function createArkerComputeProvider(config: ArkerComputeProviderConfig = 
         if (!source) {
           throw new Error("Arker source is required; pass templateId, configure source, or set ARKER_SOURCE or ARKER_SOURCE_VM");
         }
+        const unsupported = Object.entries(options ?? {})
+          .filter(([key, value]) => value !== undefined && !CREATE_OPTION_KEYS.has(key))
+          .map(([key]) => key);
+        if (unsupported.length > 0) {
+          throw new Error(`The Arker provider cannot apply create option(s): ${unsupported.join(", ")}`);
+        }
         const vm = await client.fork({
           source_vm_name: source,
           ...(options?.name ? { name: options.name } : {}),
+          // `timeout` is in milliseconds. The sandbox is deleted once it has passed.
+          ...(options?.timeout !== undefined
+            ? {
+                policies: {
+                  rules: {
+                    "sandbox-timeout": {
+                      type: "schedule",
+                      after_created: Math.ceil(options.timeout / 1_000),
+                      action: "delete",
+                    },
+                  },
+                },
+              }
+            : {}),
         });
         return wrap(vm);
       },

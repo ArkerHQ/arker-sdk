@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import shlex
 from typing import Any
 
@@ -93,6 +94,18 @@ class Files(UnsupportedMixin):
         return None
 
 
+def _timeout_seconds(kwargs: dict[str, Any]) -> int | None:
+    """E2B's ``timeout`` is in seconds. ``timeout_ms`` and ``timeoutMs`` take milliseconds."""
+    timeout = kwargs.pop("timeout", None)
+    milliseconds = [kwargs.pop(key, None) for key in ("timeout_ms", "timeoutMs")]
+    seconds = {math.ceil(value / 1000) for value in milliseconds if value is not None}
+    if timeout is not None:
+        seconds.add(math.ceil(timeout))
+    if len(seconds) > 1:
+        raise TypeError("Sandbox.create received different timeouts; pass one")
+    return seconds.pop() if seconds else None
+
+
 class Sandbox(UnsupportedMixin):
     _compat_name = "e2b"
 
@@ -111,13 +124,13 @@ class Sandbox(UnsupportedMixin):
 
     @classmethod
     def create(cls, template_id: str | None = None, **kwargs: Any) -> Sandbox:
-        timeout = kwargs.pop("timeout", kwargs.pop("timeout_ms", kwargs.pop("timeoutMs", None)))
+        timeout = _timeout_seconds(kwargs)
         arker_config = kwargs.pop("arker", None)
         if kwargs:
             unsupported = ", ".join(sorted(kwargs))
             raise TypeError(f"Sandbox.create received unsupported option(s): {unsupported}")
         try:
-            return cls(vm=arker_create(arker_config, template_id=template_id))
+            return cls(vm=arker_create(arker_config, template_id=template_id, timeout=timeout))
         except Exception:
             native = cls._native_sandbox()
             if native is None:

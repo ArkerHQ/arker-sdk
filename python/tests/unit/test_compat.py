@@ -185,6 +185,54 @@ def test_e2b_official_surface(monkeypatch) -> None:
         sandbox.kill()
 
 
+@pytest.mark.parametrize(
+    ("kwargs", "seconds"),
+    [({}, None), ({"timeout": 90}, 90), ({"timeoutMs": 60_000}, 60), ({"timeout_ms": 1_500, "timeout": 2}, 2)],
+)
+def test_e2b_timeout_deletes_the_sandbox(monkeypatch, kwargs: dict[str, int], seconds: int | None) -> None:
+    monkeypatch.setenv("ARKER_API_KEY", "ark_live_test")
+    monkeypatch.setenv("ARKER_BASE_URL", "https://test.invalid/api")
+    t = FakeTransport()
+    t.add_json(lambda method, url: method == "POST" and url.endswith("/v1/fork"), 200, vm_payload("vm_e2b"))
+
+    with use_transport(t):
+        E2BSandbox.create("catalog-template", **kwargs)
+
+    policies = json.loads(t.calls[0]["body"]).get("policies")
+    if seconds is None:
+        assert policies is None
+    else:
+        assert policies == {
+            "rules": {"sandbox-timeout": {"type": "schedule", "after_created": seconds, "action": "delete"}}
+        }
+
+
+def test_e2b_native_fallback_gets_the_timeout_in_seconds(monkeypatch) -> None:
+    monkeypatch.setenv("ARKER_API_KEY", "ark_live_test")
+    monkeypatch.setenv("ARKER_BASE_URL", "https://test.invalid/api")
+    created: dict[str, Any] = {}
+
+    class NativeSandbox:
+        sandbox_id = "native_e2b"
+
+        @classmethod
+        def create(cls, template: str, timeout: int) -> NativeSandbox:
+            created.update(template=template, timeout=timeout)
+            return cls()
+
+    monkeypatch.setitem(sys.modules, "e2b", types.SimpleNamespace(Sandbox=NativeSandbox))
+    # Nothing is scripted for the fork, so the Arker create fails and the shim falls back.
+    with use_transport(FakeTransport()):
+        assert E2BSandbox.create("catalog-template", timeoutMs=60_000).sandbox_id == "native_e2b"
+
+    assert created == {"template": "catalog-template", "timeout": 60}
+
+
+def test_e2b_timeouts_that_disagree_are_refused() -> None:
+    with pytest.raises(TypeError, match="different timeouts"):
+        E2BSandbox.create("catalog-template", timeout=60, timeoutMs=1_000)
+
+
 def test_modal_official_surface(monkeypatch) -> None:
     monkeypatch.setenv("ARKER_API_KEY", "ark_live_test")
     monkeypatch.setenv("ARKER_BASE_URL", "https://test.invalid/api")
