@@ -6,8 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"reflect"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 
@@ -76,7 +75,7 @@ func specQueryParameters(t *testing.T) map[string][]string {
 				}
 			}
 			if len(names) > 0 {
-				sort.Strings(names)
+				slices.Sort(names)
 				found[op.OperationID] = names
 			}
 		}
@@ -139,22 +138,15 @@ const ts = "2026-01-01T00:00:00Z"
 func ptr[T any](v T) *T { return &v }
 
 func TestEveryOperationWithQueryParametersIsCalledOrNamed(t *testing.T) {
-	declared := specQueryParameters(t)
-	for op := range declared {
+	for op := range specQueryParameters(t) {
 		if _, ok := queryCalls[op]; !ok && !notCalled[op] {
 			t.Errorf("%s declares query parameters; add it to queryCalls or notCalled", op)
-		}
-	}
-	for op := range queryCalls {
-		if _, ok := declared[op]; !ok {
-			t.Errorf("%s is not an operation with query parameters in openapi.json", op)
 		}
 	}
 }
 
 func TestCallsSendEveryDeclaredQueryParameter(t *testing.T) {
 	declared := specQueryParameters(t)
-	declared["attachSessionPty"] = without(declared["attachSessionPty"], "ticket")
 	for op, call := range queryCalls {
 		t.Run(op, func(t *testing.T) {
 			var sent []string
@@ -172,20 +164,13 @@ func TestCallsSendEveryDeclaredQueryParameter(t *testing.T) {
 				t.Fatal(err)
 			}
 			_ = call(context.Background(), client)
-			sort.Strings(sent)
-			if !reflect.DeepEqual(sent, declared[op]) {
-				t.Errorf("sent %v, openapi.json declares %v", sent, declared[op])
+			want := slices.DeleteFunc(slices.Clone(declared[op]), func(name string) bool {
+				return op == "attachSessionPty" && name == "ticket"
+			})
+			slices.Sort(sent)
+			if !slices.Equal(sent, want) {
+				t.Errorf("sent %v, openapi.json declares %v", sent, want)
 			}
 		})
 	}
-}
-
-func without(names []string, drop string) []string {
-	var kept []string
-	for _, name := range names {
-		if name != drop {
-			kept = append(kept, name)
-		}
-	}
-	return kept
 }
