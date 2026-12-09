@@ -111,13 +111,13 @@ class Sandbox(UnsupportedMixin):
 
     @classmethod
     def create(cls, template_id: str | None = None, **kwargs: Any) -> Sandbox:
-        timeout = kwargs.pop("timeout", kwargs.pop("timeout_ms", kwargs.pop("timeoutMs", None)))
+        timeout = kwargs.pop("timeout", None)
         arker_config = kwargs.pop("arker", None)
         if kwargs:
             unsupported = ", ".join(sorted(kwargs))
             raise TypeError(f"Sandbox.create received unsupported option(s): {unsupported}")
         try:
-            return cls(vm=arker_create(arker_config, template_id=template_id))
+            return cls(vm=arker_create(arker_config, template_id=template_id, timeout=timeout))
         except Exception:
             native = cls._native_sandbox()
             if native is None:

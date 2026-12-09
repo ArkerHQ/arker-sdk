@@ -266,14 +266,19 @@ func (c *Client) GetVM(ctx context.Context, vmID string) (*VM, bool, error) {
 }
 
 // ListVMsOptions narrows a listing. OrgID and Public are admin filters.
+// CreatedAfter and CreatedBefore are RFC 3339 timestamps.
 type ListVMsOptions struct {
-	Cursor   string
-	Limit    int
-	Region   string
-	Provider string
-	OrgID    string
-	State    string
-	Public   *bool
+	Cursor        string
+	Limit         int
+	Region        string
+	Provider      string
+	OrgID         string
+	State         string
+	Public        *bool
+	Platform      string
+	CreatedAfter  string
+	CreatedBefore string
+	PoolID        string
 }
 
 // VMList is one page of VMs.
@@ -293,6 +298,10 @@ func (c *Client) ListVMs(ctx context.Context, opts ListVMsOptions) (*VMList, err
 	q.str("org_id", opts.OrgID)
 	q.str("state", opts.State)
 	q.boolPtr("public", opts.Public)
+	q.str("platform", opts.Platform)
+	q.str("created_after", opts.CreatedAfter)
+	q.str("created_before", opts.CreatedBefore)
+	q.str("pool_id", opts.PoolID)
 	var out struct {
 		VMs        []VMInfo `json:"vms"`
 		NextCursor string   `json:"next_cursor"`
