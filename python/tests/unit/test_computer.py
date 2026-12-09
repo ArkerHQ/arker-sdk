@@ -3259,3 +3259,35 @@ def test_sync_dir_resends_a_file_whose_permissions_changed(tmp_path, monkeypatch
     assert (changed.sent, changed.skipped) == (1, 0)
     assert (unchanged.sent, unchanged.skipped) == (0, 1)
     assert uploaded == [["run.sh"]]
+
+
+def test_update_sets_and_clears_autoscaling_rules() -> None:
+    t = FakeTransport()
+    t.add_json(
+        lambda method, url: method == "PATCH" and url.endswith("/v1/vms/vm_1"),
+        200,
+        {
+            "vm_id": "vm_1",
+            "owner_org_id": "owner",
+            "created_at": "now",
+            "description": None,
+            "public": False,
+            "state": "idle",
+            "sessions": [],
+            "resources": {"vcpu": 2, "memory_mib": 4096},
+            "resources_autoscaling": {"vcpu": {"min": 1, "max": 3, "target_utilization": 0.6}},
+            "network": {},
+        },
+    )
+
+    with use_transport(t):
+        result = (
+            client()
+            .vm("vm_1")
+            .update(resources_autoscaling={"vcpu": {"min": 1, "max": 3, "target_utilization": 0.6}, "memory_mib": None})
+        )
+
+    assert json.loads(t.calls[0]["body"]) == {
+        "resources_autoscaling": {"vcpu": {"min": 1, "max": 3, "target_utilization": 0.6}, "memory_mib": None}
+    }
+    assert result.resources_autoscaling.vcpu.max == 3

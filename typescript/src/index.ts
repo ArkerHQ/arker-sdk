@@ -1650,8 +1650,8 @@ export class VM {
   }
 
   /**
-   * Update this VM's description, resources, SSH keys, or network policy,
-   * or make it immutable, via `PATCH /v1/vms/{id}`. Returns the updated
+   * Update this VM's description, resources, autoscaling rules, SSH keys,
+   * or network policy, or make it immutable, via `PATCH /v1/vms/{id}`. Returns the updated
    * `Vm`. A VM's pool is set when it is forked and never changes.
    *
    * Accepts either a `PatchVmRequest` or flat resource fields
@@ -1660,8 +1660,12 @@ export class VM {
    * `policies` changes the VM's network policy: `rules` writes each rule by
    * id (`null` removes one) and keeps the rules it does not name; `secrets`
    * works the same way. An ordered `policies` list instead replaces the
-   * whole policy, and `{ policies: [] }` clears it to allow-all. Omit it to
-   * leave the current policy unchanged.
+   * network rules and keeps schedule rules, and `{ policies: [] }` removes
+   * every network rule, which allows all traffic. Omit it to leave the
+   * current policy unchanged.
+   * `resources_autoscaling` sets a complete rule for each resource it names
+   * and keeps the rules it does not name; `null` for a resource turns its
+   * autoscaling off.
    *
    * `{ immutable: true }` freezes the VM for good: it can still be viewed,
    * listed, forked, and deleted, but anything that changes or starts it is
@@ -1672,7 +1676,10 @@ export class VM {
     request:
       | PatchVmRequest
       | (ResourcesInput &
-          Pick<PatchVmRequest, "description" | "ssh_public_keys" | "policies" | "immutable">),
+          Pick<
+            PatchVmRequest,
+            "description" | "ssh_public_keys" | "policies" | "immutable" | "resources_autoscaling"
+          >),
   ): Promise<Vm> {
     const r = request as PatchVmRequest &
       ResourcesInput & { resources?: ResourcesInput | null };
@@ -1687,6 +1694,7 @@ export class VM {
       ssh_public_keys: r.ssh_public_keys,
       policies: r.policies && withoutReadOnlyPolicyFields(r.policies),
       immutable: r.immutable,
+      resources_autoscaling: r.resources_autoscaling,
     };
     return this._client._request("PATCH", vmPath(this.id), body, this.baseUrl);
   }
@@ -1703,7 +1711,10 @@ export class VM {
   }
 
   /**
-   * Replace this VM's network policy with `doc`. The response is the stored
+   * Replace this VM's network rules with the ordered list in `doc`. Schedule
+   * rules are kept, and so are secrets `doc` does not name. An empty doc
+   * removes every network rule, which allows all traffic. To change rules by
+   * id, use `update({ policies: { rules } })`. The response is the stored
    * policy document, including response-only hostname and warning fields.
    *
    *     await vm.setPolicies({

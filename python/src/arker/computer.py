@@ -84,6 +84,7 @@ from .generated.api_models import (
     Pool,
     PoolCommitment,
     PtyTicketResponse,
+    ResourcesAutoscalingUpdate,
     ResourcesInput,
     Run,
     RunRequest,
@@ -948,9 +949,11 @@ class VM:
         ssh_public_keys: list[str] | None = None,
         policies: PolicyUpdate | PolicyDoc | dict[str, Any] | None = None,
         immutable: bool | None = None,
+        resources_autoscaling: ResourcesAutoscalingUpdate | dict[str, Any] | None = None,
     ) -> Vm:
-        """Update this VM's description, resources, SSH keys, or network
-        policy, or make it immutable, via ``PATCH /v1/vms/{id}``. A VM's pool
+        """Update this VM's description, resources, autoscaling rules, SSH
+        keys, or network policy, or make it immutable, via
+        ``PATCH /v1/vms/{id}``. A VM's pool
         is set when it is forked and never changes.
 
         Pass an empty ``ssh_public_keys`` list to remove all authorized keys.
@@ -961,14 +964,24 @@ class VM:
         ``policies`` changes the VM's network policy: ``rules`` writes each
         rule by id (``None`` removes one) and keeps the rules it does not
         name; ``secrets`` works the same way. An ordered ``policies`` list
-        instead replaces the whole policy, and ``{"policies": []}`` clears it
-        to allow-all. Omit it to leave the current policy unchanged::
+        instead replaces the network rules and keeps schedule rules, and
+        ``{"policies": []}`` removes every network rule, which allows all
+        traffic. Omit it to leave the current policy unchanged::
 
             vm.update(policies={"rules": {
                 "nap": {"type": "schedule", "after_last_running_start": 600,
                         "action": "suspend"},
                 "old": None,
             }})
+
+        ``resources_autoscaling`` sets a complete rule for each resource it
+        names and keeps the rules it does not name; ``None`` for a resource
+        turns its autoscaling off::
+
+            vm.update(resources_autoscaling={
+                "vcpu": {"min": 2, "max": 6, "target_utilization": 0.7},
+                "memory_mib": None,
+            })
 
         ``immutable=True`` freezes the VM for good: it can still be viewed,
         listed, forked, and deleted, but anything that changes or starts it is
@@ -992,6 +1005,7 @@ class VM:
                 ssh_public_keys=ssh_public_keys,
                 policies=_policy_update(policies),
                 immutable=immutable,
+                resources_autoscaling=_explicit_nulls(resources_autoscaling),
             )
         else:
             body = {
@@ -1000,6 +1014,7 @@ class VM:
                 "ssh_public_keys": ssh_public_keys,
                 "policies": _policy_update(policies),
                 "immutable": immutable,
+                "resources_autoscaling": _explicit_nulls(resources_autoscaling),
             }
         payload = self._client._request("PATCH", _vm_path(self.id), body, base_url=self.base_url)
         return _vm_info(payload)
@@ -1014,9 +1029,11 @@ class VM:
         return _decode_model(PolicyDoc, payload)
 
     def set_policies(self, doc: PolicyDoc | dict[str, Any]) -> PolicyDoc:
-        """Replace this VM's network policy with ``doc`` via
-        ``PUT /v1/vms/{id}/policies``. An empty
-        doc (``{}`` or ``{"policies": []}``) clears the policy to allow-all.
+        """Replace this VM's network rules with the ordered list in ``doc`` via
+        ``PUT /v1/vms/{id}/policies``. Schedule rules are kept, and so are
+        secrets ``doc`` does not name. An empty doc (``{}`` or
+        ``{"policies": []}``) removes every network rule, which allows all
+        traffic. To change rules by id, use ``vm.update(policies={"rules": ...})``.
 
         Returns the stored policy document, including response-only hostname
         and warning fields::
@@ -1961,8 +1978,7 @@ _READ_ONLY_POLICY_FIELDS = frozenset({"hostname", "mitm_domains", "warnings"})
 
 
 def _policy_update(policies: Any) -> Any:
-    """A ``None`` rule or secret in a policy update removes it, so it must reach
-    the wire as ``null`` rather than be pruned like an unset field."""
+    """Rules and secrets merge by name: a ``None`` one is removed."""
     if dataclasses.is_dataclass(policies) and not isinstance(policies, type):
         policies = {field.name: getattr(policies, field.name) for field in dataclasses.fields(policies)}
     if not isinstance(policies, dict):
@@ -1970,16 +1986,21 @@ def _policy_update(policies: Any) -> Any:
     # A policy read back masks its secrets as ``***``, which a write refuses;
     # leaving them out keeps them as they are.
     return {
-        key: {
-            name: _EXPLICIT_NULL if item is None else item
-            for name, item in value.items()
-            if not (key == "secrets" and item == "***")
-        }
+        key: _explicit_nulls({name: item for name, item in value.items() if not (key == "secrets" and item == "***")})
         if key in ("rules", "secrets") and isinstance(value, dict)
         else value
         for key, value in policies.items()
         if key not in _READ_ONLY_POLICY_FIELDS
     }
+
+
+def _explicit_nulls(items: Any) -> Any:
+    """In a map an update merges by name, a ``None`` entry removes that name, so
+    it must reach the wire as ``null`` rather than be pruned like an unset
+    field. A dataclass passes as it is: there ``None`` means unset."""
+    if not isinstance(items, dict):
+        return items
+    return {name: _EXPLICIT_NULL if item is None else item for name, item in items.items()}
 
 
 def _drop_none(value: Any) -> Any:
