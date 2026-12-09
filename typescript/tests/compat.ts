@@ -337,19 +337,58 @@ async function testInternalArkerProvider(): Promise<void> {
   assert.equal(runBody.timeout, 2);
 }
 
-async function testInternalArkerProviderRequiresSource(): Promise<void> {
+async function testInternalArkerProviderDefaultsToAwsUsEast1(): Promise<void> {
+  const names = ["ARKER_BASE_URL", "ARKER_PROVIDER", "ARKER_REGION"] as const;
+  const previous = names.map((name) => process.env[name]);
+  for (const name of names) delete process.env[name];
+  const fetch = new FakeFetch();
+  fetch.addJson((method, url) => method === "POST" && url === "https://aws-us-east-1.arker.ai/api/v1/fork", 200, {
+    vm_id: "vm_placed",
+    owner_org_id: "owner",
+    created_at: "2026-01-01T00:00:00Z",
+    public: false,
+    state: "idle",
+    sessions: [],
+    tunnels: [],
+  });
+  const provider = createArkerComputeProvider({ apiKey: "ark-key", retry: false, fetch: fetch.fetch });
+
+  try {
+    await provider.sandbox.create({ templateId: "ubuntu-small" });
+    assert.equal(fetch.calls[0]!.url, "https://aws-us-east-1.arker.ai/api/v1/fork");
+  } finally {
+    names.forEach((name, index) => {
+      if (previous[index] === undefined) delete process.env[name];
+      else process.env[name] = previous[index];
+    });
+  }
+}
+
+async function testInternalArkerProviderDefaultsToUbuntuSmall(): Promise<void> {
   const previousSource = process.env.ARKER_SOURCE;
   const previousSourceVm = process.env.ARKER_SOURCE_VM;
   delete process.env.ARKER_SOURCE;
   delete process.env.ARKER_SOURCE_VM;
+  const fetch = new FakeFetch();
+  fetch.addJson((method, url) => method === "POST" && url === "https://arker.invalid/api/v1/fork", 200, {
+    vm_id: "vm_default",
+    owner_org_id: "owner",
+    created_at: "2026-01-01T00:00:00Z",
+    public: false,
+    state: "idle",
+    sessions: [],
+    tunnels: [],
+  });
   const provider = createArkerComputeProvider({
     apiKey: "ark-key",
     baseUrl: "https://arker.invalid/api",
     retry: false,
+    fetch: fetch.fetch,
   });
 
   try {
-    await assert.rejects(() => provider.sandbox.create(), /Arker source is required/);
+    await provider.sandbox.create();
+    assert.equal(JSON.parse(fetch.calls[0]!.body!).source_vm_name, "ubuntu-small");
   } finally {
     if (previousSource === undefined) delete process.env.ARKER_SOURCE;
     else process.env.ARKER_SOURCE = previousSource;
@@ -363,6 +402,7 @@ await testDaytonaGetNotFound();
 await testE2BSurface();
 await testModalSurface();
 await testInternalArkerProvider();
-await testInternalArkerProviderRequiresSource();
+await testInternalArkerProviderDefaultsToUbuntuSmall();
+await testInternalArkerProviderDefaultsToAwsUsEast1();
 
 console.log("PASS compat");

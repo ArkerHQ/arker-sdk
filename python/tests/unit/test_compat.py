@@ -10,7 +10,7 @@ import httpx2 as httpx
 import pytest
 
 import arker.computer as sdk
-from arker._compat import arker_source
+from arker._compat import arker_client, arker_source
 from arker.daytona import Daytona
 from arker.e2b import Sandbox as E2BSandbox
 from arker.modal import Sandbox as ModalSandbox
@@ -142,12 +142,23 @@ def test_daytona_official_surface(monkeypatch) -> None:
     assert json.loads(t.calls[0]["body"])["source_vm_name"] == "catalog-template"
 
 
-def test_compat_requires_source(monkeypatch) -> None:
+def test_compat_forks_ubuntu_small_without_a_configured_source(monkeypatch) -> None:
     monkeypatch.delenv("ARKER_SOURCE", raising=False)
     monkeypatch.delenv("ARKER_SOURCE_VM", raising=False)
 
-    with pytest.raises(ValueError, match="Arker source is required"):
-        arker_source()
+    assert arker_source() == "ubuntu-small"
+
+
+def test_compat_places_new_vms_in_aws_us_east_1_without_a_configured_placement(monkeypatch) -> None:
+    for name in ("ARKER_BASE_URL", "ARKER_PROVIDER", "ARKER_REGION"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("ARKER_API_KEY", "ark_test")
+
+    assert arker_client().base_url == "https://aws-us-east-1.arker.ai/api"
+    assert arker_client({"provider": "gcp", "region": "us-central1"}).base_url == "https://gcp-us-central1.arker.ai/api"
+    monkeypatch.setenv("ARKER_PROVIDER", "aws")
+    monkeypatch.setenv("ARKER_REGION", "us-west-2")
+    assert arker_client().base_url == "https://aws-us-west-2.arker.ai/api"
 
 
 def test_arker_shim_config_customizes_source_without_forwarding_to_client(
