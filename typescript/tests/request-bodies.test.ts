@@ -19,7 +19,7 @@ const calls: Record<string, ((c: Arker) => Promise<unknown>)[]> = {
   patchVm: [(c) => c.vm('vm_1').update({
     vcpu: 1, memory_mib: 512, disk_mib: 1024, vgpu: 0, description: 'd', ssh_public_keys: [],
     policies: { rules: {} }, immutable: false, resources_autoscaling: { vcpu: null },
-  } as Parameters<ReturnType<Arker['vm']>['update']>[0])],
+  })],
   patchSession: [(c) => c.vm('vm_1').updateSession('s1', { cols: 80, rows: 24, timeoutSecs: 60 })],
   createMount: [(c) => c.vm('vm_1').createMount({ filesystemId: 'f', path: '/mnt' })],
 };
