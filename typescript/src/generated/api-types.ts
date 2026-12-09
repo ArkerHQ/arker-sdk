@@ -195,7 +195,7 @@ export interface paths {
         /**
          * Replace a VM network policy
          * @deprecated
-         * @description Deprecated: use `policies` on `PATCH /v1/vms/{id}`, which changes rules by id without resending the others. Replaces the complete network policy of a mutable VM owned by the authenticated caller and applies it to the running VM. Rules in the ordered list get ids `rule-0`, `rule-1`, ... and priorities that keep their order. Public base VMs are immutable.
+         * @description Deprecated: use `policies` on `PATCH /v1/vms/{id}`, which changes rules by id without resending the others. Replaces the network rules of a mutable VM owned by the authenticated caller and applies them to the running VM. Schedule rules are kept, and so are secrets the request does not name. Rules in the ordered list get ids `rule-0`, `rule-1`, ..., skipping any id a kept rule has, and priorities that keep their order. Public base VMs are immutable.
          */
         put: operations["putVmPolicies"];
         post?: never;
@@ -946,11 +946,11 @@ export interface components {
         RunState: "pending" | "running" | "completed" | "failed" | "cancelled";
         /** @description Infrastructure provider currently hosting the resource. */
         Provider: string;
-        /** @description A complete replacement for a VM's network policy. Rules are evaluated in order, and the first matching rule determines the result. An empty rule list allows all outbound traffic and permits authenticated inbound access to any guest port. */
+        /** @description A replacement for a VM's network rules. Schedule rules, and secrets not named in `secrets`, are kept. Rules are evaluated in order, and the first matching rule determines the result. An empty rule list allows all outbound traffic and permits authenticated inbound access to any guest port. */
         PolicyWriteRequest: {
             /** @description Ordered network policy rules. An empty list allows all outbound traffic and permits inbound traffic to any guest port after Arker authentication. With an outbound `allow` rule, unmatched outbound traffic is denied. Until an inbound rule applies to requests through a port, inbound access keeps the authenticated default; after that, only the ports that inbound rules other than `deny` name are reachable. */
             policies?: components["schemas"]["PolicyEntry"][];
-            /** @description Named secret values referenced by `${secret:NAME}` in rewrite actions, match values and `auth.token`. Values are encrypted at rest and masked in subsequent policy responses. */
+            /** @description Named secret values referenced by `${secret:NAME}` in rewrite actions, match values and `auth.token`. A value replaces the secret with that name, and secrets not named here are kept. Values are encrypted at rest and masked in subsequent policy responses. */
             secrets?: {
                 [key: string]: string;
             };
@@ -3141,7 +3141,7 @@ export interface components {
              */
             expires_at?: string;
         };
-        /** @description A change to a VM's network policy: only the rules and secrets named are written or removed, and everything else is kept, so `{}` changes nothing. The deprecated `policies` list instead replaces the whole policy. */
+        /** @description A change to a VM's network policy: only the rules and secrets named are written or removed, and everything else is kept, so `{}` changes nothing. The deprecated `policies` list instead replaces every network rule, and keeps schedule rules. */
         PolicyUpdate: {
             /** @description Rules to write, keyed by rule id. A rule replaces any rule with the same id; `null` removes the rule with that id. Rules not named here are kept. The resulting policy must not give two rules of one `type` the same priority. */
             rules?: {
@@ -3153,7 +3153,7 @@ export interface components {
             };
             /**
              * @deprecated
-             * @description Deprecated: an ordered rule list that replaces the whole policy, first match wins. An empty list clears it. Use `rules`. Cannot be combined with `rules`.
+             * @description Deprecated: an ordered rule list that replaces every network rule, first match wins. Schedule rules are kept. An empty list removes every network rule. Use `rules`. Cannot be combined with `rules`.
              */
             policies?: components["schemas"]["PolicyEntry"][] | null;
         };
