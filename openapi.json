@@ -5878,6 +5878,10 @@
               "string",
               "null"
             ],
+            "not": {
+              "type": "string",
+              "pattern": "://"
+            },
             "description": "OCI image reference to fork from - for example `ubuntu:24.04`, `ghcr.io/org/image:v1`, or `image@sha256:...`. An unqualified name resolves against Docker Hub. Give a bare reference, not a URI. The new VM boots a rootfs converted from that image rather than from an existing VM, so neither `source_vm_id` nor `source_vm_name` is given."
           },
           "dockerfile": {
@@ -5979,6 +5983,9 @@
               "null"
             ],
             "minItems": 1,
+            "contains": {
+              "const": "disk"
+            },
             "items": {
               "type": "string",
               "enum": [
