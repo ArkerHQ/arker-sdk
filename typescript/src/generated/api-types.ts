@@ -3377,7 +3377,7 @@ export interface components {
             project_id: string;
             /** @description Subnetwork the workers launch into, in the pool's region: its name (https://console.cloud.google.com/networking/networks/list, or `gcloud compute networks subnets list`), or its full `projects/…/regions/…/subnetworks/…` path when it is shared from another project. The workers need outbound internet access only: Cloud NAT on the subnetwork's region. */
             subnetwork: string;
-            /** @description Compute Engine machine types to launch, in order of preference. Left out, the platform's default: `c3-standard-88-lssd` for `sapphirerapids`. */
+            /** @description Compute Engine machine types to launch, in order of preference. Left out, the platform's default: `z3-highmem-192-highlssd-metal` for `sapphirerapids`, the only type a pool may name there for now. */
             instance_types?: string[];
         };
         /** @description Where a `byoc` pool's workers run in your cloud account, in the shape of the request's `provider`. */
