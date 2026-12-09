@@ -1714,14 +1714,14 @@ async function cmdShell(args: ParsedArgs, client: Arker): Promise<void> {
   const rows = rowsFlag ?? output.rows ?? 24;
   // Optional auto-cancel: the server destroys the shell after this many seconds
   // with no terminal I/O - `arker shell <vm> --cancel-ttl 600`.
-  const cancelTtlSecs = numFlag(args, "cancel-ttl");
+  const idleTimeout = numFlag(args, "cancel-ttl");
   const pty = await computer.connectPty({
     sessionId,
     cols,
     rows,
     command: args.flags.command as string | undefined,
     persist,
-    cancelTtlSecs,
+    idleTimeout,
   });
 
   err(`connected ${computer.id} session ${sessionId}`);

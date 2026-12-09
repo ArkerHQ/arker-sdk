@@ -483,6 +483,10 @@ class Arker:
         org_id: str | None = None,
         public: bool | None = None,
         state: str | None = None,
+        platform: str | None = None,
+        created_after: str | None = None,
+        created_before: str | None = None,
+        pool_id: str | None = None,
     ) -> VmList:
         """Admin call - goes through the control plane so it can
         aggregate across providers and regions.
@@ -495,6 +499,10 @@ class Arker:
             org_id=org_id,
             public=public,
             state=state,
+            platform=platform,
+            created_after=created_after,
+            created_before=created_before,
+            pool_id=pool_id,
         )
         path = _build_query("/v1/vms", parameters)
         payload = self._request("GET", path, base_url=self._control_base_url)
@@ -1430,7 +1438,7 @@ class VM:
         rows: int | None = None,
         command: str | None = None,
         persist: bool | None = None,
-        cancel_ttl_secs: int | None = None,
+        idle_timeout: int | None = None,
         on_close: Callable[[Pty.CloseEvent], None] | None = None,
         on_error: Callable[[Exception], None] | None = None,
         use_ticket: bool = True,
@@ -1477,7 +1485,7 @@ class VM:
             "rows": _clamp_pty_dimension(rows) if rows is not None else None,
             "command": command,
             "persist": persist,
-            "cancel_ttl_secs": int(cancel_ttl_secs) if cancel_ttl_secs and cancel_ttl_secs > 0 else None,
+            "idle_timeout": idle_timeout,
         }
 
         ticket: str | None = None
