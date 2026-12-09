@@ -484,6 +484,10 @@ class Arker:
         org_id: str | None = None,
         public: bool | None = None,
         state: str | None = None,
+        platform: str | None = None,
+        created_after: str | None = None,
+        created_before: str | None = None,
+        pool_id: str | None = None,
     ) -> VmList:
         """Admin call - goes through the control plane so it can
         aggregate across providers and regions.
@@ -496,6 +500,10 @@ class Arker:
             org_id=org_id,
             public=public,
             state=state,
+            platform=platform,
+            created_after=created_after,
+            created_before=created_before,
+            pool_id=pool_id,
         )
         path = _build_query("/v1/vms", parameters)
         payload = self._request("GET", path, base_url=self._control_base_url)
@@ -956,8 +964,9 @@ class VM:
         ``policies`` changes the VM's network policy: ``rules`` writes each
         rule by id (``None`` removes one) and keeps the rules it does not
         name; ``secrets`` works the same way. An ordered ``policies`` list
-        instead replaces the whole policy, and ``{"policies": []}`` clears it
-        to allow-all. Omit it to leave the current policy unchanged::
+        instead replaces the network rules and keeps schedule rules, and
+        ``{"policies": []}`` removes every network rule, which allows all
+        traffic. Omit it to leave the current policy unchanged::
 
             vm.update(policies={"rules": {
                 "nap": {"type": "schedule", "after_last_running_start": 600,
@@ -996,7 +1005,7 @@ class VM:
                 ssh_public_keys=ssh_public_keys,
                 policies=_policy_update(policies),
                 immutable=immutable,
-                resources_autoscaling=_autoscaling_update(resources_autoscaling),
+                resources_autoscaling=_explicit_nulls(resources_autoscaling),
             )
         else:
             body = {
@@ -1005,7 +1014,7 @@ class VM:
                 "ssh_public_keys": ssh_public_keys,
                 "policies": _policy_update(policies),
                 "immutable": immutable,
-                "resources_autoscaling": _autoscaling_update(resources_autoscaling),
+                "resources_autoscaling": _explicit_nulls(resources_autoscaling),
             }
         payload = self._client._request("PATCH", _vm_path(self.id), body, base_url=self.base_url)
         return _vm_info(payload)
@@ -1020,9 +1029,11 @@ class VM:
         return _decode_model(PolicyDoc, payload)
 
     def set_policies(self, doc: PolicyDoc | dict[str, Any]) -> PolicyDoc:
-        """Replace this VM's network policy with ``doc`` via
-        ``PUT /v1/vms/{id}/policies``. An empty
-        doc (``{}`` or ``{"policies": []}``) clears the policy to allow-all.
+        """Replace this VM's network rules with the ordered list in ``doc`` via
+        ``PUT /v1/vms/{id}/policies``. Schedule rules are kept, and so are
+        secrets ``doc`` does not name. An empty doc (``{}`` or
+        ``{"policies": []}``) removes every network rule, which allows all
+        traffic. To change rules by id, use ``vm.update(policies={"rules": ...})``.
 
         Returns the stored policy document, including response-only hostname
         and warning fields::
@@ -1444,7 +1455,7 @@ class VM:
         rows: int | None = None,
         command: str | None = None,
         persist: bool | None = None,
-        cancel_ttl_secs: int | None = None,
+        idle_timeout: int | None = None,
         on_close: Callable[[Pty.CloseEvent], None] | None = None,
         on_error: Callable[[Exception], None] | None = None,
         use_ticket: bool = True,
@@ -1491,7 +1502,7 @@ class VM:
             "rows": _clamp_pty_dimension(rows) if rows is not None else None,
             "command": command,
             "persist": persist,
-            "cancel_ttl_secs": int(cancel_ttl_secs) if cancel_ttl_secs and cancel_ttl_secs > 0 else None,
+            "idle_timeout": idle_timeout,
         }
 
         ticket: str | None = None
@@ -1956,8 +1967,7 @@ _READ_ONLY_POLICY_FIELDS = frozenset({"hostname", "mitm_domains", "warnings"})
 
 
 def _policy_update(policies: Any) -> Any:
-    """A ``None`` rule or secret in a policy update removes it, so it must reach
-    the wire as ``null`` rather than be pruned like an unset field."""
+    """Rules and secrets merge by name: a ``None`` one is removed."""
     if dataclasses.is_dataclass(policies) and not isinstance(policies, type):
         policies = {field.name: getattr(policies, field.name) for field in dataclasses.fields(policies)}
     if not isinstance(policies, dict):
@@ -1965,11 +1975,7 @@ def _policy_update(policies: Any) -> Any:
     # A policy read back masks its secrets as ``***``, which a write refuses;
     # leaving them out keeps them as they are.
     return {
-        key: {
-            name: _EXPLICIT_NULL if item is None else item
-            for name, item in value.items()
-            if not (key == "secrets" and item == "***")
-        }
+        key: _explicit_nulls({name: item for name, item in value.items() if not (key == "secrets" and item == "***")})
         if key in ("rules", "secrets") and isinstance(value, dict)
         else value
         for key, value in policies.items()
@@ -1977,13 +1983,13 @@ def _policy_update(policies: Any) -> Any:
     }
 
 
-def _autoscaling_update(rules: Any) -> Any:
-    """A ``None`` rule turns that resource's autoscaling off, so it must reach
-    the wire as ``null`` rather than be pruned like an unset field. In a
-    :class:`ResourcesAutoscalingUpdate`, ``None`` means unset."""
-    if not isinstance(rules, dict):
-        return rules
-    return {name: _EXPLICIT_NULL if rule is None else rule for name, rule in rules.items()}
+def _explicit_nulls(items: Any) -> Any:
+    """In a map an update merges by name, a ``None`` entry removes that name, so
+    it must reach the wire as ``null`` rather than be pruned like an unset
+    field. A dataclass passes as it is: there ``None`` means unset."""
+    if not isinstance(items, dict):
+        return items
+    return {name: _EXPLICIT_NULL if item is None else item for name, item in items.items()}
 
 
 def _drop_none(value: Any) -> Any:

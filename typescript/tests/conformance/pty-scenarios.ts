@@ -9,7 +9,7 @@
  *   - scrollback replay: output produced before disconnect is replayed on reattach
  *   - large output integrity (ordered + complete, no loss at moderate volume)
  *   - concurrent independent PTY sessions (two shells, isolated state)
- *   - cancel_ttl: an idle PTY auto-cancels and the shell is destroyed
+ *   - idle_timeout: an idle PTY auto-cancels and the shell is destroyed
  *   - exec-before-PTY corner case (#42): run() on a session, then attach a PTY
  *   - cold reconnect after idle-TTL suspend (restore path) keeps the same shell
  *
@@ -220,31 +220,31 @@ async function main(): Promise<void> {
       }
     }
 
-    // ---- 8) cancel_ttl: an idle ATTACHED PTY auto-cancels + destroys the shell ----
+    // ---- 8) idle_timeout: an idle ATTACHED PTY auto-cancels + destroys the shell ----
     //   While attached, if there's no PTY I/O for
-    //   cancel_ttl_secs the bridge cancels the run and DESTROYS the shell (the WS
+    //   idle_timeout the bridge cancels the run and DESTROYS the shell (the WS
     //   closes server-side). This is NOT a detach timer - it fires on the live conn.
     {
       const s = await arker.vm(vmId).createSession();
       const sid = s.session_id ?? (s as { id?: string }).id!;
-      const a = await live(vmId, sid, { cancelTtlSecs: 6 });
-      check("cancel_ttl: shell is live", a !== null);
+      const a = await live(vmId, sid, { idleTimeout: 6 });
+      check("idle_timeout: shell is live", a !== null);
       if (a) {
         let closed = false;
         a.pty.onClose(() => { closed = true; });
         a.d.clear();
         await a.d.expect("TTLMARK", "export TTL=SET; echo TTLMARK\n");
-        // Stay connected but IDLE (no I/O) past cancel_ttl → server should cancel.
+        // Stay connected but IDLE (no I/O) past idle_timeout → server should cancel.
         for (let i = 0; i < 20 && !closed; i++) await sleep(1000);
-        check("cancel_ttl: idle attached PTY was cancelled (WS closed by server)", closed);
+        check("idle_timeout: idle attached PTY was cancelled (WS closed by server)", closed);
         try { a.pty.close(); } catch { /**/ }
         await sleep(3000);
         // Reconnect → the cancelled shell is gone, so this is a FRESH shell.
         const b = await live(vmId, sid);
-        check("cancel_ttl: reconnect after cancel succeeds", b !== null);
+        check("idle_timeout: reconnect after cancel succeeds", b !== null);
         if (b) {
           b.d.clear();
-          check("cancel_ttl: cancel destroyed the shell (TTL var gone)", await b.d.expect("TTL=[]", "echo TTL=[$TTL]\n"));
+          check("idle_timeout: cancel destroyed the shell (TTL var gone)", await b.d.expect("TTL=[]", "echo TTL=[$TTL]\n"));
           b.pty.close();
         }
       }
