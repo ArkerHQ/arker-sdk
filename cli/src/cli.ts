@@ -1648,7 +1648,7 @@ function poolRequestFromArgs(args: ParsedArgs): CreatePoolRequest {
     isolation: args.flags.isolation as "vms"[] | undefined,
     byoc: {
       account_id: args.flags["account-id"] as string | undefined ?? die("--account-id is required"),
-      subnet_ids: args.flags["subnet-id"] as string[] | undefined ?? die("--subnet-id is required"),
+      subnet_ids: args.flags["subnet-id"] as string[] | undefined,
       security_group_ids: args.flags["security-group-id"] as string[] | undefined,
       instance_types: args.flags["instance-type"] as string[] | undefined,
     },
@@ -1714,14 +1714,14 @@ async function cmdShell(args: ParsedArgs, client: Arker): Promise<void> {
   const rows = rowsFlag ?? output.rows ?? 24;
   // Optional auto-cancel: the server destroys the shell after this many seconds
   // with no terminal I/O - `arker shell <vm> --cancel-ttl 600`.
-  const cancelTtlSecs = numFlag(args, "cancel-ttl");
+  const idleTimeout = numFlag(args, "cancel-ttl");
   const pty = await computer.connectPty({
     sessionId,
     cols,
     rows,
     command: args.flags.command as string | undefined,
     persist,
-    cancelTtlSecs,
+    idleTimeout,
   });
 
   err(`connected ${computer.id} session ${sessionId}`);
@@ -1866,7 +1866,7 @@ const OPTION_HELP: Record<string, { placeholder?: string; desc: string }> = {
   image: { placeholder: "<reference>", desc: "fork from an OCI image" },
   "idempotency-key": { placeholder: "<key>", desc: "deduplicate retries of this run request" },
   "account-id": { placeholder: "<id>", desc: "AWS account in which the pool launches workers" },
-  "subnet-id": { placeholder: "<id>", desc: "AWS worker subnet; repeatable" },
+  "subnet-id": { placeholder: "<id>", desc: "AWS worker subnet; repeatable; left out, any subnet in the region with outbound internet" },
   "security-group-id": { placeholder: "<id>", desc: "AWS worker security group; repeatable" },
   "instance-type": { placeholder: "<type>", desc: "AWS bare-metal instance type; repeat in preference order" },
   isolation: { placeholder: "<vms>", desc: "store VM snapshots in the pool's AWS account" },
@@ -1994,8 +1994,8 @@ const COMMAND_HELP: Record<string, CommandHelp> = {
   },
   policies: {
     synopsis: ["arker policies <get|set> <vm_id> [flags]"],
-    summary: "Read or replace a VM's policy document.",
-    subs: { get: "show the current policy document", set: "replace it (use --file)" },
+    summary: "Read a VM's policy document, or replace its network rules.",
+    subs: { get: "show the current policy document", set: "replace its network rules (use --file)" },
   },
   pools: {
     synopsis: [

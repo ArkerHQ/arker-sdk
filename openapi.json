@@ -791,7 +791,7 @@
             "in": "query",
             "name": "started_at_lt",
             "required": false,
-            "description": "Window end. Defaults to now.",
+            "description": "Window end. Defaults to now, or to `started_at_gte` when that is later, which gives an empty window.",
             "schema": {
               "type": "string",
               "format": "date-time"
@@ -916,7 +916,7 @@
           "Policies"
         ],
         "summary": "Replace a VM network policy",
-        "description": "Deprecated: use `policies` on `PATCH /v1/vms/{id}`, which changes rules by id without resending the others. Replaces the complete network policy of a mutable VM owned by the authenticated caller and applies it to the running VM. Rules in the ordered list get ids `rule-0`, `rule-1`, ... and priorities that keep their order. Public base VMs are immutable.",
+        "description": "Deprecated: use `policies` on `PATCH /v1/vms/{id}`, which changes rules by id without resending the others. Replaces the network rules of a mutable VM owned by the authenticated caller and applies them to the running VM. Schedule rules are kept, and so are secrets the request does not name. Rules in the ordered list get ids `rule-0`, `rule-1`, ..., skipping any id a kept rule has, and priorities that keep their order. Public base VMs are immutable.",
         "requestBody": {
           "required": true,
           "content": {
@@ -5290,7 +5290,7 @@
       "PolicyWriteRequest": {
         "type": "object",
         "additionalProperties": false,
-        "description": "A complete replacement for a VM's network policy. Rules are evaluated in order, and the first matching rule determines the result. An empty rule list allows all outbound traffic and permits authenticated inbound access to any guest port.",
+        "description": "A replacement for a VM's network rules. Schedule rules, and secrets not named in `secrets`, are kept. Rules are evaluated in order, and the first matching rule determines the result. An empty rule list allows all outbound traffic and permits authenticated inbound access to any guest port.",
         "properties": {
           "policies": {
             "type": "array",
@@ -5304,7 +5304,7 @@
             "additionalProperties": {
               "type": "string"
             },
-            "description": "Named secret values referenced by `${secret:NAME}` in rewrite actions, match values and `auth.token`. Values are encrypted at rest and masked in subsequent policy responses."
+            "description": "Named secret values referenced by `${secret:NAME}` in rewrite actions, match values and `auth.token`. A value replaces the secret with that name, and secrets not named here are kept. Values are encrypted at rest and masked in subsequent policy responses."
           },
           "hostname": {
             "type": [
@@ -5878,6 +5878,10 @@
               "string",
               "null"
             ],
+            "not": {
+              "type": "string",
+              "pattern": "://"
+            },
             "description": "OCI image reference to fork from - for example `ubuntu:24.04`, `ghcr.io/org/image:v1`, or `image@sha256:...`. An unqualified name resolves against Docker Hub. Give a bare reference, not a URI. The new VM boots a rootfs converted from that image rather than from an existing VM, so neither `source_vm_id` nor `source_vm_name` is given."
           },
           "dockerfile": {
@@ -5979,6 +5983,9 @@
               "null"
             ],
             "minItems": 1,
+            "contains": {
+              "const": "disk"
+            },
             "items": {
               "type": "string",
               "enum": [
@@ -11925,7 +11932,7 @@
       "PolicyUpdate": {
         "type": "object",
         "additionalProperties": false,
-        "description": "A change to a VM's network policy: only the rules and secrets named are written or removed, and everything else is kept, so `{}` changes nothing. The deprecated `policies` list instead replaces the whole policy.",
+        "description": "A change to a VM's network policy: only the rules and secrets named are written or removed, and everything else is kept, so `{}` changes nothing. The deprecated `policies` list instead replaces every network rule, and keeps schedule rules.",
         "properties": {
           "rules": {
             "type": "object",
@@ -11978,7 +11985,7 @@
             "items": {
               "$ref": "#/components/schemas/PolicyEntry"
             },
-            "description": "Deprecated: an ordered rule list that replaces the whole policy, first match wins. An empty list clears it. Use `rules`. Cannot be combined with `rules`."
+            "description": "Deprecated: an ordered rule list that replaces every network rule, first match wins. Schedule rules are kept. An empty list removes every network rule. Use `rules`. Cannot be combined with `rules`."
           }
         }
       },
@@ -12369,6 +12376,14 @@
         ],
         "description": "The cloud of your account. It decides the shape of `byoc`."
       },
+      "ByocAccess": {
+        "type": "string",
+        "enum": [
+          "waiting",
+          "granted"
+        ],
+        "description": "Whether Arker can act in a `byoc` pool's cloud account: `waiting` until the role or service account its setup creates lets Arker in, then `granted`."
+      },
       "AwsPoolByoc": {
         "type": "object",
         "additionalProperties": false,
@@ -12379,10 +12394,14 @@
           "instance_types",
           "role_name",
           "external_id",
-          "setup_url"
+          "setup_url",
+          "access"
         ],
         "description": "Where a `byoc` pool's workers run in your cloud account. This shape is for `provider: aws`.",
         "properties": {
+          "access": {
+            "$ref": "#/components/schemas/ByocAccess"
+          },
           "account_id": {
             "type": "string",
             "pattern": "^[0-9]{12}$",
@@ -12390,11 +12409,10 @@
           },
           "subnet_ids": {
             "type": "array",
-            "minItems": 1,
             "items": {
               "type": "string"
             },
-            "description": "Subnets the workers launch into (https://console.aws.amazon.com/vpcconsole/home#subnets:, or `aws ec2 describe-subnets`). They need outbound internet access only: a route to a NAT gateway, or to an internet gateway with public IPv4 addresses assigned on launch."
+            "description": "Subnets the workers launch into (https://console.aws.amazon.com/vpcconsole/home#subnets:, or `aws ec2 describe-subnets`). They need outbound internet access only: a route to a NAT gateway, or to an internet gateway with public IPv4 addresses assigned on launch. Empty for a pool that names none: its workers launch into any subnet of the account in the pool's region that has such a route."
           },
           "security_group_ids": {
             "type": "array",
@@ -12437,10 +12455,14 @@
           "instance_types",
           "service_account",
           "setup_url",
-          "setup_command"
+          "setup_command",
+          "access"
         ],
         "description": "Where a `byoc` pool's workers run in your cloud account. This shape is for `provider: gcp`.",
         "properties": {
+          "access": {
+            "$ref": "#/components/schemas/ByocAccess"
+          },
           "project_id": {
             "type": "string",
             "pattern": "^[a-z][a-z0-9-]{4,28}[a-z0-9]$",
@@ -12491,8 +12513,7 @@
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "account_id",
-          "subnet_ids"
+          "account_id"
         ],
         "description": "Where a `byoc` pool's workers run in your cloud account. This shape is for `provider: aws`.",
         "properties": {
@@ -12503,11 +12524,10 @@
           },
           "subnet_ids": {
             "type": "array",
-            "minItems": 1,
             "items": {
               "type": "string"
             },
-            "description": "Subnets the workers launch into (https://console.aws.amazon.com/vpcconsole/home#subnets:, or `aws ec2 describe-subnets`). They need outbound internet access only: a route to a NAT gateway, or to an internet gateway with public IPv4 addresses assigned on launch."
+            "description": "Subnets the workers launch into (https://console.aws.amazon.com/vpcconsole/home#subnets:, or `aws ec2 describe-subnets`). They need outbound internet access only: a route to a NAT gateway, or to an internet gateway with public IPv4 addresses assigned on launch. Left out or empty, every subnet of the account in the pool's region that has such a route; `security_group_ids` then cannot be named."
           },
           "security_group_ids": {
             "type": "array",
@@ -12531,8 +12551,7 @@
         "additionalProperties": false,
         "required": [
           "project_id",
-          "subnetwork",
-          "instance_types"
+          "subnetwork"
         ],
         "description": "Where a `byoc` pool's workers run in your cloud account. This shape is for `provider: gcp`.",
         "properties": {
@@ -12552,7 +12571,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Compute Engine machine types to launch, in order of preference. Required: the platform's types run from a 4-vCPU VM to a 192-vCPU metal host, so a pool names the ones it means."
+            "description": "Compute Engine machine types to launch, in order of preference. Left out, the platform's default: `z3-highmem-192-highlssd-metal` for `sapphirerapids`, the only type a pool may name there for now."
           }
         }
       },

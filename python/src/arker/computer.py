@@ -483,6 +483,10 @@ class Arker:
         org_id: str | None = None,
         public: bool | None = None,
         state: str | None = None,
+        platform: str | None = None,
+        created_after: str | None = None,
+        created_before: str | None = None,
+        pool_id: str | None = None,
     ) -> VmList:
         """Admin call - goes through the control plane so it can
         aggregate across providers and regions.
@@ -495,6 +499,10 @@ class Arker:
             org_id=org_id,
             public=public,
             state=state,
+            platform=platform,
+            created_after=created_after,
+            created_before=created_before,
+            pool_id=pool_id,
         )
         path = _build_query("/v1/vms", parameters)
         payload = self._request("GET", path, base_url=self._control_base_url)
@@ -953,8 +961,9 @@ class VM:
         ``policies`` changes the VM's network policy: ``rules`` writes each
         rule by id (``None`` removes one) and keeps the rules it does not
         name; ``secrets`` works the same way. An ordered ``policies`` list
-        instead replaces the whole policy, and ``{"policies": []}`` clears it
-        to allow-all. Omit it to leave the current policy unchanged::
+        instead replaces the network rules and keeps schedule rules, and
+        ``{"policies": []}`` removes every network rule, which allows all
+        traffic. Omit it to leave the current policy unchanged::
 
             vm.update(policies={"rules": {
                 "nap": {"type": "schedule", "after_last_running_start": 600,
@@ -1006,9 +1015,11 @@ class VM:
         return _decode_model(PolicyDoc, payload)
 
     def set_policies(self, doc: PolicyDoc | dict[str, Any]) -> PolicyDoc:
-        """Replace this VM's network policy with ``doc`` via
-        ``PUT /v1/vms/{id}/policies``. An empty
-        doc (``{}`` or ``{"policies": []}``) clears the policy to allow-all.
+        """Replace this VM's network rules with the ordered list in ``doc`` via
+        ``PUT /v1/vms/{id}/policies``. Schedule rules are kept, and so are
+        secrets ``doc`` does not name. An empty doc (``{}`` or
+        ``{"policies": []}``) removes every network rule, which allows all
+        traffic. To change rules by id, use ``vm.update(policies={"rules": ...})``.
 
         Returns the stored policy document, including response-only hostname
         and warning fields::
@@ -1430,7 +1441,7 @@ class VM:
         rows: int | None = None,
         command: str | None = None,
         persist: bool | None = None,
-        cancel_ttl_secs: int | None = None,
+        idle_timeout: int | None = None,
         on_close: Callable[[Pty.CloseEvent], None] | None = None,
         on_error: Callable[[Exception], None] | None = None,
         use_ticket: bool = True,
@@ -1477,7 +1488,7 @@ class VM:
             "rows": _clamp_pty_dimension(rows) if rows is not None else None,
             "command": command,
             "persist": persist,
-            "cancel_ttl_secs": int(cancel_ttl_secs) if cancel_ttl_secs and cancel_ttl_secs > 0 else None,
+            "idle_timeout": idle_timeout,
         }
 
         ticket: str | None = None

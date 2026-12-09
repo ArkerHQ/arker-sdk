@@ -66,13 +66,17 @@ def arker_create(
     *,
     name: str | None = None,
     template_id: str | None = None,
+    timeout: int | None = None,
 ) -> VM:
+    """Fork the sandbox VM. With ``timeout``, it is deleted that many seconds after it is created."""
     cfg = config or {}
     source = template_id or arker_source(config)
-    return arker_client(config).fork(
-        source_vm_name=source,
-        name=name or cfg.get("name"),
-    )
+    options: dict[str, Any] = {"source_vm_name": source, "name": name or cfg.get("name")}
+    if timeout is not None:
+        options["policies"] = {
+            "rules": {"sandbox-timeout": {"type": "schedule", "after_created": timeout, "action": "delete"}}
+        }
+    return arker_client(config).fork(**options)
 
 
 def arker_get(vm_id: str, config: dict[str, Any] | None = None) -> VM | None:

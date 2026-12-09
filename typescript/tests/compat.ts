@@ -311,11 +311,20 @@ async function testInternalArkerProvider(): Promise<void> {
     retry: false,
   });
 
-  const sandbox = await provider.sandbox.create({ templateId: "catalog-template", name: "created" });
+  await assert.rejects(
+    () => provider.sandbox.create({ templateId: "catalog-template", envs: { A: "B" } }),
+    /cannot apply create option\(s\): envs/,
+  );
+  assert.equal(fetch.calls.length, 0);
+
+  const sandbox = await provider.sandbox.create({ templateId: "catalog-template", name: "created", timeout: 60_500 });
   assert.equal(provider.name, "arker");
   assert.equal(sandbox.sandboxId, "vm_created");
-  assert.equal((JSON.parse(fetch.calls[0]!.body!) as Record<string, unknown>).source_vm_name, "catalog-template");
-  assert.equal((JSON.parse(fetch.calls[0]!.body!) as Record<string, unknown>).name, "created");
+  assert.deepEqual(JSON.parse(fetch.calls[0]!.body!), {
+    source_vm_name: "catalog-template",
+    name: "created",
+    policies: { rules: { "sandbox-timeout": { type: "schedule", after_created: 61, action: "delete" } } },
+  });
 
   const missing = await provider.sandbox.getById("missing");
   assert.equal(missing, null);

@@ -195,7 +195,7 @@ export interface paths {
         /**
          * Replace a VM network policy
          * @deprecated
-         * @description Deprecated: use `policies` on `PATCH /v1/vms/{id}`, which changes rules by id without resending the others. Replaces the complete network policy of a mutable VM owned by the authenticated caller and applies it to the running VM. Rules in the ordered list get ids `rule-0`, `rule-1`, ... and priorities that keep their order. Public base VMs are immutable.
+         * @description Deprecated: use `policies` on `PATCH /v1/vms/{id}`, which changes rules by id without resending the others. Replaces the network rules of a mutable VM owned by the authenticated caller and applies them to the running VM. Schedule rules are kept, and so are secrets the request does not name. Rules in the ordered list get ids `rule-0`, `rule-1`, ..., skipping any id a kept rule has, and priorities that keep their order. Public base VMs are immutable.
          */
         put: operations["putVmPolicies"];
         post?: never;
@@ -946,11 +946,11 @@ export interface components {
         RunState: "pending" | "running" | "completed" | "failed" | "cancelled";
         /** @description Infrastructure provider currently hosting the resource. */
         Provider: string;
-        /** @description A complete replacement for a VM's network policy. Rules are evaluated in order, and the first matching rule determines the result. An empty rule list allows all outbound traffic and permits authenticated inbound access to any guest port. */
+        /** @description A replacement for a VM's network rules. Schedule rules, and secrets not named in `secrets`, are kept. Rules are evaluated in order, and the first matching rule determines the result. An empty rule list allows all outbound traffic and permits authenticated inbound access to any guest port. */
         PolicyWriteRequest: {
             /** @description Ordered network policy rules. An empty list allows all outbound traffic and permits inbound traffic to any guest port after Arker authentication. With an outbound `allow` rule, unmatched outbound traffic is denied. Until an inbound rule applies to requests through a port, inbound access keeps the authenticated default; after that, only the ports that inbound rules other than `deny` name are reachable. */
             policies?: components["schemas"]["PolicyEntry"][];
-            /** @description Named secret values referenced by `${secret:NAME}` in rewrite actions, match values and `auth.token`. Values are encrypted at rest and masked in subsequent policy responses. */
+            /** @description Named secret values referenced by `${secret:NAME}` in rewrite actions, match values and `auth.token`. A value replaces the secret with that name, and secrets not named here are kept. Values are encrypted at rest and masked in subsequent policy responses. */
             secrets?: {
                 [key: string]: string;
             };
@@ -3141,7 +3141,7 @@ export interface components {
              */
             expires_at?: string;
         };
-        /** @description A change to a VM's network policy: only the rules and secrets named are written or removed, and everything else is kept, so `{}` changes nothing. The deprecated `policies` list instead replaces the whole policy. */
+        /** @description A change to a VM's network policy: only the rules and secrets named are written or removed, and everything else is kept, so `{}` changes nothing. The deprecated `policies` list instead replaces every network rule, and keeps schedule rules. */
         PolicyUpdate: {
             /** @description Rules to write, keyed by rule id. A rule replaces any rule with the same id; `null` removes the rule with that id. Rules not named here are kept. The resulting policy must not give two rules of one `type` the same priority. */
             rules?: {
@@ -3153,7 +3153,7 @@ export interface components {
             };
             /**
              * @deprecated
-             * @description Deprecated: an ordered rule list that replaces the whole policy, first match wins. An empty list clears it. Use `rules`. Cannot be combined with `rules`.
+             * @description Deprecated: an ordered rule list that replaces every network rule, first match wins. Schedule rules are kept. An empty list removes every network rule. Use `rules`. Cannot be combined with `rules`.
              */
             policies?: components["schemas"]["PolicyEntry"][] | null;
         };
@@ -3319,11 +3319,17 @@ export interface components {
          * @enum {string}
          */
         ByocProvider: "aws" | "gcp";
+        /**
+         * @description Whether Arker can act in a `byoc` pool's cloud account: `waiting` until the role or service account its setup creates lets Arker in, then `granted`.
+         * @enum {string}
+         */
+        ByocAccess: "waiting" | "granted";
         /** @description Where a `byoc` pool's workers run in your cloud account. This shape is for `provider: aws`. */
         AwsPoolByoc: {
+            access: components["schemas"]["ByocAccess"];
             /** @description AWS account # the workers run in: `aws sts get-caller-identity --query Account --output text`. */
             account_id: string;
-            /** @description Subnets the workers launch into (https://console.aws.amazon.com/vpcconsole/home#subnets:, or `aws ec2 describe-subnets`). They need outbound internet access only: a route to a NAT gateway, or to an internet gateway with public IPv4 addresses assigned on launch. */
+            /** @description Subnets the workers launch into (https://console.aws.amazon.com/vpcconsole/home#subnets:, or `aws ec2 describe-subnets`). They need outbound internet access only: a route to a NAT gateway, or to an internet gateway with public IPv4 addresses assigned on launch. Empty for a pool that names none: its workers launch into any subnet of the account in the pool's region that has such a route. */
             subnet_ids: string[];
             /** @description Security groups for the workers (https://console.aws.amazon.com/vpcconsole/home#SecurityGroups:, or `aws ec2 describe-security-groups`). No inbound rules are needed. */
             security_group_ids: string[];
@@ -3338,6 +3344,7 @@ export interface components {
         };
         /** @description Where a `byoc` pool's workers run in your cloud account. This shape is for `provider: gcp`. */
         GcpPoolByoc: {
+            access: components["schemas"]["ByocAccess"];
             /** @description Google Cloud project ID the workers run in: `gcloud config get-value project`. */
             project_id: string;
             /** @description Subnetwork the workers launch into, in the pool's region: its name (https://console.cloud.google.com/networking/networks/list, or `gcloud compute networks subnets list`), or its full `projects/…/regions/…/subnetworks/…` path when it is shared from another project. The workers need outbound internet access only: Cloud NAT on the subnetwork's region. */
@@ -3357,8 +3364,8 @@ export interface components {
         AwsCreatePoolByoc: {
             /** @description AWS account # the workers run in: `aws sts get-caller-identity --query Account --output text`. */
             account_id: string;
-            /** @description Subnets the workers launch into (https://console.aws.amazon.com/vpcconsole/home#subnets:, or `aws ec2 describe-subnets`). They need outbound internet access only: a route to a NAT gateway, or to an internet gateway with public IPv4 addresses assigned on launch. */
-            subnet_ids: string[];
+            /** @description Subnets the workers launch into (https://console.aws.amazon.com/vpcconsole/home#subnets:, or `aws ec2 describe-subnets`). They need outbound internet access only: a route to a NAT gateway, or to an internet gateway with public IPv4 addresses assigned on launch. Left out or empty, every subnet of the account in the pool's region that has such a route; `security_group_ids` then cannot be named. */
+            subnet_ids?: string[];
             /** @description Security groups for the workers (https://console.aws.amazon.com/vpcconsole/home#SecurityGroups:, or `aws ec2 describe-security-groups`). No inbound rules are needed. */
             security_group_ids?: string[];
             /** @description AWS instance types to launch, in order of preference: bare-metal types Arker's fleet runs the pool's platform on (`aws ec2 describe-instance-type-offerings --filters Name=instance-type,Values='*.metal'`). Defaults to the platform's preferred type. */
@@ -3370,8 +3377,8 @@ export interface components {
             project_id: string;
             /** @description Subnetwork the workers launch into, in the pool's region: its name (https://console.cloud.google.com/networking/networks/list, or `gcloud compute networks subnets list`), or its full `projects/…/regions/…/subnetworks/…` path when it is shared from another project. The workers need outbound internet access only: Cloud NAT on the subnetwork's region. */
             subnetwork: string;
-            /** @description Compute Engine machine types to launch, in order of preference. Required: the platform's types run from a 4-vCPU VM to a 192-vCPU metal host, so a pool names the ones it means. */
-            instance_types: string[];
+            /** @description Compute Engine machine types to launch, in order of preference. Left out, the platform's default: `z3-highmem-192-highlssd-metal` for `sapphirerapids`, the only type a pool may name there for now. */
+            instance_types?: string[];
         };
         /** @description Where a `byoc` pool's workers run in your cloud account, in the shape of the request's `provider`. */
         CreatePoolByoc: components["schemas"]["AwsCreatePoolByoc"] | components["schemas"]["GcpCreatePoolByoc"];
@@ -4840,7 +4847,7 @@ export interface operations {
             query?: {
                 /** @description Window start, within the last 30 days. Defaults to an hour before `started_at_lt`. */
                 started_at_gte?: string;
-                /** @description Window end. Defaults to now. */
+                /** @description Window end. Defaults to now, or to `started_at_gte` when that is later, which gives an empty window. */
                 started_at_lt?: string;
                 /** @description Bucket width in seconds. */
                 step?: 60 | 300 | 3600;
