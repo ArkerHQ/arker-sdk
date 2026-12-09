@@ -111,7 +111,10 @@ class Sandbox(UnsupportedMixin):
 
     @classmethod
     def create(cls, template_id: str | None = None, **kwargs: Any) -> Sandbox:
+        # Like E2B, a sandbox created without a timeout is deleted after 300 seconds.
         timeout = kwargs.pop("timeout", None)
+        if timeout is None:
+            timeout = 300
         arker_config = kwargs.pop("arker", None)
         if kwargs:
             unsupported = ", ".join(sorted(kwargs))
@@ -122,13 +125,7 @@ class Sandbox(UnsupportedMixin):
             native = cls._native_sandbox()
             if native is None:
                 raise
-            if template_id is not None:
-                return cls(
-                    native=native.create(template_id, timeout=timeout)
-                    if timeout is not None
-                    else native.create(template_id)
-                )
-            return cls(native=native.create(timeout=timeout) if timeout is not None else native.create())
+            return cls(native=native.create(template_id, timeout=timeout))
 
     @classmethod
     def connect(cls, sandbox_id: str, **kwargs: Any) -> Sandbox:

@@ -160,6 +160,9 @@ async function testE2BSurface(): Promise<void> {
     assertArkerFirst(fake.captured(), "e2b");
     assert.deepEqual(fake.createCalls[0], { templateId: "catalog-template", timeout: 123 });
     assert.equal(sandbox.sandboxId, "e2b-box");
+    // Like E2B, no timeout means 300 seconds.
+    await E2BSandbox.create();
+    assert.deepEqual(fake.createCalls[1], { timeout: 300_000 });
 
     const command = await sandbox.commands.run("printf e2b");
     assert.deepEqual(command, {

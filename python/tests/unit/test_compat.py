@@ -187,9 +187,9 @@ def test_e2b_official_surface(monkeypatch) -> None:
 
 @pytest.mark.parametrize(
     ("kwargs", "seconds"),
-    [({}, None), ({"timeout": 90}, 90)],
+    [({}, 300), ({"timeout": None}, 300), ({"timeout": 90}, 90)],
 )
-def test_e2b_timeout_deletes_the_sandbox(monkeypatch, kwargs: dict[str, int], seconds: int | None) -> None:
+def test_e2b_timeout_deletes_the_sandbox(monkeypatch, kwargs: dict[str, int | None], seconds: int) -> None:
     monkeypatch.setenv("ARKER_API_KEY", "ark_live_test")
     monkeypatch.setenv("ARKER_BASE_URL", "https://test.invalid/api")
     t = FakeTransport()
@@ -198,13 +198,28 @@ def test_e2b_timeout_deletes_the_sandbox(monkeypatch, kwargs: dict[str, int], se
     with use_transport(t):
         E2BSandbox.create("catalog-template", **kwargs)
 
-    policies = json.loads(t.calls[0]["body"]).get("policies")
-    if seconds is None:
-        assert policies is None
-    else:
-        assert policies == {
-            "rules": {"sandbox-timeout": {"type": "schedule", "after_created": seconds, "action": "delete"}}
-        }
+    assert json.loads(t.calls[0]["body"])["policies"] == {
+        "rules": {"sandbox-timeout": {"type": "schedule", "after_created": seconds, "action": "delete"}}
+    }
+
+
+@pytest.mark.parametrize(("args", "template"), [((), None), (("catalog-template",), "catalog-template")])
+def test_e2b_native_fallback_gets_the_default_timeout(monkeypatch, args: tuple[str, ...], template: str | None) -> None:
+    calls = []
+
+    class NativeSandbox:
+        sandbox_id = "native_e2b"
+
+        @classmethod
+        def create(cls, template: str | None = None, timeout: int | None = None) -> NativeSandbox:
+            calls.append((template, timeout))
+            return cls()
+
+    monkeypatch.setitem(sys.modules, "e2b", types.SimpleNamespace(Sandbox=NativeSandbox))
+    monkeypatch.delenv("ARKER_API_KEY", raising=False)
+
+    assert E2BSandbox.create(*args).sandbox_id == "native_e2b"
+    assert calls == [(template, 300)]
 
 
 def test_e2b_millisecond_timeout_is_refused() -> None:
