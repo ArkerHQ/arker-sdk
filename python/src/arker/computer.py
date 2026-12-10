@@ -1408,8 +1408,19 @@ class VM:
         payload = self._client._request("GET", path, base_url=self.base_url)
         return _decode_model(ListSessionsResponse, payload)
 
-    def create_session(self, *, env: dict[str, str] | None = None, cwd: str | None = None) -> Session:
-        request = CreateSessionRequest(env=env, cwd=cwd)
+    def create_session(
+        self,
+        *,
+        env: dict[str, str] | None = None,
+        cwd: str | None = None,
+        pty: bool | None = None,
+        cols: int | None = None,
+        rows: int | None = None,
+        command: str | None = None,
+    ) -> Session:
+        """``pty`` marks the session for an interactive terminal; ``cols``,
+        ``rows`` and ``command`` are its advisory initial size and command."""
+        request = CreateSessionRequest(env=env, cwd=cwd, pty=pty, cols=cols, rows=rows, command=command)
         payload = self._client._request("POST", f"{_vm_path(self.id)}/sessions", request, base_url=self.base_url)
         return _session_info(payload)
 
