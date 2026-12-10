@@ -295,7 +295,9 @@ func TestDeleteTreatsAbsentAsSuccess(t *testing.T) {
 }
 
 func TestRestartPostsAndSucceedsOnNoContent(t *testing.T) {
+	var posts atomic.Int32
 	c, done := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		posts.Add(1)
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/vms/vm_1/restart" {
 			t.Errorf("restart sent %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)
@@ -307,6 +309,9 @@ func TestRestartPostsAndSucceedsOnNoContent(t *testing.T) {
 
 	if err := c.VM("vm_1").Restart(context.Background()); err != nil {
 		t.Fatalf("restart: %v", err)
+	}
+	if n := posts.Load(); n != 1 {
+		t.Fatalf("restart sent %d requests, want 1", n)
 	}
 }
 
