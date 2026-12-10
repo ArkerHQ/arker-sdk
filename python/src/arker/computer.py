@@ -1023,6 +1023,13 @@ class VM:
         payload = self._client._request("DELETE", _vm_path(self.id), base_url=self.base_url)
         return _decode_model(DeleteVmResponse, payload)
 
+    def restart(self) -> None:
+        """Restart this VM from its disk via ``POST /v1/vms/{id}/restart``.
+        Running commands are cancelled, and anything held only in memory is
+        lost. Sessions keep their working directory and exported environment
+        variables. Returns once the VM is ready."""
+        self._client._request("POST", f"{_vm_path(self.id)}/restart", base_url=self.base_url)
+
     def get_policies(self) -> PolicyDoc:
         """Read this VM's network policy via ``GET /v1/vms/{id}/policies``."""
         payload = self._client._request("GET", f"{_vm_path(self.id)}/policies", base_url=self.base_url)

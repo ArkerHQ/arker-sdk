@@ -294,6 +294,22 @@ func TestDeleteTreatsAbsentAsSuccess(t *testing.T) {
 	}
 }
 
+func TestRestartPostsAndSucceedsOnNoContent(t *testing.T) {
+	var method, path string
+	c, done := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		method, path = r.Method, r.URL.Path
+		w.WriteHeader(http.StatusNoContent)
+	})
+	defer done()
+
+	if err := c.VM("vm_1").Restart(context.Background()); err != nil {
+		t.Fatalf("restart: %v", err)
+	}
+	if method != http.MethodPost || path != "/v1/vms/vm_1/restart" {
+		t.Fatalf("restart sent %s %s", method, path)
+	}
+}
+
 func TestConflictIsTyped(t *testing.T) {
 	c, done := testClient(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusConflict)

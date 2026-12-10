@@ -513,6 +513,7 @@ OpenApiOperationId: TypeAlias = Literal[
     'getVm',
     'deleteVm',
     'patchVm',
+    'restartVm',
     'getVmMetrics',
     'getVmPolicies',
     'putVmPolicies',
@@ -1979,6 +1980,11 @@ class DeleteVmParameters:
 
 @dataclass(frozen=True)
 class PatchVmParameters:
+    id: str
+
+
+@dataclass(frozen=True)
+class RestartVmParameters:
     id: str
 
 

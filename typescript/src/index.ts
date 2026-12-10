@@ -1704,6 +1704,15 @@ export class VM {
   }
 
   /**
+   * Restart this VM from its disk. Running commands are cancelled, and anything
+   * held only in memory is lost. Sessions keep their working directory and
+   * exported environment variables. Resolves once the VM is ready.
+   */
+  async restart(): Promise<void> {
+    await this._client._request("POST", `${vmPath(this.id)}/restart`, undefined, this.baseUrl);
+  }
+
+  /**
    * Read this VM's network policy document.
    */
   async getPolicies(): Promise<PolicyDoc> {

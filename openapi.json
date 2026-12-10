@@ -765,6 +765,62 @@
         }
       }
     },
+    "/v1/vms/{id}/restart": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/VmId"
+        }
+      ],
+      "post": {
+        "summary": "Restart a VM",
+        "description": "Restart a VM from its disk. Running commands are cancelled, and anything held only in memory is lost. Sessions keep their working directory and exported environment variables. Returns once the VM is ready.",
+        "operationId": "restartVm",
+        "tags": [
+          "VMs"
+        ],
+        "responses": {
+          "204": {
+            "description": "The new guest is ready."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestError"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedError"
+          },
+          "402": {
+            "$ref": "#/components/responses/PaymentRequiredError"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenError"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundError"
+          },
+          "408": {
+            "$ref": "#/components/responses/RequestTimeoutError"
+          },
+          "409": {
+            "$ref": "#/components/responses/InvalidStateOrResourceBusyError"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnrecoverableOrUnsupportedOperationError"
+          },
+          "429": {
+            "$ref": "#/components/responses/QuotaExceededOrRateLimitedError"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/CapacityUnavailableOrUnavailableError"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeoutError"
+          }
+        }
+      }
+    },
     "/v1/vms/{id}/metrics": {
       "get": {
         "operationId": "getVmMetrics",
@@ -8575,6 +8631,7 @@
           "getVm",
           "deleteVm",
           "patchVm",
+          "restartVm",
           "getVmMetrics",
           "getVmPolicies",
           "putVmPolicies",
