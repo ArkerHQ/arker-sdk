@@ -380,6 +380,14 @@ func (v *VM) Delete(ctx context.Context) error {
 	return err
 }
 
+// Restart restarts this VM from its disk and returns once it is ready. Running
+// commands are cancelled, and anything held only in memory is lost. Sessions
+// keep their working directory and exported environment variables.
+func (v *VM) Restart(ctx context.Context) error {
+	_, err := v.do(ctx, http.MethodPost, v.path("/restart"), nil, nil)
+	return err
+}
+
 // query builds a URL query from optional values, dropping the unset ones.
 type query struct{ values url.Values }
 

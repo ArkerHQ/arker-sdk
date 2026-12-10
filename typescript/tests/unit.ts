@@ -43,6 +43,10 @@ class FakeFetch {
     });
   }
 
+  addEmpty(predicate: FetchScript["predicate"], status: number): void {
+    this.script.push({ predicate, response: new Response(null, { status }) });
+  }
+
   addNetworkError(predicate: FetchScript["predicate"], message = "response lost"): void {
     this.script.push({ predicate, response: new TypeError(message) });
   }
@@ -1202,6 +1206,16 @@ async function testSyncWriteDoesNotRetryAmbiguousNetworkFailure(): Promise<void>
   assert.equal(fetch.calls.length, 1);
 }
 
+async function testRestart(): Promise<void> {
+  const fetch = new FakeFetch();
+  fetch.addEmpty(
+    (method, url) => method === "POST" && url === "https://test.invalid/api/v1/vms/vm_1/restart",
+    204,
+  );
+  assert.equal(await client(fetch).vm("vm_1").restart(), undefined);
+  assert.deepEqual(fetch.calls.map((c) => c.method), ["POST"]);
+}
+
 async function testGetAndSetPolicies(): Promise<void> {
   const fetch = new FakeFetch();
   fetch.addJson(
@@ -1661,6 +1675,7 @@ await testGetRetriesNetworkFailure();
 await testKeyedRunDoesNotRetryAmbiguousNetworkFailure();
 await testMutationDoesNotRetryServerUnknownOutcome();
 await testSyncWriteDoesNotRetryAmbiguousNetworkFailure();
+await testRestart();
 await testGetAndSetPolicies();
 await testCreateFilesystem();
 await testCancelRun();

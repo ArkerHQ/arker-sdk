@@ -29,7 +29,7 @@ calls do not require a placement. VM operations require a regional endpoint.
 
 | Client | VM |
 | --- | --- |
-| `VM` `Fork` `GetVM` `ListVMs` | `Refresh` `Fork` `Update` `Delete` |
+| `VM` `Fork` `GetVM` `ListVMs` | `Refresh` `Fork` `Update` `Delete` `Restart` |
 | `ListRuns` `ListRegions` `Whoami` | `Run` `ListRuns` `GetRun` `CancelRun` |
 | `ListFilesystems` `CreateFilesystem` | `ListSessions` `CreateSession` `GetSession` |
 | `GetFilesystem` `DeleteFilesystem` | `UpdateSession` `DeleteSession` |

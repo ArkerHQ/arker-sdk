@@ -1885,6 +1885,18 @@ def test_per_entry_unavailable_error_retries(monkeypatch) -> None:
     assert len(t.calls) == 2
 
 
+def test_restart_posts_and_returns_none_on_no_content() -> None:
+    t = FakeTransport()
+    t.add_raw(
+        lambda method, url: method == "POST" and url == "https://test.invalid/api/v1/vms/vm_1/restart",
+        204,
+        b"",
+    )
+    with use_transport(t):
+        assert client().vm("vm_1").restart() is None
+    assert [call["method"] for call in t.calls] == ["POST"]
+
+
 def test_get_and_set_policies() -> None:
     t = FakeTransport()
     t.add_json(
