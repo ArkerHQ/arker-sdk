@@ -77,6 +77,12 @@ RunState: TypeAlias = Literal['pending', 'running', 'completed', 'failed', 'canc
 Provider: TypeAlias = str
 
 
+AbsolutePolicyPaths: TypeAlias = list[str]
+
+
+NonEmptyPolicyBodySubstrings: TypeAlias = list[str]
+
+
 Port: TypeAlias = int
 
 
