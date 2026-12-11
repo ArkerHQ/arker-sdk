@@ -1014,6 +1014,8 @@ export interface components {
              */
             auth?: "open" | "arker";
         };
+        AbsolutePolicyPaths: string[];
+        NonEmptyPolicyBodySubstrings: string[];
         /** @description Match criteria: present fields are combined with AND; list items are combined with OR. `ips` and `hosts` are mutually exclusive, and inbound rules cannot use `hosts`. Port, IP, and host rules operate at the connection layer. Method, path, header, query parameter, and body rules operate at the request layer. */
         PolicyMatch: {
             /** @description Single ports and/or inclusive [start, end] ranges, e.g. [80, 443, [1000, 2000]]. Absent = any port; an empty list is refused. Inbound rules other than `deny` require one or more individual ports, and inbound rules reject ranges. */
@@ -1706,7 +1708,7 @@ export interface components {
             start: number;
             /** @description Exclusive ending byte offset. The range is half-open `[start, end)`, so a whole file of `N` bytes uses `start=0` and `end=N`. */
             end: number;
-            /** @description Lowercase hexadecimal SHA-256 digest used to verify file content. */
+            /** @description SHA-256 digest used to verify file content, as 64 hexadecimal digits in either case. */
             sha256?: string | null;
             /**
              * @description When true, prevent the file content from appearing in logs or previews.
@@ -1732,9 +1734,9 @@ export interface components {
             path: string;
             /** @description File size in bytes. */
             size: number;
-            /** @description Identifier for a multipart upload. */
+            /** @description Identifier for a multipart upload, as 1 to 128 ASCII letters, digits, underscores or hyphens. */
             upload_id: string;
-            /** @description Lowercase hexadecimal SHA-256 digest used to verify file content. */
+            /** @description SHA-256 digest used to verify file content, as 64 hexadecimal digits in either case. */
             sha256?: string | null;
         };
         SyncReadResponse: components["schemas"]["SyncReadInlineResponse"] | components["schemas"]["SyncReadPresignedResponse"];

@@ -5386,6 +5386,28 @@
             "readOnly": true,
             "description": "Server-derived; accepted and ignored on write so a client can PUT back a document it read."
           }
+        },
+        "dependentSchemas": {
+          "policies": {
+            "properties": {
+              "policies": {
+                "items": {
+                  "properties": {
+                    "match": {
+                      "properties": {
+                        "paths": {
+                          "$ref": "#/components/schemas/AbsolutePolicyPaths"
+                        },
+                        "body_contains": {
+                          "$ref": "#/components/schemas/NonEmptyPolicyBodySubstrings"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
       },
       "PolicyDoc": {
@@ -5464,6 +5486,20 @@
             ],
             "description": "Authentication for an inbound rule that exposes a port - `allow`, or a `suspend` or `scaling`-only action. `open` exposes the port publicly; `arker` requires `Authorization: Bearer $ARKER_API_KEY` from the VM owner's organization before forwarding to the guest. The default is `arker`. This field is invalid on deny and outbound rules. Inbound port matches must use individual ports rather than ranges."
           }
+        }
+      },
+      "AbsolutePolicyPaths": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "pattern": "^/"
+        }
+      },
+      "NonEmptyPolicyBodySubstrings": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "PolicyMatch": {
@@ -7578,11 +7614,12 @@
             "minimum": 0
           },
           "sha256": {
-            "description": "Lowercase hexadecimal SHA-256 digest used to verify file content.",
+            "description": "SHA-256 digest used to verify file content, as 64 hexadecimal digits in either case.",
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "pattern": "^[0-9A-Fa-f]{64}$"
           },
           "is_secret": {
             "description": "When true, prevent the file content from appearing in logs or previews.",
@@ -7639,15 +7676,17 @@
             "minimum": 0
           },
           "upload_id": {
-            "description": "Identifier for a multipart upload.",
-            "type": "string"
+            "description": "Identifier for a multipart upload, as 1 to 128 ASCII letters, digits, underscores or hyphens.",
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$"
           },
           "sha256": {
-            "description": "Lowercase hexadecimal SHA-256 digest used to verify file content.",
+            "description": "SHA-256 digest used to verify file content, as 64 hexadecimal digits in either case.",
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "pattern": "^[0-9A-Fa-f]{64}$"
           }
         }
       },
@@ -12043,6 +12082,48 @@
               "$ref": "#/components/schemas/PolicyEntry"
             },
             "description": "Deprecated: an ordered rule list that replaces every network rule, first match wins. Schedule rules are kept. An empty list removes every network rule. Use `rules`. Cannot be combined with `rules`."
+          }
+        },
+        "dependentSchemas": {
+          "rules": {
+            "properties": {
+              "rules": {
+                "additionalProperties": {
+                  "properties": {
+                    "match": {
+                      "properties": {
+                        "paths": {
+                          "$ref": "#/components/schemas/AbsolutePolicyPaths"
+                        },
+                        "body_contains": {
+                          "$ref": "#/components/schemas/NonEmptyPolicyBodySubstrings"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "policies": {
+            "properties": {
+              "policies": {
+                "items": {
+                  "properties": {
+                    "match": {
+                      "properties": {
+                        "paths": {
+                          "$ref": "#/components/schemas/AbsolutePolicyPaths"
+                        },
+                        "body_contains": {
+                          "$ref": "#/components/schemas/NonEmptyPolicyBodySubstrings"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       },
