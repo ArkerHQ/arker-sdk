@@ -6663,6 +6663,20 @@
               }
             ]
           }
+        },
+        "not": {
+          "required": [
+            "background",
+            "time_to_background"
+          ],
+          "properties": {
+            "background": {
+              "const": true
+            },
+            "time_to_background": {
+              "type": "integer"
+            }
+          }
         }
       },
       "RunResponse": {
