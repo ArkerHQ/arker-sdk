@@ -3084,14 +3084,48 @@ def _patch_sync_dir(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize(
-    ("remote_dir", "remote_root"),
+    ("remote_dir", "remote_root", "expected_script"),
     [
-        ("C:\\Windows\\Temp\\app\\", "C:\\Windows\\Temp\\app"),
-        ("C:\\Windows\\Temp\\it's\\", "C:\\Windows\\Temp\\it's"),
+        (
+            "C:\\Windows\\Temp\\app\\",
+            "C:\\Windows\\Temp\\app",
+            "$ProgressPreference='SilentlyContinue'; "
+            "try { [void][IO.Directory]::CreateDirectory('C:\\Windows\\Temp\\app') } "
+            "catch { [Console]::Error.WriteLine($_); exit 1 }; "
+            "tar.exe -xf 'C:\\Windows\\Temp\\.arker-sync-01ARZ3NDEKTSV4RRFFQ69G5FAV.tar' "
+            "-C 'C:\\Windows\\Temp\\app'; "
+            "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; "
+            "Remove-Item -LiteralPath 'C:\\Windows\\Temp\\.arker-sync-01ARZ3NDEKTSV4RRFFQ69G5FAV.tar' "
+            "-Force -ErrorAction Stop",
+        ),
+        (
+            "C:\\Windows\\Temp\\it's\\",
+            "C:\\Windows\\Temp\\it's",
+            "$ProgressPreference='SilentlyContinue'; "
+            "try { [void][IO.Directory]::CreateDirectory('C:\\Windows\\Temp\\it''s') } "
+            "catch { [Console]::Error.WriteLine($_); exit 1 }; "
+            "tar.exe -xf 'C:\\Windows\\Temp\\.arker-sync-01ARZ3NDEKTSV4RRFFQ69G5FAV.tar' "
+            "-C 'C:\\Windows\\Temp\\it''s'; "
+            "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; "
+            "Remove-Item -LiteralPath 'C:\\Windows\\Temp\\.arker-sync-01ARZ3NDEKTSV4RRFFQ69G5FAV.tar' "
+            "-Force -ErrorAction Stop",
+        ),
+        (
+            "C:\\Windows\\Temp\\Bob\u2019s\\",
+            "C:\\Windows\\Temp\\Bob\u2019s",
+            "$ProgressPreference='SilentlyContinue'; "
+            "try { [void][IO.Directory]::CreateDirectory('C:\\Windows\\Temp\\Bob\u2019\u2019s') } "
+            "catch { [Console]::Error.WriteLine($_); exit 1 }; "
+            "tar.exe -xf 'C:\\Windows\\Temp\\.arker-sync-01ARZ3NDEKTSV4RRFFQ69G5FAV.tar' "
+            "-C 'C:\\Windows\\Temp\\Bob\u2019\u2019s'; "
+            "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; "
+            "Remove-Item -LiteralPath 'C:\\Windows\\Temp\\.arker-sync-01ARZ3NDEKTSV4RRFFQ69G5FAV.tar' "
+            "-Force -ErrorAction Stop",
+        ),
     ],
 )
 def test_sync_dir_windows_guest_stages_in_temp_and_extracts_with_tar_exe(
-    tmp_path, monkeypatch, remote_dir: str, remote_root: str
+    tmp_path, monkeypatch, remote_dir: str, remote_root: str, expected_script: str
 ) -> None:
     _patch_sync_dir(monkeypatch)
     remote_tar = f"C:\\Windows\\Temp\\.arker-sync-{SYNC_TEST_ULID}.tar"
@@ -3111,16 +3145,7 @@ def test_sync_dir_windows_guest_stages_in_temp_and_extracts_with_tar_exe(
     prefix = "powershell.exe -NoProfile -NonInteractive -EncodedCommand "
     assert command.startswith(prefix)
     script = base64.b64decode(command[len(prefix) :]).decode("utf-16-le")
-    quoted_root = "'" + remote_root.replace("'", "''") + "'"
-    quoted_tar = "'" + remote_tar.replace("'", "''") + "'"
-    assert script == (
-        "$ErrorActionPreference='Stop'; "
-        "$ProgressPreference='SilentlyContinue'; "
-        f"[void][IO.Directory]::CreateDirectory({quoted_root}); "
-        f"tar.exe -xf {quoted_tar} -C {quoted_root}; "
-        "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; "
-        f"Remove-Item -LiteralPath {quoted_tar} -Force"
-    )
+    assert script == expected_script
 
 
 def test_sync_dir_linux_guest_keeps_the_posix_extract_command(tmp_path, monkeypatch) -> None:
