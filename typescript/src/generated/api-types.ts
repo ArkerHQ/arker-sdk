@@ -1392,7 +1392,7 @@ export interface components {
              * @description Deprecated: use `policies` on `PATCH /v1/vms/{id}`. A change to the VM's network policy, applied as that endpoint applies it before this run and retained afterward. If the policy cannot be stored and applied, the command does not run.
              */
             policies?: components["schemas"]["PolicyUpdate"] | null;
-        };
+        } & (unknown & unknown & unknown);
         RunResponse: components["schemas"]["CompletedRunResponse"] | components["schemas"]["BackgroundRunResponse"];
         CompletedRunResponse: {
             /** @description Session used by this run. Use this identifier to inspect or stop work that continues after the initial response. Absent for resource and signal requests that execute no command. */

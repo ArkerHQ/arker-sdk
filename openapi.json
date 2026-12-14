@@ -6664,20 +6664,56 @@
             ]
           }
         },
-        "not": {
-          "required": [
-            "background",
-            "time_to_background"
-          ],
-          "properties": {
-            "background": {
-              "const": true
-            },
-            "time_to_background": {
-              "type": "integer"
+        "allOf": [
+          {
+            "not": {
+              "required": [
+                "background",
+                "time_to_background"
+              ],
+              "properties": {
+                "background": {
+                  "const": true
+                },
+                "time_to_background": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          {
+            "not": {
+              "required": [
+                "signal",
+                "time_to_background"
+              ],
+              "properties": {
+                "signal": {
+                  "type": "string"
+                },
+                "time_to_background": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          {
+            "not": {
+              "required": [
+                "signal",
+                "background"
+              ],
+              "properties": {
+                "signal": {
+                  "type": "string"
+                },
+                "background": {
+                  "const": true
+                }
+              }
             }
           }
-        }
+        ]
       },
       "RunResponse": {
         "oneOf": [
