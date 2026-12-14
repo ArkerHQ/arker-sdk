@@ -1165,10 +1165,14 @@ class VM:
         path; returning True drops it. Applied BEFORE hashing, so an ignored
         file costs nothing and cannot perturb the incremental diff.
 
+        A Windows VM takes a Windows path such as ``C:\\Users\\me\\project``, and
+        its files are extracted with the guest's own ``tar.exe``.
+
         Returns a :class:`SyncDirResult` (sent / skipped / bytes).
         """
         local_root = os.path.abspath(local_dir)
-        remote_root = "/" + remote_dir.strip("/")
+        windows = _is_windows_path(remote_dir)
+        remote_root = remote_dir.rstrip("\\/") if windows else "/" + remote_dir.strip("/")
 
         # 1. Authoritative remote manifest: rel_path -> sha256. A directory that
         #    doesn't exist yet (or an empty VM) yields {} -> everything is sent.
@@ -1186,7 +1190,7 @@ class VM:
                 if ignore is not None and ignore(rel):
                     continue
                 st = os.stat(abs_path)
-                local_files[rel] = (abs_path, st.st_size, st.st_mtime_ns, st.st_mode & 0o7777)
+                local_files[rel] = (abs_path, st.st_size, st.st_mtime_ns, _sync_mode(st.st_mode, windows))
 
         # 3. Diff local vs the REMOTE manifest → the set of new/changed files.
         result = SyncDirResult(manifest_truncated=manifest_truncated)
@@ -1244,8 +1248,9 @@ class VM:
             retry_network_failures=True,
         )
         response = _decode_model(SyncManifestResponse, payload)
+        windows = _is_windows_path(path)
         return (
-            {entry.path: (entry.hash, entry.mode & 0o7777) for entry in response.entries},
+            {entry.path: (entry.hash, _sync_mode(entry.mode, windows)) for entry in response.entries},
             bool(getattr(response, "truncated", False)),
         )
 
@@ -1287,18 +1292,26 @@ class VM:
             with tarfile.open(tar_local, "w:gz" if compress else "w") as tar:
                 for rel, abs_path in changed:
                     tar.add(abs_path, arcname=rel, recursive=False)
-            remote_tar = f"/tmp/.arker-sync-{_ulid()}.{mode}"
+            windows = _is_windows_path(remote_root)
+            if windows:
+                # A Windows guest has no /tmp; stage in its system temp directory.
+                remote_tar = f"C:\\Windows\\Temp\\.arker-sync-{_ulid()}.{mode}"
+            else:
+                remote_tar = f"/tmp/.arker-sync-{_ulid()}.{mode}"
             with open(tar_local, "rb") as fh:
                 self._sync_write_chunks(remote_tar, os.path.getsize(tar_local), lambda _start, length: fh.read(length))
 
-            q = shlex.quote
-            # `set -e` + explicit rm: any extract failure exits non-zero; the
-            # tarball is removed on success. Missing parent dirs are created by
-            # mkdir/tar.
-            cmd = (
-                f"set -e; mkdir -p {q(remote_root)}; "
-                f"tar -xpf {q(remote_tar)} -C {q(remote_root)}; rm -f {q(remote_tar)}"
-            )
+            if windows:
+                cmd = _windows_extract_command(remote_tar, remote_root)
+            else:
+                q = shlex.quote
+                # `set -e` + explicit rm: any extract failure exits non-zero; the
+                # tarball is removed on success. Missing parent dirs are created by
+                # mkdir/tar.
+                cmd = (
+                    f"set -e; mkdir -p {q(remote_root)}; "
+                    f"tar -xpf {q(remote_tar)} -C {q(remote_root)}; rm -f {q(remote_tar)}"
+                )
             res = self.run(cmd)
             code = getattr(res, "exit_code", None)
             state = getattr(res, "state", None)
@@ -2159,6 +2172,55 @@ def _ulid() -> str:
         out.append(ULID_ALPHABET[raw & 31])
         raw >>= 5
     return "".join(reversed(out))
+
+
+def _is_windows_path(path: str) -> bool:
+    r"""Whether ``path`` names a Windows drive (``C:\...`` or ``C:/...``) or a
+    UNC share (``\\server\share``).
+
+    The VM record has no OS field, so a remote path's shape is how sync_dir
+    recognises a Windows guest."""
+    if path.startswith("\\\\"):
+        return True
+    return len(path) >= 3 and path[0].isascii() and path[0].isalpha() and path[1] == ":" and path[2] in "\\/"
+
+
+def _sync_mode(mode: int, windows: bool) -> int:
+    """The permission bits sync_dir compares for a file.
+
+    A Windows guest reports only the read-only bit, so every writable file
+    compares as ``0o644`` and every read-only one as ``0o444``; an executable
+    whose content is unchanged is then skipped instead of re-sent on every
+    call."""
+    if not windows:
+        return mode & 0o7777
+    return 0o644 if mode & 0o200 else 0o444
+
+
+def _windows_extract_command(remote_tar: str, remote_root: str) -> str:
+    """The command that extracts ``remote_tar`` into ``remote_root`` in a
+    Windows guest.
+
+    A Windows VM runs commands through cmd.exe, so the work is a PowerShell
+    script handed over as base64 (``-EncodedCommand``, UTF-16LE) and cmd.exe
+    interprets nothing inside it. ``tar.exe`` is the archive tool that ships
+    with Windows and reads both .tar and .tar.gz."""
+
+    def quote(value: str) -> str:
+        return "'" + value.replace("'", "''") + "'"
+
+    script = "; ".join(
+        (
+            "$ErrorActionPreference='Stop'",
+            "$ProgressPreference='SilentlyContinue'",
+            f"[void][IO.Directory]::CreateDirectory({quote(remote_root)})",
+            f"tar.exe -xpf {quote(remote_tar)} -C {quote(remote_root)}",
+            "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+            f"Remove-Item -LiteralPath {quote(remote_tar)} -Force",
+        )
+    )
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    return f"powershell.exe -NoProfile -NonInteractive -EncodedCommand {encoded}"
 
 
 def _decode_bytes(text: str, encoding: str) -> bytes:

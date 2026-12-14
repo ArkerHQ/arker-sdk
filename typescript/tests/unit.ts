@@ -1931,6 +1931,101 @@ async function testSyncDirUploadErrorsStopExtraction(): Promise<void> {
 await testSyncDirUploadsThenExtracts();
 await testSyncDirUploadErrorsStopExtraction();
 
+// ── syncDir on Windows VMs ───────────────────────────────────────────
+// A Windows-absolute remote path keeps its shape, stages in the guest's own
+// Temp directory, and extracts with the guest's tar.exe through PowerShell,
+// which cmd.exe passes through untouched because the script is base64.
+
+/** The exact PowerShell script a Windows extract must run. */
+function expectedWindowsExtractScript(remoteTar: string, remoteRoot: string): string {
+  const quote = (value: string) => "'" + value.replace(/'/g, "''") + "'";
+  return [
+    "$ErrorActionPreference='Stop'",
+    "$ProgressPreference='SilentlyContinue'",
+    `[void][IO.Directory]::CreateDirectory(${quote(remoteRoot)})`,
+    `tar.exe -xpf ${quote(remoteTar)} -C ${quote(remoteRoot)}`,
+    "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+    `Remove-Item -LiteralPath ${quote(remoteTar)} -Force`,
+  ].join("; ");
+}
+
+async function testSyncDirWindowsStagesAndExtractsWithTarExe(): Promise<void> {
+  const cases = [
+    { remoteDir: "C:\\Windows\\Temp\\app\\", remoteRoot: "C:\\Windows\\Temp\\app" },
+    { remoteDir: "C:\\Windows\\Temp\\it's\\", remoteRoot: "C:\\Windows\\Temp\\it's" },
+  ];
+  for (const { remoteDir, remoteRoot } of cases) {
+    const { dir, fetch, cleanup } = await syncDirFixture(1);
+    try {
+      acceptSyncArchive(fetch);
+      await client(fetch).vm("vm_1").syncDir(dir, remoteDir);
+
+      assert.equal(JSON.parse(fetch.calls[0]!.body!).path, remoteRoot, "manifest path keeps its Windows shape");
+      const write = JSON.parse(fetch.calls[1]!.body!);
+      const remoteTar: string = write.writes[0].path;
+      assert.ok(remoteTar.startsWith("C:\\Windows\\Temp\\.arker-sync-"), "must stage in Windows Temp");
+
+      const command = JSON.parse(fetch.calls[2]!.body!).command;
+      const prefix = "powershell.exe -NoProfile -NonInteractive -EncodedCommand ";
+      assert.ok(command.startsWith(prefix), "must run through PowerShell -EncodedCommand");
+      const script = Buffer.from(command.slice(prefix.length), "base64").toString("utf16le");
+      assert.equal(script, expectedWindowsExtractScript(remoteTar, remoteRoot));
+    } finally { cleanup(); }
+  }
+}
+
+async function testSyncDirWindowsComparesOnlyTheReadOnlyBit(): Promise<void> {
+  await withCacheDir(async () => {
+    const dir = fs.mkdtempSync(nodePath.join(os.tmpdir(), "syncdir-winmode-"));
+    const file = nodePath.join(dir, "tool.sh");
+    fs.writeFileSync(file, "#!/bin/sh\n");
+    fs.chmodSync(file, 0o755);
+    const hash = createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+    const server = (mode: number) => {
+      const fetch = new FakeFetch();
+      fetch.addJson((m, url) => m === "POST" && url.endsWith("/sync"), 200, {
+        ok: true, op: "manifest", entries: [{ path: "tool.sh", hash, mode }], truncated: false,
+      });
+      acceptSyncArchive(fetch);
+      return fetch;
+    };
+    try {
+      // The guest's missing exec bit must not force an unchanged 0o755 script
+      // to be resent, and any write-bit reporting compares as writable.
+      const writable = server(0o644);
+      assert.equal((await client(writable).vm("vm_1").syncDir(dir, "C:\\app")).sent, 0);
+      const writeBits = server(0o666);
+      assert.equal((await client(writeBits).vm("vm_1").syncDir(dir, "C:\\app")).sent, 0);
+      fs.chmodSync(file, 0o444);
+      const readonly = server(0o644);
+      assert.equal((await client(readonly).vm("vm_1").syncDir(dir, "C:\\app")).sent, 1);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+}
+
+async function testSyncDirLinuxCommandIsUnchanged(): Promise<void> {
+  const { dir, fetch, cleanup } = await syncDirFixture(1);
+  try {
+    acceptSyncArchive(fetch);
+    const vm = client(fetch).vm("vm_1");
+    (vm as unknown as { shouldCompress: () => Promise<boolean> }).shouldCompress = async () => false;
+    await vm.syncDir(dir, "/home/user/p/");
+
+    assert.equal(JSON.parse(fetch.calls[0]!.body!).path, "/home/user/p");
+    const write = JSON.parse(fetch.calls[1]!.body!);
+    const remoteTar: string = write.writes[0].path;
+    assert.match(remoteTar, /^\/tmp\/\.arker-sync-[0-9A-Z]{26}\.tar$/);
+    assert.equal(
+      JSON.parse(fetch.calls[2]!.body!).command,
+      `set -e; mkdir -p '/home/user/p'; tar -xpf '${remoteTar}' -C '/home/user/p'; rm -f '${remoteTar}'`,
+    );
+  } finally { cleanup(); }
+}
+
+await testSyncDirWindowsStagesAndExtractsWithTarExe();
+await testSyncDirWindowsComparesOnlyTheReadOnlyBit();
+await testSyncDirLinuxCommandIsUnchanged();
+
 // ── syncDir assumeEmpty ──────────────────────────────────────────────
 // A known-empty destination does not need a remote manifest request.
 

@@ -3273,6 +3273,160 @@ def test_sync_dir_resends_a_file_whose_permissions_changed(tmp_path, monkeypatch
     assert uploaded == [["run.sh"]]
 
 
+SYNC_RUN_OK = {
+    "stdout": "",
+    "stdout_encoding": "utf-8",
+    "stderr": "",
+    "stderr_encoding": "utf-8",
+    "exit_code": 0,
+}
+
+
+def _sync_write_ok(path: str) -> dict[str, Any]:
+    return {
+        "ok": True,
+        "op": "write",
+        "results": [
+            {
+                "path": path,
+                "size": 1,
+                "received_bytes": 1,
+                "ranges": [{"start": 0, "end": 1}],
+                "complete": True,
+                "written": True,
+            }
+        ],
+    }
+
+
+def _powershell_quote(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _expected_windows_extract_script(remote_tar: str, remote_root: str) -> str:
+    return (
+        "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; "
+        f"[void][IO.Directory]::CreateDirectory({_powershell_quote(remote_root)}); "
+        f"tar.exe -xpf {_powershell_quote(remote_tar)} -C {_powershell_quote(remote_root)}; "
+        "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; "
+        f"Remove-Item -LiteralPath {_powershell_quote(remote_tar)} -Force"
+    )
+
+
+@pytest.mark.parametrize("remote_dir", ["C:\\Windows\\Temp\\app\\", "C:\\Windows\\Temp\\it's\\"])
+def test_sync_dir_windows_stages_and_extracts_with_tar_exe(tmp_path, monkeypatch, remote_dir: str) -> None:
+    """A Windows-absolute remote path is kept as-is (no leading slash), staged
+    on the guest's own drive, and extracted by a cmd.exe-safe PowerShell
+    command, with quotes in the path doubled."""
+    (tmp_path / "app.txt").write_bytes(b"hello\n")
+    fixed = "01TESTSYNCULID0000000000AA"
+    monkeypatch.setattr(sdk, "_ulid", lambda: fixed)
+    monkeypatch.setattr(sdk.VM, "_should_compress", staticmethod(lambda _changed: False))
+    remote_root = remote_dir.rstrip("\\/")
+    remote_tar = f"C:\\Windows\\Temp\\.arker-sync-{fixed}.tar"
+
+    t = FakeTransport()
+    sync = lambda method, url: method == "POST" and url.endswith("/sync")
+    t.add_json(sync, 200, {"root": remote_root, "hash_algo": "sha256", "entries": [], "truncated": False})
+    t.add_json(sync, 200, _sync_write_ok(remote_tar))
+    t.add_json(lambda method, url: method == "POST" and url.endswith("/runs"), 200, SYNC_RUN_OK)
+
+    with use_transport(t):
+        client().vm("vm_1").sync_dir(str(tmp_path), remote_dir)
+
+    assert json.loads(t.calls[0]["body"])["path"] == remote_root
+    (write,) = json.loads(t.calls[1]["body"])["writes"]
+    assert write["path"].startswith("C:\\Windows\\Temp\\.arker-sync-")
+    assert write["path"] == remote_tar
+
+    command = json.loads(t.calls[2]["body"])["command"]
+    prefix = "powershell.exe -NoProfile -NonInteractive -EncodedCommand "
+    assert command.startswith(prefix)
+    script = base64.b64decode(command[len(prefix) :]).decode("utf-16-le")
+    assert script == _expected_windows_extract_script(remote_tar, remote_root)
+
+
+def test_sync_dir_windows_compares_only_the_read_only_bit(tmp_path, monkeypatch) -> None:
+    """A Windows guest reports no exec bit, so a local 0o755 executable must
+    match the guest's writable 0o644 and be skipped; a read-only 0o444 file
+    must still be sent against it."""
+    script = tmp_path / "tool.sh"
+    script.write_bytes(b"#!/bin/sh\n")
+    script.chmod(0o755)
+    digest = hashlib.sha256(b"#!/bin/sh\n").hexdigest()
+
+    def manifest(mode: int) -> dict[str, Any]:
+        return {
+            "root": "C:\\app",
+            "hash_algo": "sha256",
+            "entries": [{"path": "tool.sh", "size": 11, "mode": 0o100000 | mode, "hash": digest}],
+            "truncated": False,
+        }
+
+    uploaded: list[list[str]] = []
+    vm = client().vm("vm_1")
+    monkeypatch.setattr(
+        vm, "_upload_and_extract_tarball", lambda changed, _root: uploaded.append([r for r, _ in changed])
+    )
+    t = FakeTransport()
+    sync = lambda method, url: method == "POST" and url.endswith("/sync")
+    t.add_json(sync, 200, manifest(0o644))
+    # Any other write-bit reporting must compare as writable too.
+    t.add_json(sync, 200, manifest(0o666))
+    t.add_json(sync, 200, manifest(0o644))
+
+    with use_transport(t):
+        writable = vm.sync_dir(str(tmp_path), "C:\\app")
+        write_bits = vm.sync_dir(str(tmp_path), "C:\\app")
+        script.chmod(0o444)
+        readonly = vm.sync_dir(str(tmp_path), "C:\\app")
+
+    assert (writable.sent, writable.skipped) == (0, 1)
+    assert (write_bits.sent, write_bits.skipped) == (0, 1)
+    assert (readonly.sent, readonly.skipped) == (1, 0)
+    assert uploaded == [["tool.sh"]]
+
+
+def test_sync_dir_linux_command_is_unchanged(tmp_path, monkeypatch) -> None:
+    (tmp_path / "app.txt").write_bytes(b"hello\n")
+    fixed = "01TESTSYNCULID0000000000AA"
+    monkeypatch.setattr(sdk, "_ulid", lambda: fixed)
+    monkeypatch.setattr(sdk.VM, "_should_compress", staticmethod(lambda _changed: False))
+    remote_tar = f"/tmp/.arker-sync-{fixed}.tar"
+
+    t = FakeTransport()
+    sync = lambda method, url: method == "POST" and url.endswith("/sync")
+    t.add_json(sync, 200, {"root": "/app", "hash_algo": "sha256", "entries": [], "truncated": False})
+    t.add_json(sync, 200, _sync_write_ok(remote_tar))
+    t.add_json(lambda method, url: method == "POST" and url.endswith("/runs"), 200, SYNC_RUN_OK)
+
+    with use_transport(t):
+        client().vm("vm_1").sync_dir(str(tmp_path), "/app/")
+
+    assert json.loads(t.calls[0]["body"])["path"] == "/app"
+    (write,) = json.loads(t.calls[1]["body"])["writes"]
+    assert write["path"] == remote_tar
+    assert json.loads(t.calls[2]["body"])["command"] == (
+        f"set -e; mkdir -p /app; tar -xpf {remote_tar} -C /app; rm -f {remote_tar}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("C:\\x", True),
+        ("c:/x", True),
+        ("\\\\server\\share", True),
+        ("/x", False),
+        ("C:", False),
+        ("C:x", False),
+        ("relative\\x", False),
+    ],
+)
+def test_is_windows_path(path: str, expected: bool) -> None:
+    assert sdk._is_windows_path(path) is expected
+
+
 def test_update_sets_and_clears_autoscaling_rules() -> None:
     t = FakeTransport()
     t.add_json(
