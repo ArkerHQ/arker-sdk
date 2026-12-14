@@ -2569,16 +2569,21 @@ function syncMode(mode: number | undefined, windows: boolean): number | undefine
  *  A Windows VM runs commands through cmd.exe, so the work is a PowerShell
  *  script handed over as base64 (`-EncodedCommand`, UTF-16LE) and cmd.exe
  *  interprets nothing inside it. `tar.exe` is the archive tool that ships with
- *  Windows and reads both .tar and .tar.gz. */
+ *  Windows and reads both .tar and .tar.gz. The script keeps a native
+ *  command's stderr warning from failing a good extract: a global
+ *  `$ErrorActionPreference='Stop'` lets Windows PowerShell 5.1 turn
+ *  redirected stderr into a terminating NativeCommandError. */
 function windowsExtractCommand(remoteTar: string, remoteRoot: string): string {
-  const quote = (value: string) => "'" + value.replace(/'/g, "''") + "'";
+  // PowerShell also treats the typographic single quotes as string delimiters,
+  // so double each of them along with the ASCII apostrophe.
+  const quote = (value: string) => "'" + value.replace(/['\u2018\u2019\u201a\u201b]/g, (c) => c + c) + "'";
   const script = [
-    "$ErrorActionPreference='Stop'",
     "$ProgressPreference='SilentlyContinue'",
-    `[void][IO.Directory]::CreateDirectory(${quote(remoteRoot)})`,
+    `try { [void][IO.Directory]::CreateDirectory(${quote(remoteRoot)}) } ` +
+      "catch { [Console]::Error.WriteLine($_); exit 1 }",
     `tar.exe -xpf ${quote(remoteTar)} -C ${quote(remoteRoot)}`,
     "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
-    `Remove-Item -LiteralPath ${quote(remoteTar)} -Force`,
+    `Remove-Item -LiteralPath ${quote(remoteTar)} -Force -ErrorAction Stop`,
   ].join("; ");
   const encoded = Buffer.from(script, "utf16le").toString("base64");
   return `powershell.exe -NoProfile -NonInteractive -EncodedCommand ${encoded}`;

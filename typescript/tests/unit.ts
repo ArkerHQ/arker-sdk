@@ -1937,41 +1937,62 @@ await testSyncDirUploadErrorsStopExtraction();
 // which cmd.exe passes through untouched because the script is base64.
 
 /** The exact PowerShell script a Windows extract must run. */
-function expectedWindowsExtractScript(remoteTar: string, remoteRoot: string): string {
-  const quote = (value: string) => "'" + value.replace(/'/g, "''") + "'";
+function expectedWindowsExtractScript(quotedTar: string, quotedRoot: string): string {
   return [
-    "$ErrorActionPreference='Stop'",
     "$ProgressPreference='SilentlyContinue'",
-    `[void][IO.Directory]::CreateDirectory(${quote(remoteRoot)})`,
-    `tar.exe -xpf ${quote(remoteTar)} -C ${quote(remoteRoot)}`,
+    `try { [void][IO.Directory]::CreateDirectory(${quotedRoot}) } ` +
+      "catch { [Console]::Error.WriteLine($_); exit 1 }",
+    `tar.exe -xpf ${quotedTar} -C ${quotedRoot}`,
     "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
-    `Remove-Item -LiteralPath ${quote(remoteTar)} -Force`,
+    `Remove-Item -LiteralPath ${quotedTar} -Force -ErrorAction Stop`,
   ].join("; ");
 }
 
+async function checkSyncDirWindowsExtract(
+  remoteDir: string,
+  remoteRoot: string,
+  quotedRoot: string,
+): Promise<void> {
+  const { dir, fetch, cleanup } = await syncDirFixture(1);
+  try {
+    acceptSyncArchive(fetch);
+    await client(fetch).vm("vm_1").syncDir(dir, remoteDir);
+
+    assert.equal(JSON.parse(fetch.calls[0]!.body!).path, remoteRoot, "manifest path keeps its Windows shape");
+    const write = JSON.parse(fetch.calls[1]!.body!);
+    const remoteTar: string = write.writes[0].path;
+    assert.ok(remoteTar.startsWith("C:\\Windows\\Temp\\.arker-sync-"), "must stage in Windows Temp");
+
+    const command = JSON.parse(fetch.calls[2]!.body!).command;
+    const prefix = "powershell.exe -NoProfile -NonInteractive -EncodedCommand ";
+    assert.ok(command.startsWith(prefix), "must run through PowerShell -EncodedCommand");
+    const script = Buffer.from(command.slice(prefix.length), "base64").toString("utf16le");
+    assert.equal(script, expectedWindowsExtractScript("'" + remoteTar + "'", quotedRoot));
+  } finally { cleanup(); }
+}
+
 async function testSyncDirWindowsStagesAndExtractsWithTarExe(): Promise<void> {
-  const cases = [
-    { remoteDir: "C:\\Windows\\Temp\\app\\", remoteRoot: "C:\\Windows\\Temp\\app" },
-    { remoteDir: "C:\\Windows\\Temp\\it's\\", remoteRoot: "C:\\Windows\\Temp\\it's" },
-  ];
-  for (const { remoteDir, remoteRoot } of cases) {
-    const { dir, fetch, cleanup } = await syncDirFixture(1);
-    try {
-      acceptSyncArchive(fetch);
-      await client(fetch).vm("vm_1").syncDir(dir, remoteDir);
+  await checkSyncDirWindowsExtract(
+    "C:\\Windows\\Temp\\app\\",
+    "C:\\Windows\\Temp\\app",
+    "'C:\\Windows\\Temp\\app'",
+  );
+}
 
-      assert.equal(JSON.parse(fetch.calls[0]!.body!).path, remoteRoot, "manifest path keeps its Windows shape");
-      const write = JSON.parse(fetch.calls[1]!.body!);
-      const remoteTar: string = write.writes[0].path;
-      assert.ok(remoteTar.startsWith("C:\\Windows\\Temp\\.arker-sync-"), "must stage in Windows Temp");
+async function testSyncDirWindowsExtractsIntoAPathWithAnApostrophe(): Promise<void> {
+  await checkSyncDirWindowsExtract(
+    "C:\\Windows\\Temp\\it's\\",
+    "C:\\Windows\\Temp\\it's",
+    "'C:\\Windows\\Temp\\it''s'",
+  );
+}
 
-      const command = JSON.parse(fetch.calls[2]!.body!).command;
-      const prefix = "powershell.exe -NoProfile -NonInteractive -EncodedCommand ";
-      assert.ok(command.startsWith(prefix), "must run through PowerShell -EncodedCommand");
-      const script = Buffer.from(command.slice(prefix.length), "base64").toString("utf16le");
-      assert.equal(script, expectedWindowsExtractScript(remoteTar, remoteRoot));
-    } finally { cleanup(); }
-  }
+async function testSyncDirWindowsExtractsIntoAPathWithATypographicApostrophe(): Promise<void> {
+  await checkSyncDirWindowsExtract(
+    "C:\\Windows\\Temp\\Bob\u2019s\\",
+    "C:\\Windows\\Temp\\Bob\u2019s",
+    "'C:\\Windows\\Temp\\Bob\u2019\u2019s'",
+  );
 }
 
 async function testSyncDirWindowsComparesOnlyContent(): Promise<void> {
@@ -2035,6 +2056,8 @@ async function testSyncDirLinuxCommandIsUnchanged(): Promise<void> {
 }
 
 await testSyncDirWindowsStagesAndExtractsWithTarExe();
+await testSyncDirWindowsExtractsIntoAPathWithAnApostrophe();
+await testSyncDirWindowsExtractsIntoAPathWithATypographicApostrophe();
 await testSyncDirWindowsComparesOnlyContent();
 await testSyncDirLinuxCommandIsUnchanged();
 

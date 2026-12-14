@@ -3299,30 +3299,57 @@ def _sync_write_ok(path: str) -> dict[str, Any]:
     }
 
 
-def _powershell_quote(value: str) -> str:
-    return "'" + value.replace("'", "''") + "'"
-
-
-def _expected_windows_extract_script(remote_tar: str, remote_root: str) -> str:
-    return (
-        "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; "
-        f"[void][IO.Directory]::CreateDirectory({_powershell_quote(remote_root)}); "
-        f"tar.exe -xpf {_powershell_quote(remote_tar)} -C {_powershell_quote(remote_root)}; "
-        "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; "
-        f"Remove-Item -LiteralPath {_powershell_quote(remote_tar)} -Force"
-    )
-
-
-@pytest.mark.parametrize("remote_dir", ["C:\\Windows\\Temp\\app\\", "C:\\Windows\\Temp\\it's\\"])
-def test_sync_dir_windows_stages_and_extracts_with_tar_exe(tmp_path, monkeypatch, remote_dir: str) -> None:
+@pytest.mark.parametrize(
+    ("remote_dir", "remote_root", "expected_script"),
+    [
+        (
+            "C:\\Windows\\Temp\\app\\",
+            "C:\\Windows\\Temp\\app",
+            "$ProgressPreference='SilentlyContinue'; "
+            "try { [void][IO.Directory]::CreateDirectory('C:\\Windows\\Temp\\app') } "
+            "catch { [Console]::Error.WriteLine($_); exit 1 }; "
+            "tar.exe -xpf 'C:\\Windows\\Temp\\.arker-sync-01TESTSYNCULID0000000000AA.tar' "
+            "-C 'C:\\Windows\\Temp\\app'; "
+            "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; "
+            "Remove-Item -LiteralPath 'C:\\Windows\\Temp\\.arker-sync-01TESTSYNCULID0000000000AA.tar' "
+            "-Force -ErrorAction Stop",
+        ),
+        (
+            "C:\\Windows\\Temp\\it's\\",
+            "C:\\Windows\\Temp\\it's",
+            "$ProgressPreference='SilentlyContinue'; "
+            "try { [void][IO.Directory]::CreateDirectory('C:\\Windows\\Temp\\it''s') } "
+            "catch { [Console]::Error.WriteLine($_); exit 1 }; "
+            "tar.exe -xpf 'C:\\Windows\\Temp\\.arker-sync-01TESTSYNCULID0000000000AA.tar' "
+            "-C 'C:\\Windows\\Temp\\it''s'; "
+            "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; "
+            "Remove-Item -LiteralPath 'C:\\Windows\\Temp\\.arker-sync-01TESTSYNCULID0000000000AA.tar' "
+            "-Force -ErrorAction Stop",
+        ),
+        (
+            "C:\\Windows\\Temp\\Bob\u2019s\\",
+            "C:\\Windows\\Temp\\Bob\u2019s",
+            "$ProgressPreference='SilentlyContinue'; "
+            "try { [void][IO.Directory]::CreateDirectory('C:\\Windows\\Temp\\Bob\u2019\u2019s') } "
+            "catch { [Console]::Error.WriteLine($_); exit 1 }; "
+            "tar.exe -xpf 'C:\\Windows\\Temp\\.arker-sync-01TESTSYNCULID0000000000AA.tar' "
+            "-C 'C:\\Windows\\Temp\\Bob\u2019\u2019s'; "
+            "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; "
+            "Remove-Item -LiteralPath 'C:\\Windows\\Temp\\.arker-sync-01TESTSYNCULID0000000000AA.tar' "
+            "-Force -ErrorAction Stop",
+        ),
+    ],
+)
+def test_sync_dir_windows_stages_and_extracts_with_tar_exe(
+    tmp_path, monkeypatch, remote_dir: str, remote_root: str, expected_script: str
+) -> None:
     """A Windows-absolute remote path is kept as-is (no leading slash), staged
     on the guest's own drive, and extracted by a cmd.exe-safe PowerShell
-    command, with quotes in the path doubled."""
+    command, with apostrophes in the path doubled."""
     (tmp_path / "app.txt").write_bytes(b"hello\n")
     fixed = "01TESTSYNCULID0000000000AA"
     monkeypatch.setattr(sdk, "_ulid", lambda: fixed)
     monkeypatch.setattr(sdk.VM, "_should_compress", staticmethod(lambda _changed: False))
-    remote_root = remote_dir.rstrip("\\/")
     remote_tar = f"C:\\Windows\\Temp\\.arker-sync-{fixed}.tar"
 
     t = FakeTransport()
@@ -3343,7 +3370,7 @@ def test_sync_dir_windows_stages_and_extracts_with_tar_exe(tmp_path, monkeypatch
     prefix = "powershell.exe -NoProfile -NonInteractive -EncodedCommand "
     assert command.startswith(prefix)
     script = base64.b64decode(command[len(prefix) :]).decode("utf-16-le")
-    assert script == _expected_windows_extract_script(remote_tar, remote_root)
+    assert script == expected_script
 
 
 def test_sync_dir_windows_compares_only_content(tmp_path, monkeypatch) -> None:

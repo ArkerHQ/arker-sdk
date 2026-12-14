@@ -15,6 +15,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import secrets
 import shlex
 import tarfile
@@ -2203,19 +2204,24 @@ def _windows_extract_command(remote_tar: str, remote_root: str) -> str:
     A Windows VM runs commands through cmd.exe, so the work is a PowerShell
     script handed over as base64 (``-EncodedCommand``, UTF-16LE) and cmd.exe
     interprets nothing inside it. ``tar.exe`` is the archive tool that ships
-    with Windows and reads both .tar and .tar.gz."""
+    with Windows and reads both .tar and .tar.gz. The script keeps a native
+    command's stderr warning from failing a good extract: a global
+    ``$ErrorActionPreference='Stop'`` lets Windows PowerShell 5.1 turn
+    redirected stderr into a terminating NativeCommandError."""
 
     def quote(value: str) -> str:
-        return "'" + value.replace("'", "''") + "'"
+        # PowerShell also treats the typographic single quotes as string
+        # delimiters, so double each of them along with the ASCII apostrophe.
+        return "'" + re.sub("['\u2018\u2019\u201a\u201b]", lambda m: m.group(0) * 2, value) + "'"
 
     script = "; ".join(
         (
-            "$ErrorActionPreference='Stop'",
             "$ProgressPreference='SilentlyContinue'",
-            f"[void][IO.Directory]::CreateDirectory({quote(remote_root)})",
+            f"try {{ [void][IO.Directory]::CreateDirectory({quote(remote_root)}) }} "
+            "catch { [Console]::Error.WriteLine($_); exit 1 }",
             f"tar.exe -xpf {quote(remote_tar)} -C {quote(remote_root)}",
             "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
-            f"Remove-Item -LiteralPath {quote(remote_tar)} -Force",
+            f"Remove-Item -LiteralPath {quote(remote_tar)} -Force -ErrorAction Stop",
         )
     )
     encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
