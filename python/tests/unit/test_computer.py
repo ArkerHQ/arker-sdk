@@ -3346,22 +3346,31 @@ def test_sync_dir_windows_stages_and_extracts_with_tar_exe(tmp_path, monkeypatch
     assert script == _expected_windows_extract_script(remote_tar, remote_root)
 
 
-def test_sync_dir_windows_compares_only_the_read_only_bit(tmp_path, monkeypatch) -> None:
-    """A Windows guest reports no exec bit, so a local 0o755 executable must
-    match the guest's writable 0o644 and be skipped; a read-only 0o444 file
-    must still be sent against it."""
-    script = tmp_path / "tool.sh"
-    script.write_bytes(b"#!/bin/sh\n")
-    script.chmod(0o755)
-    digest = hashlib.sha256(b"#!/bin/sh\n").hexdigest()
+def test_sync_dir_windows_compares_only_content(tmp_path, monkeypatch) -> None:
+    """A Windows VM keeps no POSIX permission bits, so sync_dir compares only
+    file content: local 0o755 and 0o444 files whose hashes match the guest's
+    0o644 entries are both skipped, and only a changed hash is sent."""
+    executable = tmp_path / "run.sh"
+    executable.write_bytes(b"#!/bin/sh\n")
+    executable.chmod(0o755)
+    readonly = tmp_path / "notes.txt"
+    readonly.write_bytes(b"notes\n")
+    readonly.chmod(0o444)
+    (tmp_path / "data.txt").write_bytes(b"new\n")
 
-    def manifest(mode: int) -> dict[str, Any]:
-        return {
-            "root": "C:\\app",
-            "hash_algo": "sha256",
-            "entries": [{"path": "tool.sh", "size": 11, "mode": 0o100000 | mode, "hash": digest}],
-            "truncated": False,
-        }
+    def entry(path: str, data: bytes) -> dict[str, Any]:
+        return {"path": path, "size": len(data), "mode": 0o100644, "hash": hashlib.sha256(data).hexdigest()}
+
+    manifest = {
+        "root": "C:\\app",
+        "hash_algo": "sha256",
+        "entries": [
+            entry("data.txt", b"old\n"),
+            entry("notes.txt", b"notes\n"),
+            entry("run.sh", b"#!/bin/sh\n"),
+        ],
+        "truncated": False,
+    }
 
     uploaded: list[list[str]] = []
     vm = client().vm("vm_1")
@@ -3370,21 +3379,13 @@ def test_sync_dir_windows_compares_only_the_read_only_bit(tmp_path, monkeypatch)
     )
     t = FakeTransport()
     sync = lambda method, url: method == "POST" and url.endswith("/sync")
-    t.add_json(sync, 200, manifest(0o644))
-    # Any other write-bit reporting must compare as writable too.
-    t.add_json(sync, 200, manifest(0o666))
-    t.add_json(sync, 200, manifest(0o644))
+    t.add_json(sync, 200, manifest)
 
     with use_transport(t):
-        writable = vm.sync_dir(str(tmp_path), "C:\\app")
-        write_bits = vm.sync_dir(str(tmp_path), "C:\\app")
-        script.chmod(0o444)
-        readonly = vm.sync_dir(str(tmp_path), "C:\\app")
+        result = vm.sync_dir(str(tmp_path), "C:\\app")
 
-    assert (writable.sent, writable.skipped) == (0, 1)
-    assert (write_bits.sent, write_bits.skipped) == (0, 1)
-    assert (readonly.sent, readonly.skipped) == (1, 0)
-    assert uploaded == [["tool.sh"]]
+    assert (result.sent, result.skipped) == (1, 2)
+    assert uploaded == [["data.txt"]]
 
 
 def test_sync_dir_linux_command_is_unchanged(tmp_path, monkeypatch) -> None:

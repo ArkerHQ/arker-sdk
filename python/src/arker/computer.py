@@ -1180,7 +1180,7 @@ class VM:
 
         # 2. Enumerate local regular files (skip symlinks - the manifest lists
         #    regular files only, so a symlink would always look "missing").
-        local_files: dict[str, tuple[str, int, int, int]] = {}
+        local_files: dict[str, tuple[str, int, int, int | None]] = {}
         for root, _dirs, files in os.walk(local_root):
             for name in files:
                 abs_path = os.path.join(root, name)
@@ -1230,7 +1230,7 @@ class VM:
             self._upload_and_extract_tarball(changed, remote_root)
         return result
 
-    def _remote_manifest(self, path: str) -> tuple[dict[str, tuple[str, int]], bool]:
+    def _remote_manifest(self, path: str) -> tuple[dict[str, tuple[str, int | None]], bool]:
         """Fetch the VM's file manifest under ``path`` → ({rel_path: (sha256,
         permission bits)}, truncated). A path that doesn't exist yet yields an
         empty manifest.
@@ -2185,16 +2185,15 @@ def _is_windows_path(path: str) -> bool:
     return len(path) >= 3 and path[0].isascii() and path[0].isalpha() and path[1] == ":" and path[2] in "\\/"
 
 
-def _sync_mode(mode: int, windows: bool) -> int:
+def _sync_mode(mode: int, windows: bool) -> int | None:
     """The permission bits sync_dir compares for a file.
 
-    A Windows guest reports only the read-only bit, so every writable file
-    compares as ``0o644`` and every read-only one as ``0o444``; an executable
-    whose content is unchanged is then skipped instead of re-sent on every
-    call."""
-    if not windows:
-        return mode & 0o7777
-    return 0o644 if mode & 0o200 else 0o444
+    A Windows VM keeps no POSIX permission bits after tar.exe extracts, so on
+    Windows only file content is compared (``None``); Linux compares
+    ``mode & 0o7777``."""
+    if windows:
+        return None
+    return mode & 0o7777
 
 
 def _windows_extract_command(remote_tar: str, remote_root: str) -> str:

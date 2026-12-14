@@ -1974,31 +1974,43 @@ async function testSyncDirWindowsStagesAndExtractsWithTarExe(): Promise<void> {
   }
 }
 
-async function testSyncDirWindowsComparesOnlyTheReadOnlyBit(): Promise<void> {
+async function testSyncDirWindowsComparesOnlyContent(): Promise<void> {
   await withCacheDir(async () => {
     const dir = fs.mkdtempSync(nodePath.join(os.tmpdir(), "syncdir-winmode-"));
-    const file = nodePath.join(dir, "tool.sh");
-    fs.writeFileSync(file, "#!/bin/sh\n");
-    fs.chmodSync(file, 0o755);
-    const hash = createHash("sha256").update(fs.readFileSync(file)).digest("hex");
-    const server = (mode: number) => {
-      const fetch = new FakeFetch();
-      fetch.addJson((m, url) => m === "POST" && url.endsWith("/sync"), 200, {
-        ok: true, op: "manifest", entries: [{ path: "tool.sh", hash, mode }], truncated: false,
-      });
-      acceptSyncArchive(fetch);
-      return fetch;
-    };
+    const executable = nodePath.join(dir, "run.sh");
+    fs.writeFileSync(executable, "#!/bin/sh\n");
+    fs.chmodSync(executable, 0o755);
+    const readonly = nodePath.join(dir, "notes.txt");
+    fs.writeFileSync(readonly, "notes\n");
+    fs.chmodSync(readonly, 0o444);
+    fs.writeFileSync(nodePath.join(dir, "data.txt"), "new\n");
+    const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+    const fetch = new FakeFetch();
+    fetch.addJson((m, url) => m === "POST" && url.endsWith("/sync"), 200, {
+      ok: true, op: "manifest",
+      entries: [
+        { path: "data.txt", hash: hash("old\n"), mode: 0o644 },
+        { path: "notes.txt", hash: hash("notes\n"), mode: 0o644 },
+        { path: "run.sh", hash: hash("#!/bin/sh\n"), mode: 0o644 },
+      ],
+      truncated: false,
+    });
+    acceptSyncArchive(fetch);
     try {
-      // The guest's missing exec bit must not force an unchanged 0o755 script
-      // to be resent, and any write-bit reporting compares as writable.
-      const writable = server(0o644);
-      assert.equal((await client(writable).vm("vm_1").syncDir(dir, "C:\\app")).sent, 0);
-      const writeBits = server(0o666);
-      assert.equal((await client(writeBits).vm("vm_1").syncDir(dir, "C:\\app")).sent, 0);
-      fs.chmodSync(file, 0o444);
-      const readonly = server(0o644);
-      assert.equal((await client(readonly).vm("vm_1").syncDir(dir, "C:\\app")).sent, 1);
+      // A Windows guest keeps no POSIX permission bits, so only content is
+      // compared: the 0o755 and 0o444 files match their 0o644 entries and are
+      // skipped, while the changed hash is sent.
+      const result = await client(fetch).vm("vm_1").syncDir(dir, "C:\\app");
+      assert.equal(result.sent, 1);
+      assert.equal(result.skipped, 2);
+      const write = fetch.calls.find(
+        (c) => c.url.endsWith("/sync") && (c.body ?? "").includes('"op":"write"'),
+      );
+      assert.ok(write, "syncDir must upload the changed file");
+      const entry = JSON.parse(write!.body!).writes[0];
+      const tarball = (await import("node:zlib")).gunzipSync(Buffer.from(entry.content, "base64")).toString("latin1");
+      assert.ok(tarball.includes("data.txt"), "the changed file must be sent");
+      assert.ok(!tarball.includes("notes.txt") && !tarball.includes("run.sh"), "unchanged files must be skipped");
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 }
@@ -2023,7 +2035,7 @@ async function testSyncDirLinuxCommandIsUnchanged(): Promise<void> {
 }
 
 await testSyncDirWindowsStagesAndExtractsWithTarExe();
-await testSyncDirWindowsComparesOnlyTheReadOnlyBit();
+await testSyncDirWindowsComparesOnlyContent();
 await testSyncDirLinuxCommandIsUnchanged();
 
 // ── syncDir assumeEmpty ──────────────────────────────────────────────

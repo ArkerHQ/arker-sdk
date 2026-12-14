@@ -2556,14 +2556,12 @@ function isWindowsPath(path: string): boolean {
   return /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
 }
 
-/** The permission bits syncDir compares for a file. A Windows guest reports
- *  only the read-only bit, so both sides compare as `0o644` (writable) or
- *  `0o444` (read-only); an unchanged executable is then skipped instead of
- *  re-sent on every call. */
+/** The permission bits syncDir compares for a file. A Windows VM keeps no POSIX
+ *  permission bits after tar.exe extracts, so on Windows only file content is
+ *  compared. */
 function syncMode(mode: number | undefined, windows: boolean): number | undefined {
-  if (mode === undefined) return undefined;
-  if (!windows) return mode & 0o7777;
-  return mode & 0o200 ? 0o644 : 0o444;
+  if (mode === undefined || windows) return undefined;
+  return mode & 0o7777;
 }
 
 /** The command that extracts `remoteTar` into `remoteRoot` in a Windows guest.
