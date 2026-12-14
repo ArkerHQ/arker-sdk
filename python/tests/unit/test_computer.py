@@ -3026,3 +3026,158 @@ def test_pool_shell_is_refused_before_creating_session() -> None:
         with pytest.raises(ValueError, match="interactive shells"):
             vm.connect_pty()
     assert t.calls == []
+
+
+# ── sync_dir into Windows VMs ────────────────────────────────────────
+
+SYNC_TEST_ULID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+
+
+def _script_sync_dir_responses(t: FakeTransport, remote_tar: str) -> None:
+    sync_predicate = lambda method, url: method == "POST" and url.endswith("/v1/vms/vm_1/sync")
+    t.add_json(
+        sync_predicate,
+        200,
+        {"root": "/", "hash_algo": "sha256", "entries": [], "truncated": False},
+    )
+    t.add_json(
+        sync_predicate,
+        200,
+        {
+            "ok": True,
+            "op": "write",
+            "results": [
+                {
+                    "path": remote_tar,
+                    "size": 1,
+                    "received_bytes": 1,
+                    "ranges": [{"start": 0, "end": 1}],
+                    "complete": True,
+                    "written": True,
+                }
+            ],
+        },
+    )
+    t.add_json(
+        lambda method, url: method == "POST" and url.endswith("/v1/vms/vm_1/runs"),
+        200,
+        {
+            "stdout": "",
+            "stdout_encoding": "utf-8",
+            "stderr": "",
+            "stderr_encoding": "utf-8",
+            "exit_code": 0,
+        },
+    )
+
+
+def _sync_dir_local_tree(tmp_path) -> str:
+    local = tmp_path / "local"
+    local.mkdir()
+    (local / "hello.txt").write_text("hello")
+    return str(local)
+
+
+def _patch_sync_dir(monkeypatch) -> None:
+    monkeypatch.setattr(sdk, "_ulid", lambda: SYNC_TEST_ULID)
+    monkeypatch.setattr(sdk.VM, "_should_compress", staticmethod(lambda _changed: False))
+
+
+@pytest.mark.parametrize(
+    ("remote_dir", "remote_root", "expected_script"),
+    [
+        (
+            "C:\\Windows\\Temp\\app\\",
+            "C:\\Windows\\Temp\\app",
+            "$ProgressPreference='SilentlyContinue'; "
+            "try { [void][IO.Directory]::CreateDirectory('C:\\Windows\\Temp\\app') } "
+            "catch { [Console]::Error.WriteLine($_); exit 1 }; "
+            "tar.exe -xf 'C:\\Windows\\Temp\\.arker-sync-01ARZ3NDEKTSV4RRFFQ69G5FAV.tar' "
+            "-C 'C:\\Windows\\Temp\\app'; "
+            "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; "
+            "Remove-Item -LiteralPath 'C:\\Windows\\Temp\\.arker-sync-01ARZ3NDEKTSV4RRFFQ69G5FAV.tar' "
+            "-Force -ErrorAction Stop",
+        ),
+        (
+            "C:\\Windows\\Temp\\it's\\",
+            "C:\\Windows\\Temp\\it's",
+            "$ProgressPreference='SilentlyContinue'; "
+            "try { [void][IO.Directory]::CreateDirectory('C:\\Windows\\Temp\\it''s') } "
+            "catch { [Console]::Error.WriteLine($_); exit 1 }; "
+            "tar.exe -xf 'C:\\Windows\\Temp\\.arker-sync-01ARZ3NDEKTSV4RRFFQ69G5FAV.tar' "
+            "-C 'C:\\Windows\\Temp\\it''s'; "
+            "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; "
+            "Remove-Item -LiteralPath 'C:\\Windows\\Temp\\.arker-sync-01ARZ3NDEKTSV4RRFFQ69G5FAV.tar' "
+            "-Force -ErrorAction Stop",
+        ),
+        (
+            "C:\\Windows\\Temp\\Bob\u2019s\\",
+            "C:\\Windows\\Temp\\Bob\u2019s",
+            "$ProgressPreference='SilentlyContinue'; "
+            "try { [void][IO.Directory]::CreateDirectory('C:\\Windows\\Temp\\Bob\u2019\u2019s') } "
+            "catch { [Console]::Error.WriteLine($_); exit 1 }; "
+            "tar.exe -xf 'C:\\Windows\\Temp\\.arker-sync-01ARZ3NDEKTSV4RRFFQ69G5FAV.tar' "
+            "-C 'C:\\Windows\\Temp\\Bob\u2019\u2019s'; "
+            "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; "
+            "Remove-Item -LiteralPath 'C:\\Windows\\Temp\\.arker-sync-01ARZ3NDEKTSV4RRFFQ69G5FAV.tar' "
+            "-Force -ErrorAction Stop",
+        ),
+    ],
+)
+def test_sync_dir_windows_guest_stages_in_temp_and_extracts_with_tar_exe(
+    tmp_path, monkeypatch, remote_dir: str, remote_root: str, expected_script: str
+) -> None:
+    _patch_sync_dir(monkeypatch)
+    remote_tar = f"C:\\Windows\\Temp\\.arker-sync-{SYNC_TEST_ULID}.tar"
+    t = FakeTransport()
+    _script_sync_dir_responses(t, remote_tar)
+
+    with use_transport(t):
+        result = client().vm("vm_1").sync_dir(_sync_dir_local_tree(tmp_path), remote_dir)
+
+    assert result.sent == 1
+    assert json.loads(t.calls[0]["body"]) == {"op": "manifest", "path": remote_root}
+    writes = json.loads(t.calls[1]["body"])["writes"]
+    assert len(writes) == 1
+    assert writes[0]["path"] == remote_tar
+
+    command = json.loads(t.calls[2]["body"])["command"]
+    prefix = "powershell.exe -NoProfile -NonInteractive -EncodedCommand "
+    assert command.startswith(prefix)
+    script = base64.b64decode(command[len(prefix) :]).decode("utf-16-le")
+    assert script == expected_script
+
+
+def test_sync_dir_linux_guest_keeps_the_posix_extract_command(tmp_path, monkeypatch) -> None:
+    _patch_sync_dir(monkeypatch)
+    remote_tar = f"/tmp/.arker-sync-{SYNC_TEST_ULID}.tar"
+    t = FakeTransport()
+    _script_sync_dir_responses(t, remote_tar)
+
+    with use_transport(t):
+        result = client().vm("vm_1").sync_dir(_sync_dir_local_tree(tmp_path), "/app/")
+
+    assert result.sent == 1
+    assert json.loads(t.calls[0]["body"]) == {"op": "manifest", "path": "/app"}
+    writes = json.loads(t.calls[1]["body"])["writes"]
+    assert len(writes) == 1
+    assert writes[0]["path"] == remote_tar
+    assert json.loads(t.calls[2]["body"])["command"] == (
+        f"set -e; mkdir -p /app; tar -xf {remote_tar} -C /app; rm -f {remote_tar}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("C:\\x", True),
+        ("c:/x", True),
+        ("\\\\server\\share", True),
+        ("/x", False),
+        ("C:", False),
+        ("C:x", False),
+        ("relative\\x", False),
+    ],
+)
+def test_is_windows_path_matches_drive_and_unc_shapes(path: str, expected: bool) -> None:
+    assert sdk._is_windows_path(path) is expected

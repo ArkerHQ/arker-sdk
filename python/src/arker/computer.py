@@ -15,6 +15,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import secrets
 import shlex
 import tarfile
@@ -1066,10 +1067,13 @@ class VM:
         path; returning True drops it. Applied BEFORE hashing, so an ignored
         file costs nothing and cannot perturb the incremental diff.
 
+        A Windows VM takes a Windows path such as ``C:\\Users\\me\\project``,
+        and its files are extracted with the guest's own ``tar.exe``.
+
         Returns a :class:`SyncDirResult` (sent / skipped / bytes).
         """
         local_root = os.path.abspath(local_dir)
-        remote_root = "/" + remote_dir.strip("/")
+        remote_root = remote_dir.rstrip("\\/") if _is_windows_path(remote_dir) else "/" + remote_dir.strip("/")
 
         # 1. Authoritative remote manifest: rel_path -> sha256. A directory that
         #    doesn't exist yet (or an empty VM) yields {} -> everything is sent.
@@ -1195,17 +1199,26 @@ class VM:
             with tarfile.open(tar_local, "w:gz" if compress else "w") as tar:
                 for rel, abs_path in changed:
                     tar.add(abs_path, arcname=rel, recursive=False)
-            remote_tar = f"/tmp/.arker-sync-{_ulid()}.{mode}"
+            windows = _is_windows_path(remote_root)
+            if windows:
+                # A Windows guest has no /tmp; stage in its system temp directory.
+                remote_tar = f"C:\\Windows\\Temp\\.arker-sync-{_ulid()}.{mode}"
+            else:
+                remote_tar = f"/tmp/.arker-sync-{_ulid()}.{mode}"
             with open(tar_local, "rb") as fh:
                 self._sync_write_chunks(remote_tar, os.path.getsize(tar_local), lambda _start, length: fh.read(length))
 
-            q = shlex.quote
-            # `set -e` + explicit rm: any extract failure exits non-zero; the
-            # tarball is removed on success. Missing parent dirs are created by
-            # mkdir/tar.
-            cmd = (
-                f"set -e; mkdir -p {q(remote_root)}; tar -xf {q(remote_tar)} -C {q(remote_root)}; rm -f {q(remote_tar)}"
-            )
+            if windows:
+                cmd = _windows_extract_command(remote_tar, remote_root)
+            else:
+                q = shlex.quote
+                # `set -e` + explicit rm: any extract failure exits non-zero; the
+                # tarball is removed on success. Missing parent dirs are created by
+                # mkdir/tar.
+                cmd = (
+                    f"set -e; mkdir -p {q(remote_root)}; tar -xf {q(remote_tar)} -C {q(remote_root)}; "
+                    f"rm -f {q(remote_tar)}"
+                )
             res = self.run(cmd)
             code = getattr(res, "exit_code", None)
             state = getattr(res, "state", None)
@@ -2027,6 +2040,52 @@ def _ulid() -> str:
         out.append(ULID_ALPHABET[raw & 31])
         raw >>= 5
     return "".join(reversed(out))
+
+
+def _is_windows_path(path: str) -> bool:
+    """Whether ``path`` is a Windows-absolute path: a drive letter and colon
+    followed by ``\\`` or ``/`` (``C:\\...``, ``c:/...``), or a UNC path starting
+    with ``\\\\``.
+
+    The VM record has no OS field, so a remote path's shape is how sync_dir
+    recognises a Windows guest.
+    """
+    return path.startswith("\\\\") or (
+        len(path) >= 3 and path[0].isascii() and path[0].isalpha() and path[1] == ":" and path[2] in "\\/"
+    )
+
+
+def _windows_extract_command(remote_tar: str, remote_root: str) -> str:
+    """Build the PowerShell command that extracts the staged archive into a
+    Windows guest and removes it.
+
+    A Windows VM runs commands through cmd.exe, so the script goes as base64
+    (``-EncodedCommand``) and cmd.exe interprets nothing in it. ``tar.exe``
+    ships with Windows and reads both .tar and .tar.gz. The script keeps a
+    native command's stderr warning from failing a good extract: a global
+    ``$ErrorActionPreference='Stop'`` lets Windows PowerShell 5.1 turn
+    redirected stderr into a terminating NativeCommandError.
+    """
+
+    def quoted(path: str) -> str:
+        # PowerShell also treats the typographic single quotes as string
+        # delimiters, so double each of them along with the ASCII apostrophe.
+        return "'" + re.sub("['\u2018\u2019\u201a\u201b]", lambda m: m.group(0) * 2, path) + "'"
+
+    tar = quoted(remote_tar)
+    root = quoted(remote_root)
+    script = "; ".join(
+        [
+            "$ProgressPreference='SilentlyContinue'",
+            f"try {{ [void][IO.Directory]::CreateDirectory({root}) }} "
+            "catch { [Console]::Error.WriteLine($_); exit 1 }",
+            f"tar.exe -xf {tar} -C {root}",
+            "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+            f"Remove-Item -LiteralPath {tar} -Force -ErrorAction Stop",
+        ]
+    )
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    return f"powershell.exe -NoProfile -NonInteractive -EncodedCommand {encoded}"
 
 
 def _decode_bytes(text: str, encoding: str) -> bytes:
