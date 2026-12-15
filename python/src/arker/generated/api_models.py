@@ -89,6 +89,9 @@ NonEmptyPolicyHeaderValue: TypeAlias = str
 NonEmptyPolicyHeaderValues: TypeAlias = dict[str, list[NonEmptyPolicyHeaderValue]]
 
 
+NonEmptyPolicyQueryValues: TypeAlias = dict[str, list[str]]
+
+
 Port: TypeAlias = int
 
 

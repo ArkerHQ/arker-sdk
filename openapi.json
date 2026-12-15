@@ -5388,6 +5388,9 @@
                         },
                         "headers": {
                           "$ref": "#/components/schemas/NonEmptyPolicyHeaderValues"
+                        },
+                        "query_params": {
+                          "$ref": "#/components/schemas/NonEmptyPolicyQueryValues"
                         }
                       }
                     }
@@ -5498,6 +5501,16 @@
           "items": {
             "type": "string",
             "minLength": 1
+          }
+        }
+      },
+      "NonEmptyPolicyQueryValues": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
           }
         }
       },
@@ -12141,6 +12154,9 @@
                         },
                         "headers": {
                           "$ref": "#/components/schemas/NonEmptyPolicyHeaderValues"
+                        },
+                        "query_params": {
+                          "$ref": "#/components/schemas/NonEmptyPolicyQueryValues"
                         }
                       }
                     }
@@ -12164,6 +12180,9 @@
                         },
                         "headers": {
                           "$ref": "#/components/schemas/NonEmptyPolicyHeaderValues"
+                        },
+                        "query_params": {
+                          "$ref": "#/components/schemas/NonEmptyPolicyQueryValues"
                         }
                       }
                     }
