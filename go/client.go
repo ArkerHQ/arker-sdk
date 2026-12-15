@@ -255,6 +255,9 @@ func retryable(err *Error) bool {
 		return true
 	case retryableCodes[err.Code]:
 		return true
+	// A 409 is worth repeating only when the server says when to try again.
+	case err.StatusCode == http.StatusConflict && err.RetryAfter != nil:
+		return true
 	case err.Code != "internal":
 		return false
 	}

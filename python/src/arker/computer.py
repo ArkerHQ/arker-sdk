@@ -1819,7 +1819,7 @@ def _retry_delay(retry: RetryOptions, attempt: int, error: ArkerError | None = N
     """
     jitter_range = max(1, int(retry.jitter_s * 1000) + 1)
     jitter = secrets.randbelow(jitter_range) / 1000.0
-    hint = _wire_retry_after((error.raw or {}).get("retry_after_seconds")) if error else None
+    hint = _retry_after_hint(error)
     if hint is not None:
         if retry.max_delay_s is not None:
             hint = min(float(hint), retry.max_delay_s)
@@ -2127,6 +2127,10 @@ def _wire_retry_after(value: Any) -> float | None:
     return float(value)
 
 
+def _retry_after_hint(error: ArkerError | None) -> float | None:
+    return _wire_retry_after((error.raw or {}).get("retry_after_seconds")) if error else None
+
+
 def _delete_after_failed_build(vm: VM, attempts: int = 3, base_delay_s: float = 1.0) -> None:
     for attempt in range(attempts):
         try:
@@ -2149,6 +2153,9 @@ def _is_retryable(status: int, error: ArkerError | None, *, replay_safe: bool = 
         if work != "not_started":
             return False
         replay_safe = True
+    # A 409 is worth repeating only when the server says when to try again.
+    if status == 409 and _retry_after_hint(error) is not None:
+        return replay_safe
     return replay_safe and (status in RETRYABLE_HTTP or bool(error and error.code in RETRYABLE_CODES))
 
 

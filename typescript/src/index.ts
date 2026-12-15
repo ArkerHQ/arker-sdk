@@ -2390,6 +2390,13 @@ function wireRetryAfter(value: unknown): number | undefined {
   return value;
 }
 
+// Read from the raw envelope: the hint is on every typed error, including
+// codes newer than the schema this SDK validates bodies against.
+function retryAfterHint(error?: ArkerError): number | undefined {
+  const envelope = error?.raw ?? error?.body;
+  return isObject(envelope) ? wireRetryAfter(envelope.retry_after_seconds) : undefined;
+}
+
 function isRetryable(status: number, error?: ArkerError, replaySafe = false): boolean {
   if (error?.code === "quota_exceeded") return false;
   const work = error?.body?.recovery?.work;
@@ -2397,6 +2404,8 @@ function isRetryable(status: number, error?: ArkerError, replaySafe = false): bo
     if (work !== "not_started") return false;
     replaySafe = true;
   }
+  // A 409 is worth repeating only when the server says when to try again.
+  if (status === 409 && retryAfterHint(error) !== undefined) return replaySafe;
   return replaySafe && (RETRYABLE_HTTP.has(status) || Boolean(error && RETRYABLE_CODES.has(error.code)));
 }
 
@@ -2404,10 +2413,7 @@ function retryDelay(retry: RetryConfig, attempt: number, error?: ArkerError): nu
   // The server's hint beats backoff, bounded by an explicitly configured
   // maxDelayMs - the caller's latency budget outranks the server. The DEFAULT
   // max only shapes backoff; applying it here would neuter real capacity waits.
-  // Read from the raw envelope: the hint is on every typed error, including
-  // codes newer than the schema this SDK validates bodies against.
-  const envelope = error?.raw ?? error?.body;
-  const hint = isObject(envelope) ? wireRetryAfter(envelope.retry_after_seconds) : undefined;
+  const hint = retryAfterHint(error);
   if (hint !== undefined) {
     return Math.min(hint * 1000, retry.hintCapMs ?? Number.POSITIVE_INFINITY) + jitter(retry.jitterMs);
   }
