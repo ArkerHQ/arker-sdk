@@ -628,6 +628,9 @@
           "404": {
             "$ref": "#/components/responses/NotFoundError"
           },
+          "409": {
+            "$ref": "#/components/responses/ConflictError"
+          },
           "422": {
             "$ref": "#/components/responses/UnrecoverableError"
           },
@@ -676,7 +679,7 @@
             "$ref": "#/components/responses/NotFoundError"
           },
           "409": {
-            "$ref": "#/components/responses/InvalidStateOrResourceBusyError"
+            "$ref": "#/components/responses/ConflictOrInvalidStateOrResourceBusyError"
           },
           "422": {
             "$ref": "#/components/responses/UnrecoverableError"
@@ -742,7 +745,7 @@
             "$ref": "#/components/responses/RequestTimeoutError"
           },
           "409": {
-            "$ref": "#/components/responses/AlreadyExistsOrInvalidStateOrResourceBusyError"
+            "$ref": "#/components/responses/AlreadyExistsOrConflictOrInvalidStateOrResourceBusyError"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLargeError"
@@ -801,7 +804,7 @@
             "$ref": "#/components/responses/RequestTimeoutError"
           },
           "409": {
-            "$ref": "#/components/responses/InvalidStateOrResourceBusyError"
+            "$ref": "#/components/responses/ConflictOrInvalidStateOrResourceBusyError"
           },
           "422": {
             "$ref": "#/components/responses/UnrecoverableOrUnsupportedOperationError"
@@ -891,6 +894,9 @@
           "404": {
             "$ref": "#/components/responses/NotFoundError"
           },
+          "409": {
+            "$ref": "#/components/responses/ConflictError"
+          },
           "422": {
             "$ref": "#/components/responses/UnsupportedOperationError"
           },
@@ -946,7 +952,7 @@
             "$ref": "#/components/responses/NotFoundError"
           },
           "409": {
-            "$ref": "#/components/responses/InvalidStateError"
+            "$ref": "#/components/responses/ConflictOrInvalidStateError"
           },
           "422": {
             "$ref": "#/components/responses/UnrecoverableOrUnsupportedOperationError"
@@ -1010,7 +1016,7 @@
             "$ref": "#/components/responses/RequestTimeoutError"
           },
           "409": {
-            "$ref": "#/components/responses/InvalidStateError"
+            "$ref": "#/components/responses/ConflictOrInvalidStateError"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLargeError"
@@ -1202,7 +1208,7 @@
             "$ref": "#/components/responses/NotFoundError"
           },
           "409": {
-            "$ref": "#/components/responses/InvalidStateError"
+            "$ref": "#/components/responses/ConflictOrInvalidStateError"
           },
           "422": {
             "$ref": "#/components/responses/UnrecoverableError"
@@ -1262,7 +1268,7 @@
             "$ref": "#/components/responses/NotFoundError"
           },
           "409": {
-            "$ref": "#/components/responses/InvalidStateError"
+            "$ref": "#/components/responses/ConflictOrInvalidStateError"
           },
           "422": {
             "$ref": "#/components/responses/UnrecoverableError"
@@ -1312,7 +1318,7 @@
             "$ref": "#/components/responses/NotFoundError"
           },
           "409": {
-            "$ref": "#/components/responses/InvalidStateOrResourceBusyError"
+            "$ref": "#/components/responses/ConflictOrInvalidStateOrResourceBusyError"
           },
           "422": {
             "$ref": "#/components/responses/UnrecoverableOrUnsupportedOperationError"
@@ -1386,7 +1392,7 @@
             "$ref": "#/components/responses/NotFoundError"
           },
           "409": {
-            "$ref": "#/components/responses/InvalidStateError"
+            "$ref": "#/components/responses/ConflictOrInvalidStateError"
           },
           "422": {
             "$ref": "#/components/responses/UnrecoverableError"
@@ -1515,7 +1521,7 @@
             "$ref": "#/components/responses/NotFoundError"
           },
           "409": {
-            "$ref": "#/components/responses/InvalidStateError"
+            "$ref": "#/components/responses/ConflictOrInvalidStateError"
           },
           "422": {
             "$ref": "#/components/responses/UnrecoverableError"
@@ -1578,7 +1584,7 @@
             "$ref": "#/components/responses/RequestTimeoutError"
           },
           "409": {
-            "$ref": "#/components/responses/InvalidStateError"
+            "$ref": "#/components/responses/ConflictOrInvalidStateError"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLargeError"
@@ -1606,7 +1612,7 @@
           "Sessions"
         ],
         "summary": "Delete a session",
-        "description": "Close and remove a persistent VM session. Every run admitted to the session ends `cancelled`, including queued and backgrounded runs, and everything the session started, detached processes included, is stopped. A request that names the session after the delete begins is refused. If the delete cannot complete it returns 503, and the session stays hidden and refuses new runs until a retried delete finishes it.",
+        "description": "Close and remove a persistent VM session. Every run admitted to the session ends `cancelled`, including queued and backgrounded runs, and everything the session started, detached processes included, is stopped. A request that names the session after the delete begins is refused. If the delete cannot complete it returns 503, and the session stays hidden and refuses new runs until a retried delete finishes it. An id that is not a session of this VM, including one already deleted, returns 404.",
         "responses": {
           "200": {
             "description": "Delete result.",
@@ -1631,7 +1637,7 @@
             "$ref": "#/components/responses/NotFoundError"
           },
           "409": {
-            "$ref": "#/components/responses/InvalidStateOrResourceBusyError"
+            "$ref": "#/components/responses/ConflictOrInvalidStateOrResourceBusyError"
           },
           "422": {
             "$ref": "#/components/responses/UnrecoverableError"
@@ -1764,7 +1770,7 @@
             "$ref": "#/components/responses/NotFoundError"
           },
           "409": {
-            "$ref": "#/components/responses/InvalidStateOrResourceBusyError"
+            "$ref": "#/components/responses/ConflictOrInvalidStateOrResourceBusyError"
           },
           "422": {
             "$ref": "#/components/responses/UnrecoverableOrUnsupportedOperationError"
@@ -1830,7 +1836,7 @@
             "$ref": "#/components/responses/RequestTimeoutError"
           },
           "409": {
-            "$ref": "#/components/responses/InvalidStateError"
+            "$ref": "#/components/responses/ConflictOrInvalidStateError"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLargeError"
@@ -1976,7 +1982,7 @@
             "$ref": "#/components/responses/NotFoundError"
           },
           "409": {
-            "$ref": "#/components/responses/InvalidStateError"
+            "$ref": "#/components/responses/ConflictOrInvalidStateError"
           },
           "422": {
             "$ref": "#/components/responses/UnrecoverableOrUnsupportedOperationError"
@@ -2036,7 +2042,7 @@
             "$ref": "#/components/responses/NotFoundError"
           },
           "409": {
-            "$ref": "#/components/responses/InvalidStateError"
+            "$ref": "#/components/responses/ConflictOrInvalidStateError"
           },
           "422": {
             "$ref": "#/components/responses/UnrecoverableOrUnsupportedOperationError"
@@ -3585,7 +3591,7 @@
         "name": "id",
         "in": "path",
         "required": true,
-        "description": "VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id.",
+        "description": "VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id.",
         "schema": {
           "type": "string"
         }
@@ -4772,8 +4778,8 @@
           }
         }
       },
-      "AlreadyExistsOrInvalidStateOrResourceBusyError": {
-        "description": "HTTP 409: already_exists, invalid_state, resource_busy. The code selects the required details.",
+      "AlreadyExistsOrConflictOrInvalidStateOrResourceBusyError": {
+        "description": "HTTP 409: already_exists, conflict, invalid_state, resource_busy. The code selects the required details.",
         "x-http-status": 409,
         "headers": {
           "Retry-After": {
@@ -4783,11 +4789,14 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/AlreadyExistsOrInvalidStateOrResourceBusyErrorResponse"
+              "$ref": "#/components/schemas/AlreadyExistsOrConflictOrInvalidStateOrResourceBusyErrorResponse"
             },
             "examples": {
               "already_exists": {
                 "$ref": "#/components/responses/AlreadyExistsError/content/application~1json/examples/already_exists"
+              },
+              "conflict": {
+                "$ref": "#/components/responses/ConflictError/content/application~1json/examples/conflict"
               },
               "invalid_state": {
                 "$ref": "#/components/responses/InvalidStateError/content/application~1json/examples/invalid_state"
@@ -4894,30 +4903,6 @@
               "conflict": {
                 "$ref": "#/components/responses/ConflictError/content/application~1json/examples/conflict"
               },
-              "invalid_state": {
-                "$ref": "#/components/responses/InvalidStateError/content/application~1json/examples/invalid_state"
-              },
-              "resource_busy": {
-                "$ref": "#/components/responses/ResourceBusyError/content/application~1json/examples/resource_busy"
-              }
-            }
-          }
-        }
-      },
-      "InvalidStateOrResourceBusyError": {
-        "description": "HTTP 409: invalid_state, resource_busy. The code selects the required details.",
-        "x-http-status": 409,
-        "headers": {
-          "Retry-After": {
-            "$ref": "#/components/headers/RetryAfter"
-          }
-        },
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/InvalidStateOrResourceBusyErrorResponse"
-            },
-            "examples": {
               "invalid_state": {
                 "$ref": "#/components/responses/InvalidStateError/content/application~1json/examples/invalid_state"
               },
@@ -5386,6 +5371,34 @@
             "readOnly": true,
             "description": "Server-derived; accepted and ignored on write so a client can PUT back a document it read."
           }
+        },
+        "dependentSchemas": {
+          "policies": {
+            "properties": {
+              "policies": {
+                "items": {
+                  "properties": {
+                    "match": {
+                      "properties": {
+                        "paths": {
+                          "$ref": "#/components/schemas/AbsolutePolicyPaths"
+                        },
+                        "body_contains": {
+                          "$ref": "#/components/schemas/NonEmptyPolicyBodySubstrings"
+                        },
+                        "headers": {
+                          "$ref": "#/components/schemas/NonEmptyPolicyHeaderValues"
+                        },
+                        "query_params": {
+                          "$ref": "#/components/schemas/NonEmptyPolicyQueryValues"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
       },
       "PolicyDoc": {
@@ -5463,6 +5476,41 @@
               "arker"
             ],
             "description": "Authentication for an inbound rule that exposes a port - `allow`, or a `suspend` or `scaling`-only action. `open` exposes the port publicly; `arker` requires `Authorization: Bearer $ARKER_API_KEY` from the VM owner's organization before forwarding to the guest. The default is `arker`. This field is invalid on deny and outbound rules. Inbound port matches must use individual ports rather than ranges."
+          }
+        }
+      },
+      "AbsolutePolicyPaths": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "pattern": "^/"
+        }
+      },
+      "NonEmptyPolicyBodySubstrings": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "NonEmptyPolicyHeaderValues": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "NonEmptyPolicyQueryValues": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
           }
         }
       },
@@ -5927,7 +5975,7 @@
               "string",
               "null"
             ],
-            "description": "VM name within the caller organization or `ArkerHQ`. Omit the organization scope to search the caller first and then `ArkerHQ`."
+            "description": "VM name within the caller organization or `ArkerHQ`. Omit the organization scope to search the caller first and then `ArkerHQ`. A name more than one of the caller organization's live VMs carry means the newest of them."
           },
           "image": {
             "type": [
@@ -6549,6 +6597,7 @@
               "null"
             ],
             "minimum": 0,
+            "maximum": 2147483647,
             "format": "uint32"
           },
           "command": {
@@ -6627,7 +6676,57 @@
               }
             ]
           }
-        }
+        },
+        "allOf": [
+          {
+            "not": {
+              "required": [
+                "background",
+                "time_to_background"
+              ],
+              "properties": {
+                "background": {
+                  "const": true
+                },
+                "time_to_background": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          {
+            "not": {
+              "required": [
+                "signal",
+                "time_to_background"
+              ],
+              "properties": {
+                "signal": {
+                  "type": "string"
+                },
+                "time_to_background": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          {
+            "not": {
+              "required": [
+                "signal",
+                "background"
+              ],
+              "properties": {
+                "signal": {
+                  "type": "string"
+                },
+                "background": {
+                  "const": true
+                }
+              }
+            }
+          }
+        ]
       },
       "RunResponse": {
         "oneOf": [
@@ -7578,11 +7677,12 @@
             "minimum": 0
           },
           "sha256": {
-            "description": "Lowercase hexadecimal SHA-256 digest used to verify file content.",
+            "description": "SHA-256 digest used to verify file content, as 64 hexadecimal digits in either case.",
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "pattern": "^[0-9A-Fa-f]{64}$"
           },
           "is_secret": {
             "description": "When true, prevent the file content from appearing in logs or previews.",
@@ -7639,15 +7739,17 @@
             "minimum": 0
           },
           "upload_id": {
-            "description": "Identifier for a multipart upload.",
-            "type": "string"
+            "description": "Identifier for a multipart upload, as 1 to 128 ASCII letters, digits, underscores or hyphens.",
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$"
           },
           "sha256": {
-            "description": "Lowercase hexadecimal SHA-256 digest used to verify file content.",
+            "description": "SHA-256 digest used to verify file content, as 64 hexadecimal digits in either case.",
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "pattern": "^[0-9A-Fa-f]{64}$"
           }
         }
       },
@@ -11624,7 +11726,7 @@
           }
         }
       },
-      "AlreadyExistsOrInvalidStateOrResourceBusyErrorResponse": {
+      "AlreadyExistsOrConflictOrInvalidStateOrResourceBusyErrorResponse": {
         "type": "object",
         "required": [
           "error"
@@ -11637,6 +11739,9 @@
                 "$ref": "#/components/schemas/AlreadyExists"
               },
               {
+                "$ref": "#/components/schemas/Conflict"
+              },
+              {
                 "$ref": "#/components/schemas/InvalidState"
               },
               {
@@ -11647,6 +11752,7 @@
               "propertyName": "code",
               "mapping": {
                 "already_exists": "#/components/schemas/AlreadyExists",
+                "conflict": "#/components/schemas/Conflict",
                 "invalid_state": "#/components/schemas/InvalidState",
                 "resource_busy": "#/components/schemas/ResourceBusy"
               }
@@ -11767,33 +11873,6 @@
               "propertyName": "code",
               "mapping": {
                 "conflict": "#/components/schemas/Conflict",
-                "invalid_state": "#/components/schemas/InvalidState",
-                "resource_busy": "#/components/schemas/ResourceBusy"
-              }
-            },
-            "description": "The error category and its details, request metadata, and recovery context."
-          }
-        }
-      },
-      "InvalidStateOrResourceBusyErrorResponse": {
-        "type": "object",
-        "required": [
-          "error"
-        ],
-        "additionalProperties": false,
-        "properties": {
-          "error": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/InvalidState"
-              },
-              {
-                "$ref": "#/components/schemas/ResourceBusy"
-              }
-            ],
-            "discriminator": {
-              "propertyName": "code",
-              "mapping": {
                 "invalid_state": "#/components/schemas/InvalidState",
                 "resource_busy": "#/components/schemas/ResourceBusy"
               }
@@ -11989,6 +12068,20 @@
       "PolicyUpdate": {
         "type": "object",
         "additionalProperties": false,
+        "not": {
+          "required": [
+            "rules",
+            "policies"
+          ],
+          "properties": {
+            "rules": {
+              "minProperties": 1
+            },
+            "policies": {
+              "type": "array"
+            }
+          }
+        },
         "description": "A change to a VM's network policy: only the rules and secrets named are written or removed, and everything else is kept, so `{}` changes nothing. The deprecated `policies` list instead replaces every network rule, and keeps schedule rules.",
         "properties": {
           "rules": {
@@ -12043,6 +12136,60 @@
               "$ref": "#/components/schemas/PolicyEntry"
             },
             "description": "Deprecated: an ordered rule list that replaces every network rule, first match wins. Schedule rules are kept. An empty list removes every network rule. Use `rules`. Cannot be combined with `rules`."
+          }
+        },
+        "dependentSchemas": {
+          "rules": {
+            "properties": {
+              "rules": {
+                "additionalProperties": {
+                  "properties": {
+                    "match": {
+                      "properties": {
+                        "paths": {
+                          "$ref": "#/components/schemas/AbsolutePolicyPaths"
+                        },
+                        "body_contains": {
+                          "$ref": "#/components/schemas/NonEmptyPolicyBodySubstrings"
+                        },
+                        "headers": {
+                          "$ref": "#/components/schemas/NonEmptyPolicyHeaderValues"
+                        },
+                        "query_params": {
+                          "$ref": "#/components/schemas/NonEmptyPolicyQueryValues"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "policies": {
+            "properties": {
+              "policies": {
+                "items": {
+                  "properties": {
+                    "match": {
+                      "properties": {
+                        "paths": {
+                          "$ref": "#/components/schemas/AbsolutePolicyPaths"
+                        },
+                        "body_contains": {
+                          "$ref": "#/components/schemas/NonEmptyPolicyBodySubstrings"
+                        },
+                        "headers": {
+                          "$ref": "#/components/schemas/NonEmptyPolicyHeaderValues"
+                        },
+                        "query_params": {
+                          "$ref": "#/components/schemas/NonEmptyPolicyQueryValues"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       },
