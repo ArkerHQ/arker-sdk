@@ -17,6 +17,19 @@ type Resources struct {
 	VGPU      *float64 `json:"vgpu,omitempty"`
 }
 
+// AutoscalingRule bounds one resource. A VM's rules set TargetUtilization and
+// its disk rule leaves Min out; a pool's rules set only Min and Max.
+type AutoscalingRule struct {
+	Min               int     `json:"min,omitempty"`
+	Max               int     `json:"max"`
+	TargetUtilization float64 `json:"target_utilization,omitempty"`
+}
+
+// AutoscalingUpdate replaces rules by resource: "vcpu", "memory_mib" or
+// "disk_mib". A nil rule removes that resource's rule; a resource left out
+// keeps its rule.
+type AutoscalingUpdate map[string]*AutoscalingRule
+
 // VMResources is the resource shape the API reports back.
 type VMResources struct {
 	VCPU       *int `json:"vcpu,omitempty"`
@@ -117,6 +130,9 @@ type ForkRequest struct {
 	QueueingTimeout *int          `json:"queueing_timeout,omitempty"`
 	Policies        *PolicyUpdate `json:"policies,omitempty"`
 	RegistryAuth    *RegistryAuth `json:"registry_auth,omitempty"`
+	// Command starts as a background run on the new VM's default session.
+	Command              string            `json:"command,omitempty"`
+	ResourcesAutoscaling AutoscalingUpdate `json:"resources_autoscaling,omitempty"`
 
 	// Dockerfile is rejected by the API by design -- the SDKs build it
 	// client-side. Go does not implement that build yet; see Client.Fork.
@@ -352,6 +368,8 @@ type UpdateRequest struct {
 	Resources     *Resources    `json:"resources,omitempty"`
 	SSHPublicKeys *[]string     `json:"ssh_public_keys,omitempty"`
 	Policies      *PolicyUpdate `json:"policies,omitempty"`
+	// ResourcesAutoscaling replaces the rules it names; see AutoscalingUpdate.
+	ResourcesAutoscaling AutoscalingUpdate `json:"resources_autoscaling,omitempty"`
 
 	// Immutable freezes the VM for good: it can still be viewed, listed,
 	// forked and deleted, but anything that changes or starts it is refused,
