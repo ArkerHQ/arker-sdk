@@ -2575,6 +2575,26 @@ def test_queueing_window_drains_then_surfaces_unavailable() -> None:
     assert 2.0 <= elapsed < 5.0, f"waited {elapsed}s"
 
 
+@pytest.mark.parametrize(
+    ("hint", "recovery", "sent"),
+    [(0, {"work": "not_started"}, 2), (0, None, 1), (None, {"work": "not_started"}, 1)],
+)
+def test_a_409_is_retried_only_with_a_hint_and_no_started_work(
+    hint: int | None, recovery: dict[str, str] | None, sent: int
+) -> None:
+    body = _unavailable_body(0)
+    body["error"].update(code="resource_busy", details={"resource": "vm"}, retry_after_seconds=hint, recovery=recovery)
+    body["error"] = {key: value for key, value in body["error"].items() if value is not None}
+    t = FakeTransport()
+    for _ in range(sent):
+        t.add_json(lambda method, url: method == "POST" and url.endswith("/v1/vms/vm_1/runs"), 409, body)
+
+    with use_transport(t), pytest.raises(sdk.ArkerError) as error:
+        _queueing_client(attempts=2).vm("vm_1").run("true")
+    assert (error.value.status, error.value.code) == (409, "resource_busy")
+    assert len(t.calls) == sent
+
+
 def test_queueing_timeout_respects_retry_false() -> None:
     # retry=False = exactly one request, window or not.
     t = FakeTransport()

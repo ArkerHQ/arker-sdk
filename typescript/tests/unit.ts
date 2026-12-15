@@ -1789,6 +1789,34 @@ async function testQueueingWindowDrainsThenSurfacesUnavailable(): Promise<void> 
   assert.ok(elapsed >= 2_000 && elapsed < 5_000, `waited ${elapsed}ms`);
 }
 
+async function test409IsRetriedOnlyWithAHintAndNoStartedWork(): Promise<void> {
+  const runs = (m: string, u: string) => m === "POST" && u.includes("/runs");
+  for (const [hint, work, sent] of [[0, "not_started", 2], [0, undefined, 1], [undefined, "not_started", 1]] as const) {
+    const error = {
+      ...unavailableBody(0).error,
+      code: "resource_busy",
+      details: { resource: "vm" },
+      retry_after_seconds: hint,
+      recovery: work && { work },
+    };
+    const fetchImpl = new FakeFetch();
+    for (let i = 0; i < sent; i++) fetchImpl.addJson(runs, 409, { error });
+    const client = new Arker({
+      apiKey: "k",
+      baseUrl: "http://x",
+      fetch: fetchImpl.fetch,
+      retry: { attempts: 2, baseDelayMs: 1, jitterMs: 0 },
+    });
+    await assert.rejects(
+      client.vm("vm-1").run("true"),
+      (e: unknown) => e instanceof ArkerError && e.status === 409 && e.code === "resource_busy",
+    );
+    assert.equal(fetchImpl.calls.length, sent);
+  }
+}
+
+await test409IsRetriedOnlyWithAHintAndNoStartedWork();
+
 async function testQueueingTimeoutRespectsRetryFalse(): Promise<void> {
   // retry: false = exactly one request, window or not.
   const runs = (m: string, u: string) => m === "POST" && u.includes("/runs");
