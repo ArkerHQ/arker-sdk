@@ -77,6 +77,12 @@ RunState: TypeAlias = Literal['pending', 'running', 'completed', 'failed', 'canc
 Provider: TypeAlias = str
 
 
+AbsolutePolicyPaths: TypeAlias = list[str]
+
+
+NonEmptyPolicyBodySubstrings: TypeAlias = list[str]
+
+
 Port: TypeAlias = int
 
 
@@ -1389,8 +1395,8 @@ class AlreadyExistsOrConflictOrIdempotencyConflictOrInvalidStateOrResourceBusyEr
 
 
 @dataclass(frozen=True)
-class AlreadyExistsOrInvalidStateOrResourceBusyErrorResponse:
-    error: AlreadyExists | InvalidState | ResourceBusy
+class AlreadyExistsOrConflictOrInvalidStateOrResourceBusyErrorResponse:
+    error: AlreadyExists | Conflict | InvalidState | ResourceBusy
 
 
 @dataclass(frozen=True)
@@ -1411,11 +1417,6 @@ class AlreadyExistsOrInvalidStateErrorResponse:
 @dataclass(frozen=True)
 class ConflictOrInvalidStateOrResourceBusyErrorResponse:
     error: Conflict | InvalidState | ResourceBusy
-
-
-@dataclass(frozen=True)
-class InvalidStateOrResourceBusyErrorResponse:
-    error: InvalidState | ResourceBusy
 
 
 @dataclass(frozen=True)
