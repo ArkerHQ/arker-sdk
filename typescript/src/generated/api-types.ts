@@ -130,7 +130,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. */
+                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
                 id: components["parameters"]["VmId"];
             };
             cookie?: never;
@@ -161,7 +161,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. */
+                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
                 id: components["parameters"]["VmId"];
             };
             cookie?: never;
@@ -204,7 +204,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. */
+                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
                 id: components["parameters"]["VmId"];
             };
             cookie?: never;
@@ -233,7 +233,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. */
+                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
                 id: components["parameters"]["VmId"];
             };
             cookie?: never;
@@ -260,7 +260,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. */
+                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
                 id: components["parameters"]["VmId"];
                 /** @description Run identifier. */
                 run_id: components["parameters"]["RunId"];
@@ -289,7 +289,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. */
+                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
                 id: components["parameters"]["VmId"];
             };
             cookie?: never;
@@ -316,7 +316,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. */
+                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
                 id: components["parameters"]["VmId"];
                 /** @description Session identifier. */
                 sid: components["parameters"]["SessionId"];
@@ -332,7 +332,7 @@ export interface paths {
         post?: never;
         /**
          * Delete a session
-         * @description Close and remove a persistent VM session. Every run admitted to the session ends `cancelled`, including queued and backgrounded runs, and everything the session started, detached processes included, is stopped. A request that names the session after the delete begins is refused. If the delete cannot complete it returns 503, and the session stays hidden and refuses new runs until a retried delete finishes it.
+         * @description Close and remove a persistent VM session. Every run admitted to the session ends `cancelled`, including queued and backgrounded runs, and everything the session started, detached processes included, is stopped. A request that names the session after the delete begins is refused. If the delete cannot complete it returns 503, and the session stays hidden and refuses new runs until a retried delete finishes it. An id that is not a session of this VM, including one already deleted, returns 404.
          */
         delete: operations["deleteSession"];
         options?: never;
@@ -367,7 +367,7 @@ export interface paths {
             };
             header?: never;
             path: {
-                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. */
+                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
                 id: components["parameters"]["VmId"];
                 /** @description Session identifier. */
                 sid: components["parameters"]["SessionId"];
@@ -392,7 +392,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. */
+                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
                 id: components["parameters"]["VmId"];
                 /** @description Session identifier. */
                 sid: components["parameters"]["SessionId"];
@@ -417,7 +417,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. */
+                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
                 id: components["parameters"]["VmId"];
             };
             cookie?: never;
@@ -444,7 +444,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. */
+                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
                 id: components["parameters"]["VmId"];
                 /** @description Filesystem mount identifier. */
                 mount_id: components["parameters"]["MountId"];
@@ -469,7 +469,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. */
+                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
                 id: components["parameters"]["VmId"];
             };
             cookie?: never;
@@ -1016,6 +1016,9 @@ export interface components {
         };
         AbsolutePolicyPaths: string[];
         NonEmptyPolicyBodySubstrings: string[];
+        NonEmptyPolicyHeaderValues: {
+            [key: string]: string[];
+        };
         /** @description Match criteria: present fields are combined with AND; list items are combined with OR. `ips` and `hosts` are mutually exclusive, and inbound rules cannot use `hosts`. Port, IP, and host rules operate at the connection layer. Method, path, header, query parameter, and body rules operate at the request layer. */
         PolicyMatch: {
             /** @description Single ports and/or inclusive [start, end] ranges, e.g. [80, 443, [1000, 2000]]. Absent = any port; an empty list is refused. Inbound rules other than `deny` require one or more individual ports, and inbound rules reject ranges. */
@@ -1127,7 +1130,7 @@ export interface components {
         ForkRequest: {
             /** @description Global VM identifier. Org is inferred from the row. */
             source_vm_id?: string | null;
-            /** @description VM name within the caller organization or `ArkerHQ`. Omit the organization scope to search the caller first and then `ArkerHQ`. */
+            /** @description VM name within the caller organization or `ArkerHQ`. Omit the organization scope to search the caller first and then `ArkerHQ`. A name more than one of the caller organization's live VMs carry means the newest of them. */
             source_vm_name?: string | null;
             /** @description OCI image reference to fork from - for example `ubuntu:24.04`, `ghcr.io/org/image:v1`, or `image@sha256:...`. An unqualified name resolves against Docker Hub. Give a bare reference, not a URI. The new VM boots a rootfs converted from that image rather than from an existing VM, so neither `source_vm_id` nor `source_vm_name` is given. */
             image?: string | null;
@@ -3093,9 +3096,9 @@ export interface components {
             /** @description The error category and its details, request metadata, and recovery context. */
             error: components["schemas"]["AlreadyExists"] | components["schemas"]["Conflict"] | components["schemas"]["IdempotencyConflict"] | components["schemas"]["InvalidState"] | components["schemas"]["ResourceBusy"];
         };
-        AlreadyExistsOrInvalidStateOrResourceBusyErrorResponse: {
+        AlreadyExistsOrConflictOrInvalidStateOrResourceBusyErrorResponse: {
             /** @description The error category and its details, request metadata, and recovery context. */
-            error: components["schemas"]["AlreadyExists"] | components["schemas"]["InvalidState"] | components["schemas"]["ResourceBusy"];
+            error: components["schemas"]["AlreadyExists"] | components["schemas"]["Conflict"] | components["schemas"]["InvalidState"] | components["schemas"]["ResourceBusy"];
         };
         ConflictOrIdempotencyConflictOrInvalidStateOrResourceBusyErrorResponse: {
             /** @description The error category and its details, request metadata, and recovery context. */
@@ -3112,10 +3115,6 @@ export interface components {
         ConflictOrInvalidStateOrResourceBusyErrorResponse: {
             /** @description The error category and its details, request metadata, and recovery context. */
             error: components["schemas"]["Conflict"] | components["schemas"]["InvalidState"] | components["schemas"]["ResourceBusy"];
-        };
-        InvalidStateOrResourceBusyErrorResponse: {
-            /** @description The error category and its details, request metadata, and recovery context. */
-            error: components["schemas"]["InvalidState"] | components["schemas"]["ResourceBusy"];
         };
         OperationFailedOrUnrecoverableOrUnsupportedOperationErrorResponse: {
             /** @description The error category and its details, request metadata, and recovery context. */
@@ -4387,14 +4386,14 @@ export interface components {
                 "application/json": components["schemas"]["AlreadyExistsOrConflictOrIdempotencyConflictOrInvalidStateOrResourceBusyErrorResponse"];
             };
         };
-        /** @description HTTP 409: already_exists, invalid_state, resource_busy. The code selects the required details. */
-        AlreadyExistsOrInvalidStateOrResourceBusyError: {
+        /** @description HTTP 409: already_exists, conflict, invalid_state, resource_busy. The code selects the required details. */
+        AlreadyExistsOrConflictOrInvalidStateOrResourceBusyError: {
             headers: {
                 "Retry-After": components["headers"]["RetryAfter"];
                 [name: string]: unknown;
             };
             content: {
-                "application/json": components["schemas"]["AlreadyExistsOrInvalidStateOrResourceBusyErrorResponse"];
+                "application/json": components["schemas"]["AlreadyExistsOrConflictOrInvalidStateOrResourceBusyErrorResponse"];
             };
         };
         /** @description HTTP 409: conflict, idempotency_conflict, invalid_state, resource_busy. The code selects the required details. */
@@ -4435,16 +4434,6 @@ export interface components {
             };
             content: {
                 "application/json": components["schemas"]["ConflictOrInvalidStateOrResourceBusyErrorResponse"];
-            };
-        };
-        /** @description HTTP 409: invalid_state, resource_busy. The code selects the required details. */
-        InvalidStateOrResourceBusyError: {
-            headers: {
-                "Retry-After": components["headers"]["RetryAfter"];
-                [name: string]: unknown;
-            };
-            content: {
-                "application/json": components["schemas"]["InvalidStateOrResourceBusyErrorResponse"];
             };
         };
         /** @description HTTP 422: operation_failed, unrecoverable, unsupported_operation. The code selects the required details. */
@@ -4501,7 +4490,7 @@ export interface components {
     parameters: {
         /** @description Makes the request safely retryable. Reusing a key with the same request returns the original result - the same run, or the same VM for a fork - instead of doing the work twice; reusing it with a different request returns a conflict. A key runs its command at most once: once the run it started has failed, a retry with the key answers 409 conflict naming that run in `recovery`; a new key runs the command again. A fork retried while the original is still running may wait for it and returns the same VM; when it cannot wait, it answers 409 resource_busy with Retry-After and the VM id. */
         IdempotencyKey: string;
-        /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. */
+        /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
         VmId: string;
         /** @description Run identifier. */
         RunId: string;
@@ -4767,7 +4756,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. */
+                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
                 id: components["parameters"]["VmId"];
             };
             cookie?: never;
@@ -4787,6 +4776,7 @@ export interface operations {
             401: components["responses"]["UnauthorizedError"];
             403: components["responses"]["ForbiddenError"];
             404: components["responses"]["NotFoundError"];
+            409: components["responses"]["ConflictError"];
             422: components["responses"]["UnrecoverableError"];
             429: components["responses"]["RateLimitedError"];
             500: components["responses"]["InternalError"];
@@ -4799,7 +4789,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. */
+                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
                 id: components["parameters"]["VmId"];
             };
             cookie?: never;
@@ -4819,7 +4809,7 @@ export interface operations {
             401: components["responses"]["UnauthorizedError"];
             403: components["responses"]["ForbiddenError"];
             404: components["responses"]["NotFoundError"];
-            409: components["responses"]["InvalidStateOrResourceBusyError"];
+            409: components["responses"]["ConflictOrInvalidStateOrResourceBusyError"];
             422: components["responses"]["UnrecoverableError"];
             429: components["responses"]["RateLimitedError"];
             500: components["responses"]["InternalError"];
@@ -4832,7 +4822,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. */
+                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
                 id: components["parameters"]["VmId"];
             };
             cookie?: never;
@@ -4858,7 +4848,7 @@ export interface operations {
             403: components["responses"]["ForbiddenError"];
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["RequestTimeoutError"];
-            409: components["responses"]["AlreadyExistsOrInvalidStateOrResourceBusyError"];
+            409: components["responses"]["AlreadyExistsOrConflictOrInvalidStateOrResourceBusyError"];
             413: components["responses"]["PayloadTooLargeError"];
             422: components["responses"]["UnrecoverableOrUnsupportedOperationError"];
             429: components["responses"]["QuotaExceededOrRateLimitedError"];
@@ -4872,7 +4862,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. */
+                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
                 id: components["parameters"]["VmId"];
             };
             cookie?: never;
@@ -4892,7 +4882,7 @@ export interface operations {
             403: components["responses"]["ForbiddenError"];
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["RequestTimeoutError"];
-            409: components["responses"]["InvalidStateOrResourceBusyError"];
+            409: components["responses"]["ConflictOrInvalidStateOrResourceBusyError"];
             422: components["responses"]["UnrecoverableOrUnsupportedOperationError"];
             429: components["responses"]["QuotaExceededOrRateLimitedError"];
             500: components["responses"]["InternalError"];
@@ -4912,7 +4902,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. */
+                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
                 id: components["parameters"]["VmId"];
             };
             cookie?: never;
@@ -4932,6 +4922,7 @@ export interface operations {
             401: components["responses"]["UnauthorizedError"];
             403: components["responses"]["ForbiddenError"];
             404: components["responses"]["NotFoundError"];
+            409: components["responses"]["ConflictError"];
             422: components["responses"]["UnsupportedOperationError"];
             429: components["responses"]["RateLimitedError"];
             500: components["responses"]["InternalError"];
@@ -4944,7 +4935,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. */
+                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
                 id: components["parameters"]["VmId"];
             };
             cookie?: never;
@@ -4964,7 +4955,7 @@ export interface operations {
             401: components["responses"]["UnauthorizedError"];
             403: components["responses"]["ForbiddenError"];
             404: components["responses"]["NotFoundError"];
-            409: components["responses"]["InvalidStateError"];
+            409: components["responses"]["ConflictOrInvalidStateError"];
             422: components["responses"]["UnrecoverableOrUnsupportedOperationError"];
             429: components["responses"]["RateLimitedError"];
             500: components["responses"]["InternalError"];
@@ -4977,7 +4968,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. */
+                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
                 id: components["parameters"]["VmId"];
             };
             cookie?: never;
@@ -5002,7 +4993,7 @@ export interface operations {
             403: components["responses"]["ForbiddenError"];
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["RequestTimeoutError"];
-            409: components["responses"]["InvalidStateError"];
+            409: components["responses"]["ConflictOrInvalidStateError"];
             413: components["responses"]["PayloadTooLargeError"];
             422: components["responses"]["UnrecoverableOrUnsupportedOperationError"];
             429: components["responses"]["RateLimitedError"];
@@ -5029,7 +5020,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. */
+                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
                 id: components["parameters"]["VmId"];
             };
             cookie?: never;
@@ -5049,7 +5040,7 @@ export interface operations {
             401: components["responses"]["UnauthorizedError"];
             403: components["responses"]["ForbiddenError"];
             404: components["responses"]["NotFoundError"];
-            409: components["responses"]["InvalidStateError"];
+            409: components["responses"]["ConflictOrInvalidStateError"];
             422: components["responses"]["UnrecoverableError"];
             429: components["responses"]["RateLimitedError"];
             500: components["responses"]["InternalError"];
@@ -5065,7 +5056,7 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
-                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. */
+                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
                 id: components["parameters"]["VmId"];
             };
             cookie?: never;
@@ -5114,7 +5105,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. */
+                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
                 id: components["parameters"]["VmId"];
                 /** @description Run identifier. */
                 run_id: components["parameters"]["RunId"];
@@ -5136,7 +5127,7 @@ export interface operations {
             401: components["responses"]["UnauthorizedError"];
             403: components["responses"]["ForbiddenError"];
             404: components["responses"]["NotFoundError"];
-            409: components["responses"]["InvalidStateError"];
+            409: components["responses"]["ConflictOrInvalidStateError"];
             422: components["responses"]["UnrecoverableError"];
             429: components["responses"]["RateLimitedError"];
             500: components["responses"]["InternalError"];
@@ -5149,7 +5140,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. */
+                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
                 id: components["parameters"]["VmId"];
                 /** @description Run identifier. */
                 run_id: components["parameters"]["RunId"];
@@ -5171,7 +5162,7 @@ export interface operations {
             401: components["responses"]["UnauthorizedError"];
             403: components["responses"]["ForbiddenError"];
             404: components["responses"]["NotFoundError"];
-            409: components["responses"]["InvalidStateOrResourceBusyError"];
+            409: components["responses"]["ConflictOrInvalidStateOrResourceBusyError"];
             422: components["responses"]["UnrecoverableOrUnsupportedOperationError"];
             429: components["responses"]["RateLimitedError"];
             500: components["responses"]["InternalError"];
@@ -5191,7 +5182,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. */
+                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
                 id: components["parameters"]["VmId"];
             };
             cookie?: never;
@@ -5211,7 +5202,7 @@ export interface operations {
             401: components["responses"]["UnauthorizedError"];
             403: components["responses"]["ForbiddenError"];
             404: components["responses"]["NotFoundError"];
-            409: components["responses"]["InvalidStateError"];
+            409: components["responses"]["ConflictOrInvalidStateError"];
             422: components["responses"]["UnrecoverableError"];
             429: components["responses"]["RateLimitedError"];
             500: components["responses"]["InternalError"];
@@ -5224,7 +5215,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. */
+                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
                 id: components["parameters"]["VmId"];
             };
             cookie?: never;
@@ -5264,7 +5255,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. */
+                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
                 id: components["parameters"]["VmId"];
                 /** @description Session identifier. */
                 sid: components["parameters"]["SessionId"];
@@ -5286,7 +5277,7 @@ export interface operations {
             401: components["responses"]["UnauthorizedError"];
             403: components["responses"]["ForbiddenError"];
             404: components["responses"]["NotFoundError"];
-            409: components["responses"]["InvalidStateError"];
+            409: components["responses"]["ConflictOrInvalidStateError"];
             422: components["responses"]["UnrecoverableError"];
             429: components["responses"]["RateLimitedError"];
             500: components["responses"]["InternalError"];
@@ -5299,7 +5290,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. */
+                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
                 id: components["parameters"]["VmId"];
                 /** @description Session identifier. */
                 sid: components["parameters"]["SessionId"];
@@ -5321,7 +5312,7 @@ export interface operations {
             401: components["responses"]["UnauthorizedError"];
             403: components["responses"]["ForbiddenError"];
             404: components["responses"]["NotFoundError"];
-            409: components["responses"]["InvalidStateOrResourceBusyError"];
+            409: components["responses"]["ConflictOrInvalidStateOrResourceBusyError"];
             422: components["responses"]["UnrecoverableError"];
             429: components["responses"]["RateLimitedError"];
             500: components["responses"]["InternalError"];
@@ -5334,7 +5325,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. */
+                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
                 id: components["parameters"]["VmId"];
                 /** @description Session identifier. */
                 sid: components["parameters"]["SessionId"];
@@ -5361,7 +5352,7 @@ export interface operations {
             403: components["responses"]["ForbiddenError"];
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["RequestTimeoutError"];
-            409: components["responses"]["InvalidStateError"];
+            409: components["responses"]["ConflictOrInvalidStateError"];
             413: components["responses"]["PayloadTooLargeError"];
             422: components["responses"]["UnrecoverableError"];
             429: components["responses"]["RateLimitedError"];
@@ -5393,7 +5384,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. */
+                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
                 id: components["parameters"]["VmId"];
                 /** @description Session identifier. */
                 sid: components["parameters"]["SessionId"];
@@ -5414,7 +5405,7 @@ export interface operations {
             402: components["responses"]["PaymentRequiredError"];
             403: components["responses"]["ForbiddenError"];
             404: components["responses"]["NotFoundError"];
-            409: components["responses"]["InvalidStateOrResourceBusyError"];
+            409: components["responses"]["ConflictOrInvalidStateOrResourceBusyError"];
             422: components["responses"]["UnrecoverableOrUnsupportedOperationError"];
             429: components["responses"]["QuotaExceededOrRateLimitedError"];
             500: components["responses"]["InternalError"];
@@ -5427,7 +5418,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. */
+                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
                 id: components["parameters"]["VmId"];
                 /** @description Session identifier. */
                 sid: components["parameters"]["SessionId"];
@@ -5451,7 +5442,7 @@ export interface operations {
             403: components["responses"]["ForbiddenError"];
             404: components["responses"]["NotFoundError"];
             408: components["responses"]["RequestTimeoutError"];
-            409: components["responses"]["InvalidStateError"];
+            409: components["responses"]["ConflictOrInvalidStateError"];
             413: components["responses"]["PayloadTooLargeError"];
             422: components["responses"]["UnrecoverableError"];
             429: components["responses"]["QuotaExceededOrRateLimitedError"];
@@ -5472,7 +5463,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. */
+                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
                 id: components["parameters"]["VmId"];
             };
             cookie?: never;
@@ -5492,7 +5483,7 @@ export interface operations {
             401: components["responses"]["UnauthorizedError"];
             403: components["responses"]["ForbiddenError"];
             404: components["responses"]["NotFoundError"];
-            409: components["responses"]["InvalidStateError"];
+            409: components["responses"]["ConflictOrInvalidStateError"];
             422: components["responses"]["UnrecoverableOrUnsupportedOperationError"];
             429: components["responses"]["RateLimitedError"];
             500: components["responses"]["InternalError"];
@@ -5505,7 +5496,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. */
+                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
                 id: components["parameters"]["VmId"];
             };
             cookie?: never;
@@ -5545,7 +5536,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. */
+                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
                 id: components["parameters"]["VmId"];
                 /** @description Filesystem mount identifier. */
                 mount_id: components["parameters"]["MountId"];
@@ -5567,7 +5558,7 @@ export interface operations {
             401: components["responses"]["UnauthorizedError"];
             403: components["responses"]["ForbiddenError"];
             404: components["responses"]["NotFoundError"];
-            409: components["responses"]["InvalidStateError"];
+            409: components["responses"]["ConflictOrInvalidStateError"];
             422: components["responses"]["UnrecoverableOrUnsupportedOperationError"];
             429: components["responses"]["RateLimitedError"];
             500: components["responses"]["InternalError"];
@@ -5580,7 +5571,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. */
+                /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
                 id: components["parameters"]["VmId"];
             };
             cookie?: never;
