@@ -316,6 +316,8 @@ export type ResourcesInput = ApiSchema<"ResourcesInput">;
 export type VmNetwork = ApiSchema<"VmNetwork">;
 export type Session = ApiSchema<"Session">;
 export type Vm = ApiSchema<"Vm">;
+export type VmMetadata = ApiSchema<"VmMetadata">;
+export type VmMetadataUpdate = ApiSchema<"VmMetadataUpdate">;
 export type ListVmsResponse = ApiSchema<"ListVmsResponse">;
 export type ListSessionsResponse = ApiSchema<"ListSessionsResponse">;
 export type DeleteVmResponse = ApiSchema<"DeleteVmResponse">;
@@ -1046,6 +1048,7 @@ export class VM {
   readonly vm_id?: Vm["vm_id"];
   readonly pool_id?: Vm["pool_id"];
   readonly name?: Vm["name"];
+  readonly metadata?: Vm["metadata"];
   readonly state?: Vm["state"];
   readonly owner_org_id?: Vm["owner_org_id"];
   readonly created_at?: Vm["created_at"];
@@ -1650,13 +1653,15 @@ export class VM {
   }
 
   /**
-   * Update this VM's description, resources, autoscaling rules, SSH keys,
+   * Update this VM's description, metadata, resources, autoscaling rules, SSH keys,
    * or network policy, or make it immutable, via `PATCH /v1/vms/{id}`. Returns the updated
    * `Vm`. A VM's pool is set when it is forked and never changes.
    *
    * Accepts either a `PatchVmRequest` or flat resource fields
    * (`{ vcpu, memory_mib, disk_mib, vgpu }`), which are folded into
    * `resources`.
+   * `metadata` writes each key it names and keeps the rest; `null` removes a
+   * key.
    * `policies` changes the VM's network policy: `rules` writes each rule by
    * id (`null` removes one) and keeps the rules it does not name; `secrets`
    * works the same way. An ordered `policies` list instead replaces the
@@ -1678,7 +1683,7 @@ export class VM {
       | (ResourcesInput &
           Pick<
             PatchVmRequest,
-            "description" | "ssh_public_keys" | "policies" | "immutable" | "resources_autoscaling"
+            "description" | "metadata" | "ssh_public_keys" | "policies" | "immutable" | "resources_autoscaling"
           >),
   ): Promise<Vm> {
     const r = request as PatchVmRequest &
@@ -1690,6 +1695,7 @@ export class VM {
         : { vcpu: r.vcpu, memory_mib: r.memory_mib, disk_mib: r.disk_mib, vgpu: r.vgpu };
     const body: PatchVmRequest = {
       description: r.description,
+      metadata: r.metadata,
       resources,
       ssh_public_keys: r.ssh_public_keys,
       policies: r.policies && withoutReadOnlyPolicyFields(r.policies),
@@ -1871,7 +1877,9 @@ function buildQuery(path: string, params: Record<string, unknown>): string {
   const usp = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (value === undefined || value === null) continue;
-    usp.append(key, String(value));
+    if (typeof value === "object") {
+      for (const [name, item] of Object.entries(value)) usp.append(`${key}[${name}]`, String(item));
+    } else usp.append(key, String(value));
   }
   const qs = usp.toString();
   return qs ? `${path}?${qs}` : path;

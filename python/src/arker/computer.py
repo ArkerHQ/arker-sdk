@@ -488,9 +488,13 @@ class Arker:
         created_after: str | None = None,
         created_before: str | None = None,
         pool_id: str | None = None,
+        metadata: dict[str, str] | None = None,
     ) -> VmList:
         """Admin call - goes through the control plane so it can
         aggregate across providers and regions.
+
+        ``metadata`` lists only the VMs whose metadata holds every given key
+        with exactly that value.
         """
         parameters = ListVmsParameters(
             cursor=cursor,
@@ -504,6 +508,7 @@ class Arker:
             created_after=created_after,
             created_before=created_before,
             pool_id=pool_id,
+            metadata=metadata,
         )
         path = _build_query("/v1/vms", parameters)
         payload = self._request("GET", path, base_url=self._control_base_url)
@@ -724,6 +729,7 @@ class VM:
     pool_id: str | None
     name: str | None
     description: str | None
+    metadata: dict[str, str] | None
     state: str | None
     owner_org_id: str | None
     created_at: str | None
@@ -950,9 +956,10 @@ class VM:
         policies: PolicyUpdate | PolicyDoc | dict[str, Any] | None = None,
         immutable: bool | None = None,
         resources_autoscaling: ResourcesAutoscalingUpdate | dict[str, Any] | None = None,
+        metadata: dict[str, str | None] | None = None,
     ) -> Vm:
-        """Update this VM's description, resources, autoscaling rules, SSH
-        keys, or network policy, or make it immutable, via
+        """Update this VM's description, metadata, resources, autoscaling rules,
+        SSH keys, or network policy, or make it immutable, via
         ``PATCH /v1/vms/{id}``. A VM's pool
         is set when it is forked and never changes.
 
@@ -960,6 +967,11 @@ class VM:
 
         Pass ``None`` or an empty description to clear it. Omit
         ``description`` to leave it unchanged.
+
+        ``metadata`` writes each key it names and keeps the rest; ``None``
+        removes a key::
+
+            vm.update(metadata={"team": "infra", "stage": None})
 
         ``policies`` changes the VM's network policy: ``rules`` writes each
         rule by id (``None`` removes one) and keeps the rules it does not
@@ -1006,6 +1018,7 @@ class VM:
                 policies=_policy_update(policies),
                 immutable=immutable,
                 resources_autoscaling=_explicit_nulls(resources_autoscaling),
+                metadata=_explicit_nulls(metadata),
             )
         else:
             body = {
@@ -1015,6 +1028,7 @@ class VM:
                 "policies": _policy_update(policies),
                 "immutable": immutable,
                 "resources_autoscaling": _explicit_nulls(resources_autoscaling),
+                "metadata": _explicit_nulls(metadata),
             }
         payload = self._client._request("PATCH", _vm_path(self.id), body, base_url=self.base_url)
         return _vm_info(payload)
@@ -1860,7 +1874,12 @@ def _build_query(
     values = _drop_none(parameters)
     if not isinstance(values, dict):
         raise TypeError("operation parameters must serialize to an object")
-    pairs = [(key, str(value)) for key, value in values.items() if key not in path_fields]
+    pairs = [
+        (f"{key}[{name}]" if name else key, str(item))
+        for key, value in values.items()
+        if key not in path_fields
+        for name, item in (value.items() if isinstance(value, dict) else [("", value)])
+    ]
     qs = urllib.parse.urlencode(pairs)
     return f"{path}?{qs}" if qs else path
 

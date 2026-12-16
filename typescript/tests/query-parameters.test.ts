@@ -15,7 +15,7 @@ const t = '2026-01-01T00:00:00Z';
 const calls: Record<string, (c: Arker, sent: Sent[]) => Promise<unknown>> = {
   listVms: (c) => c.listVms({
     cursor: 'c', limit: 1, region: 'us-west-2', provider: 'aws', org_id: 'o', public: true, state: 'running',
-    platform: 'p', created_after: t, created_before: t, pool_id: 'p',
+    platform: 'p', created_after: t, created_before: t, pool_id: 'p', metadata: { team: 'infra' },
   }),
   listOrgRuns: (c) => c.listRuns({
     since: 1, until: 2, vm: 'v', vmIds: ['v'], search: 's', limit: 1, offset: 1, lite: true, runtime: 'r',
@@ -52,6 +52,8 @@ for (const [operation, call] of Object.entries(calls)) {
     let declared = specOperations().get(operation)!.query;
     if (operation === 'attachSessionPty') declared = declared.filter((name) => name !== 'ticket');
     assert.equal(sent.length, 1);
-    assert.deepEqual([...new URL(sent[0]!.url).searchParams.keys()].sort(), declared);
+    // `metadata[team]` is one key of the parameter `metadata`.
+    const names = [...new URL(sent[0]!.url).searchParams.keys()].map((name) => name.split('[')[0]);
+    assert.deepEqual(names.sort(), declared);
   });
 }

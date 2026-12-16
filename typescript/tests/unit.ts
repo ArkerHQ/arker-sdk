@@ -513,6 +513,19 @@ async function testUpdateSendsPolicies(): Promise<void> {
   assert.deepEqual(JSON.parse(fetch.calls[7]!.body!), {
     resources_autoscaling: { vcpu: { min: 1, max: 3, target_utilization: 0.6 }, memory_mib: null },
   });
+
+  // A metadata key set to null is removed; a list filter is one parameter per key.
+  fetch.addJson(isPatch, 200, { ...vm, metadata: { team: "a&b" } });
+  const labelled = await client(fetch).vm("vm_1").update({ metadata: { team: "a&b", stage: null } });
+  assert.deepEqual(JSON.parse(fetch.calls[8]!.body!), { metadata: { team: "a&b", stage: null } });
+  assert.deepEqual(labelled.metadata, { team: "a&b" });
+  fetch.addJson((method) => method === "GET", 200, { vms: [labelled], next_cursor: null });
+  const { vms } = await client(fetch).listVms({ metadata: { team: "a&b", env: "prod" } });
+  assert.deepEqual(
+    [...new URL(fetch.calls[9]!.url).searchParams],
+    [["metadata[team]", "a&b"], ["metadata[env]", "prod"]],
+  );
+  assert.deepEqual(vms[0]!.metadata, { team: "a&b" });
 }
 
 async function testNestedErrorWithoutOkStillParses(): Promise<void> {

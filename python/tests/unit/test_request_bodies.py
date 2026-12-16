@@ -43,6 +43,7 @@ CALLS: dict[str, list[Callable[[sdk.Arker], object]]] = {
             policies={"rules": {}},
             immutable=False,
             resources_autoscaling={"vcpu": None},
+            metadata={"stage": None},
         )
     ],
     "createSession": [

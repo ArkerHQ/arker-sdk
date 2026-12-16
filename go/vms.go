@@ -115,12 +115,15 @@ type ForkRequest struct {
 	SourceOrgName string `json:"source_org_name,omitempty"`
 	Image         string `json:"image,omitempty"`
 
-	Name          string     `json:"name,omitempty"`
-	Description   string     `json:"description,omitempty"`
-	Public        *bool      `json:"public,omitempty"`
-	SSHPublicKeys []string   `json:"ssh_public_keys,omitempty"`
-	Resources     *Resources `json:"resources,omitempty"`
-	Platforms     []string   `json:"platforms,omitempty"`
+	Name        string `json:"name,omitempty"`
+	Description string `json:"description,omitempty"`
+	// Metadata is a change applied over the metadata the new VM copies from a
+	// source its organization owns: a nil value removes its key.
+	Metadata      map[string]*string `json:"metadata,omitempty"`
+	Public        *bool              `json:"public,omitempty"`
+	SSHPublicKeys []string           `json:"ssh_public_keys,omitempty"`
+	Resources     *Resources         `json:"resources,omitempty"`
+	Platforms     []string           `json:"platforms,omitempty"`
 	// Layers is the state inherited from the source. Omit it, or pass
 	// ["disk","memory"], for a warm fork that resumes where the source left off.
 	Layers          []string      `json:"layers,omitempty"`
@@ -160,6 +163,7 @@ type VMInfo struct {
 	PoolID              *string              `json:"pool_id,omitempty"`
 	Name                string               `json:"name,omitempty"`
 	Description         string               `json:"description,omitempty"`
+	Metadata            map[string]string    `json:"metadata,omitempty"`
 	OwnerOrgID          string               `json:"owner_org_id,omitempty"`
 	Hostname            string               `json:"hostname,omitempty"`
 	CreatedAt           string               `json:"created_at,omitempty"`
@@ -282,7 +286,8 @@ func (c *Client) GetVM(ctx context.Context, vmID string) (*VM, bool, error) {
 }
 
 // ListVMsOptions narrows a listing. OrgID and Public are admin filters.
-// CreatedAfter and CreatedBefore are RFC 3339 timestamps.
+// CreatedAfter and CreatedBefore are RFC 3339 timestamps. Metadata keeps the VMs
+// whose metadata holds every given key with exactly that value.
 type ListVMsOptions struct {
 	Cursor        string
 	Limit         int
@@ -295,6 +300,7 @@ type ListVMsOptions struct {
 	CreatedAfter  string
 	CreatedBefore string
 	PoolID        string
+	Metadata      map[string]string
 }
 
 // VMList is one page of VMs.
@@ -318,6 +324,9 @@ func (c *Client) ListVMs(ctx context.Context, opts ListVMsOptions) (*VMList, err
 	q.str("created_after", opts.CreatedAfter)
 	q.str("created_before", opts.CreatedBefore)
 	q.str("pool_id", opts.PoolID)
+	for key, value := range opts.Metadata {
+		q.values.Set("metadata["+key+"]", value)
+	}
 	var out struct {
 		VMs        []VMInfo `json:"vms"`
 		NextCursor string   `json:"next_cursor"`
@@ -364,10 +373,13 @@ func (v *VM) Fork(ctx context.Context, req ForkRequest) (*VM, error) {
 // against a live deployment: PATCH {"description":null} left the value intact
 // while {"description":""} cleared it.
 type UpdateRequest struct {
-	Description   *string       `json:"description,omitempty"`
-	Resources     *Resources    `json:"resources,omitempty"`
-	SSHPublicKeys *[]string     `json:"ssh_public_keys,omitempty"`
-	Policies      *PolicyUpdate `json:"policies,omitempty"`
+	Description *string `json:"description,omitempty"`
+	// Metadata writes the keys it names and keeps the rest. A nil value removes
+	// its key.
+	Metadata      map[string]*string `json:"metadata,omitempty"`
+	Resources     *Resources         `json:"resources,omitempty"`
+	SSHPublicKeys *[]string          `json:"ssh_public_keys,omitempty"`
+	Policies      *PolicyUpdate      `json:"policies,omitempty"`
 	// ResourcesAutoscaling replaces the rules it names; see AutoscalingUpdate.
 	ResourcesAutoscaling AutoscalingUpdate `json:"resources_autoscaling,omitempty"`
 
@@ -378,7 +390,7 @@ type UpdateRequest struct {
 	Immutable bool `json:"immutable,omitempty"`
 }
 
-// Update changes this VM's description, resources, authorized SSH keys and/or
+// Update changes this VM's description, metadata, resources, authorized SSH keys and/or
 // network policy, or makes it immutable, and returns the updated record.
 func (v *VM) Update(ctx context.Context, req UpdateRequest) (*VMInfo, error) {
 	var info VMInfo

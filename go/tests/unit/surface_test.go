@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1015,5 +1016,41 @@ func TestVMEndpointCasesSharedByEverySDK(t *testing.T) {
 				t.Fatalf("got %q, want %q", got, tc.Expected)
 			}
 		})
+	}
+}
+
+func TestMetadataIsFilteredByKeyChangedByKeyAndReadBack(t *testing.T) {
+	var body map[string]any
+	var query url.Values
+	c := twoPlane(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		fmt.Fprint(w, `{"vm_id":"vm_1","metadata":{"team":"a&b"}}`)
+	}, func(w http.ResponseWriter, r *http.Request) {
+		query = r.URL.Query()
+		fmt.Fprint(w, `{"vms":[{"vm_id":"vm_1","metadata":{"team":"a&b"}}]}`)
+	})
+
+	info, err := c.VM("vm_1").Update(context.Background(), arker.UpdateRequest{
+		Metadata: map[string]*string{"team": arker.Ptr("a&b"), "stage": nil},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]any{"metadata": map[string]any{"team": "a&b", "stage": nil}}; !reflect.DeepEqual(body, want) {
+		t.Fatalf("body = %v, want %v", body, want)
+	}
+	list, err := c.ListVMs(context.Background(), arker.ListVMsOptions{
+		Metadata: map[string]string{"team": "a&b", "env": "prod"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (url.Values{"metadata[team]": {"a&b"}, "metadata[env]": {"prod"}}); !reflect.DeepEqual(query, want) {
+		t.Fatalf("query = %v, want %v", query, want)
+	}
+	for _, got := range []map[string]string{info.Metadata, list.VMs[0].Info.Metadata} {
+		if got["team"] != "a&b" {
+			t.Fatalf("metadata = %v", got)
+		}
 	}
 }

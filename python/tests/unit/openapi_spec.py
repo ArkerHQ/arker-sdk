@@ -69,7 +69,8 @@ class Sent(Exception):
     """Stops a call at its first request and keeps what the request carried."""
 
     def __init__(self, url: str, content: bytes = b"") -> None:
-        self.query = set(urllib.parse.parse_qs(urllib.parse.urlsplit(url).query))
+        # `metadata[team]` is one key of the parameter `metadata`.
+        self.query = {name.split("[")[0] for name in urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)}
         self.body = set(json.loads(content)) if content else set()
 
 
