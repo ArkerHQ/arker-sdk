@@ -17,6 +17,7 @@ var queryCalls = map[string]func(context.Context, *arker.Client) error{
 		_, err := c.ListVMs(ctx, arker.ListVMsOptions{
 			Cursor: "c", Limit: 1, Region: "us-west-2", Provider: "aws", OrgID: "o", State: "running",
 			Public: ptr(true), Platform: "p", CreatedAfter: ts, CreatedBefore: ts, PoolID: "p",
+			Metadata: map[string]string{"team": "infra"},
 		})
 		return err
 	},

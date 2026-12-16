@@ -245,7 +245,7 @@
           "VMs"
         ],
         "summary": "List VMs",
-        "description": "List VMs visible to the authenticated caller, optionally filtered by region, provider, owner, visibility, lifecycle state, platform, or creation time. All filters compose with AND semantics.",
+        "description": "List VMs visible to the authenticated caller, optionally filtered by region, provider, owner, visibility, lifecycle state, platform, creation time, or metadata. All filters compose with AND semantics.",
         "parameters": [
           {
             "$ref": "#/components/parameters/Cursor"
@@ -336,6 +336,17 @@
               "format": "uuid"
             },
             "description": "Filter the caller organization\u2019s VMs by pool membership."
+          },
+          {
+            "in": "query",
+            "name": "metadata",
+            "required": false,
+            "style": "deepObject",
+            "explode": true,
+            "description": "Match VMs whose metadata holds each given key with exactly that value, as `metadata[team]=infra&metadata[env]=prod`.",
+            "schema": {
+              "$ref": "#/components/schemas/VmMetadata"
+            }
           }
         ],
         "responses": {
@@ -704,7 +715,7 @@
           "VMs"
         ],
         "summary": "Update a VM",
-        "description": "Update a VM's resources, SSH keys, or network policy, or make it immutable.",
+        "description": "Update a VM's resources, SSH keys, network policy, or metadata, or make it immutable.",
         "requestBody": {
           "required": true,
           "content": {
@@ -5302,7 +5313,7 @@
           "idle",
           "running"
         ],
-        "description": "`running` while something uses the VM: a run, an SSH connection, a terminal, an inbound request, a sync or a resize. `idle` otherwise. A Windows VM is `running` from its start until it is suspended."
+        "description": "`running` while something uses the VM: a run, an SSH connection, a terminal, an inbound request, a sync or a resize. `idle` otherwise. Some older Windows VMs stay `running` until suspended."
       },
       "SessionState": {
         "type": "string",
@@ -6033,6 +6044,10 @@
             "maxLength": 1024,
             "description": "Optional short description for the new VM. Blank strings normalize to null and forked VMs never inherit their source's description."
           },
+          "metadata": {
+            "$ref": "#/components/schemas/VmMetadataUpdate",
+            "description": "A change applied over the metadata the new VM copies from its source VM. Only a fork of a VM the caller's organization owns copies it; a fork of another organization's public VM, or from an image or a Dockerfile, starts with none. Not supported for forks into a self-hosted pool."
+          },
           "public": {
             "type": [
               "boolean",
@@ -6314,6 +6329,10 @@
             ],
             "maxLength": 1024,
             "description": "Short optional description owned by this VM."
+          },
+          "metadata": {
+            "$ref": "#/components/schemas/VmMetadata",
+            "description": "The VM's metadata. Change it with `metadata` on `PATCH /v1/vms/{id}` and match it with `metadata[key]=value` on `GET /v1/vms`. Forks made by the same organization copy it."
           },
           "hostname": {
             "type": [
@@ -8503,6 +8522,10 @@
             "maxLength": 1024,
             "description": "Replace the VM description. Null or a blank string clears it; omit this field to leave it unchanged."
           },
+          "metadata": {
+            "$ref": "#/components/schemas/VmMetadataUpdate",
+            "description": "A change to the VM's metadata. Keys named are written or removed; the rest are kept, so concurrent changes to different keys do not overwrite each other. Omit it to leave the metadata unchanged. The metadata is stored before the response. Not supported for a VM in a self-hosted pool."
+          },
           "immutable": {
             "type": "boolean",
             "description": "Make the VM immutable. Only `true` is accepted, and it must be the only field in its request: an immutable VM cannot be made mutable again. An immutable VM can be viewed, listed, forked, and deleted, and every request that would change it or start it is refused. A running VM is refused with `resource_busy`; retry once it is idle. Repeating the request for an immutable VM changes nothing."
@@ -8547,6 +8570,16 @@
           },
           "resources_autoscaling": {
             "$ref": "#/components/schemas/ResourcesAutoscalingUpdate"
+          }
+        },
+        "dependentSchemas": {
+          "immutable": {
+            "properties": {
+              "immutable": {
+                "const": true
+              }
+            },
+            "maxProperties": 1
           }
         }
       },
@@ -8912,7 +8945,8 @@
           "resize",
           "presigned_sync",
           "sync_manifest",
-          "live_run_fork"
+          "live_run_fork",
+          "vm_metadata"
         ]
       },
       "WorkState": {
@@ -12293,6 +12327,23 @@
           "type",
           "action"
         ],
+        "oneOf": [
+          {
+            "required": [
+              "at"
+            ]
+          },
+          {
+            "required": [
+              "after_created"
+            ]
+          },
+          {
+            "required": [
+              "after_last_running_start"
+            ]
+          }
+        ],
         "additionalProperties": false,
         "description": "A rule that acts on the VM itself when its clock fires. It names exactly one clock: `at` a time, `after_created`, or `after_last_running_start`. It has no `priority` and does not affect traffic.",
         "properties": {
@@ -14626,6 +14677,38 @@
           "compute",
           "organization"
         ]
+      },
+      "VmMetadata": {
+        "type": "object",
+        "description": "String key-value pairs for the owner's own use, such as labels to find VMs by. At most 50 keys. A key is 1-40 characters and contains no `[` or `]`; a value is a string of at most 500 characters.",
+        "maxProperties": 50,
+        "propertyNames": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[^\\[\\]]+$"
+        },
+        "additionalProperties": {
+          "type": "string",
+          "maxLength": 500
+        }
+      },
+      "VmMetadataUpdate": {
+        "type": "object",
+        "description": "A change to a VM's metadata: a string writes its key, `null` removes the key, and keys not named are kept, so `{}` changes nothing. The resulting metadata must hold at most 50 keys.",
+        "propertyNames": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[^\\[\\]]+$"
+        },
+        "additionalProperties": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 500
+        }
       }
     }
   }

@@ -133,7 +133,9 @@ func capture(t *testing.T, call func(context.Context, *arker.Client) error) []se
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req sent
 		for key := range r.URL.Query() {
-			req.query = append(req.query, key)
+			// `metadata[team]` is one key of the parameter `metadata`.
+			name, _, _ := strings.Cut(key, "[")
+			req.query = append(req.query, name)
 		}
 		slices.Sort(req.query)
 		var body map[string]json.RawMessage

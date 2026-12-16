@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import time
+import urllib.parse
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -3323,3 +3324,38 @@ def test_update_sets_and_clears_autoscaling_rules() -> None:
         "resources_autoscaling": {"vcpu": {"min": 1, "max": 3, "target_utilization": 0.6}, "memory_mib": None}
     }
     assert result.resources_autoscaling.vcpu.max == 3
+
+
+def test_metadata_is_filtered_by_key_changed_by_key_and_read_back() -> None:
+    vm = {
+        "vm_id": "vm_1",
+        "owner_org_id": "owner",
+        "created_at": "now",
+        "description": None,
+        "metadata": {"team": "a&b"},
+        "public": False,
+        "state": "idle",
+        "sessions": [],
+        "resources": {"vcpu": 2, "memory_mib": 4096},
+        "network": {},
+    }
+    t = FakeTransport()
+    t.add_json(lambda method, _: method == "GET", 200, {"vms": [vm], "next_cursor": None})
+    for expected in ("PATCH", "PATCH", "POST"):
+        t.add_json(lambda method, _, expected=expected: method == expected, 200, vm)
+    change = {"team": "a&b", "stage": None}
+
+    with use_transport(t):
+        listed = client().list_vms(metadata={"team": "a&b", "env": "prod"})
+        updated = client().vm("vm_1").update(metadata=change)
+        client().vm("vm_1").update(description=None, metadata=change)
+        client().vm("vm_1").fork(metadata=change)
+
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(t.calls[0]["url"]).query)
+    assert query == {"metadata[team]": ["a&b"], "metadata[env]": ["prod"]}
+    assert listed.vms[0].metadata == updated.metadata == {"team": "a&b"}
+    assert [json.loads(call["body"]) for call in t.calls[1:]] == [
+        {"metadata": change},
+        {"description": None, "metadata": change},
+        {"source_vm_id": "vm_1", "metadata": change},
+    ]

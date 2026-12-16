@@ -33,6 +33,7 @@ CALLS: dict[str, Callable[[sdk.Arker], object]] = {
         created_after=T,
         created_before=T,
         pool_id="p",
+        metadata={"team": "infra"},
     ),
     "listOrgRuns": lambda c: c.list_runs(
         since=1,
