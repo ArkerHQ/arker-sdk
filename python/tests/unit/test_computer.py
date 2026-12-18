@@ -1653,6 +1653,7 @@ def test_empty_write_sends_one_empty_chunk() -> None:
     assert len(writes) == 1
     assert (writes[0]["start"], writes[0]["end"], writes[0]["size"]) == (0, 0, 0)
     assert writes[0]["content"] == ""
+    assert writes[0]["is_secret"] is False
 
 
 def test_mid_size_write_sends_ordered_chunks() -> None:
@@ -1679,13 +1680,14 @@ def test_mid_size_write_sends_ordered_chunks() -> None:
             },
         )
     with use_transport(t):
-        client().vm("vm_1").sync("/home/user/big", payload)
+        client().vm("vm_1").sync("/home/user/big", payload, is_secret=True)
     assert [call["method"] for call in t.calls] == ["POST", "POST"]
     writes = [json.loads(call["body"])["writes"][0] for call in t.calls]
     assert writes[0]["upload_id"] == writes[1]["upload_id"]
     assert (writes[0]["start"], writes[0]["end"]) == (0, sdk.CHUNK_SIZE)
     assert (writes[1]["start"], writes[1]["end"]) == (sdk.CHUNK_SIZE, len(payload))
     assert all(write["size"] == len(payload) for write in writes)
+    assert all(write["is_secret"] is True for write in writes)
     assert b"".join(base64.b64decode(write["content"]) for write in writes) == payload
 
 
