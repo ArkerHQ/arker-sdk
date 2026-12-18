@@ -1071,17 +1071,18 @@ class VM:
         payload = self._client._request("PUT", f"{_vm_path(self.id)}/policies", doc, base_url=self.base_url)
         return _decode_model(PolicyDoc, payload)
 
-    def sync(self, path: str, data: bytes | str | None = None) -> bytes | None:
+    def sync(self, path: str, data: bytes | str | None = None, *, is_secret: bool = False) -> bytes | None:
         """Read or write a file in this VM over ``POST /v1/vms/{id}/sync``.
 
         Omit ``data`` to read (returns ``bytes``); pass ``data`` to write
-        (returns ``None``). Writes use bounded chunks. To mount a standalone filesystem into the
+        (returns ``None``). Set ``is_secret=True`` to write with mode 0600.
+        Writes use bounded chunks. To mount a standalone filesystem into the
         VM, use ``vm.create_mount``.
         """
         if data is None:
             return self._sync_read(path)
         payload = data.encode("utf-8") if isinstance(data, str) else data
-        self._sync_write_inline(path, payload)
+        self._sync_write_inline(path, payload, is_secret=is_secret)
         return None
 
     def _sync_read(self, path: str) -> bytes:
@@ -1103,10 +1104,14 @@ class VM:
             raise ArkerError("internal", f"signed GET failed: {signed.status_code}", signed.status_code)
         return signed.content
 
-    def _sync_write_inline(self, path: str, data: bytes) -> None:
-        self._sync_write_chunks(path, len(data), lambda start, length: data[start : start + length])
+    def _sync_write_inline(self, path: str, data: bytes, *, is_secret: bool = False) -> None:
+        self._sync_write_chunks(
+            path, len(data), lambda start, length: data[start : start + length], is_secret=is_secret
+        )
 
-    def _sync_write_chunks(self, path: str, size: int, read: Callable[[int, int], bytes]) -> None:
+    def _sync_write_chunks(
+        self, path: str, size: int, read: Callable[[int, int], bytes], *, is_secret: bool = False
+    ) -> None:
         upload_id = _ulid()
         result = None
         # Initialize the upload before later chunks can write to its staging file.
@@ -1124,6 +1129,7 @@ class VM:
                     content=base64.b64encode(chunk).decode("ascii"),
                     start=start,
                     end=end,
+                    is_secret=is_secret,
                 )
             )
         _assert_write_complete(result, "inline write")

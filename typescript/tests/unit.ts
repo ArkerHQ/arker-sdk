@@ -1219,6 +1219,24 @@ async function testSyncWriteDoesNotRetryAmbiguousNetworkFailure(): Promise<void>
   assert.equal(fetch.calls.length, 1);
 }
 
+async function testSyncSecretWriteSetsWireFlag(): Promise<void> {
+  const fetch = new FakeFetch();
+  const match = (method: string, url: string) => method === "POST" && url.endsWith("/sync");
+  for (const path of ["/home/user/secret", "/home/user/regular"]) {
+    fetch.addJson(match, 200, {
+      ok: true, op: "write", results: [{ path, complete: true, written: true }],
+    });
+  }
+
+  const vm = client(fetch).vm("vm_1");
+  await vm.sync("/home/user/secret", "token", { isSecret: true });
+  await vm.sync("/home/user/regular", "content");
+
+  const writes = fetch.calls.map((call) => JSON.parse(call.body!) as { writes: Array<{ is_secret: boolean }> });
+  assert.equal(writes[0]?.writes[0]?.is_secret, true);
+  assert.equal(writes[1]?.writes[0]?.is_secret, false);
+}
+
 async function testRestart(): Promise<void> {
   const fetch = new FakeFetch();
   fetch.addEmpty(
@@ -1688,6 +1706,7 @@ await testGetRetriesNetworkFailure();
 await testKeyedRunDoesNotRetryAmbiguousNetworkFailure();
 await testMutationDoesNotRetryServerUnknownOutcome();
 await testSyncWriteDoesNotRetryAmbiguousNetworkFailure();
+await testSyncSecretWriteSetsWireFlag();
 await testRestart();
 await testGetAndSetPolicies();
 await testCreateFilesystem();

@@ -1277,7 +1277,8 @@ export class VM {
   /**
    * Read or write a file in this VM over `POST /v1/vms/{id}/sync`.
    * Omit `data` to read; pass `data` (string or bytes) to write. The
-   * client writes files in bounded chunks.
+   * client writes files in bounded chunks. Pass `{ isSecret: true }` to write
+   * the file with mode 0600.
    *
    *     const bytes = await vm.sync("/home/user/out.txt");   // read
    *     await vm.sync("/home/user/in.txt", "hello\n");       // write
@@ -1285,11 +1286,11 @@ export class VM {
    * To mount a standalone filesystem into the VM, use `vm.createMount`.
    */
   async sync(path: string): Promise<Uint8Array>;
-  async sync(path: string, data: Uint8Array | string): Promise<void>;
-  async sync(path: string, data?: Uint8Array | string): Promise<Uint8Array | void> {
+  async sync(path: string, data: Uint8Array | string, options?: { isSecret?: boolean }): Promise<void>;
+  async sync(path: string, data?: Uint8Array | string, options: { isSecret?: boolean } = {}): Promise<Uint8Array | void> {
     if (data === undefined) return this.syncRead(path);
     const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
-    await this.syncWriteInline(path, bytes);
+    await this.syncWriteInline(path, bytes, options.isSecret ?? false);
   }
 
   /**
@@ -1612,12 +1613,12 @@ export class VM {
     return new Uint8Array(await signed.arrayBuffer());
   }
 
-  private async syncWriteInline(path: string, data: Uint8Array): Promise<void> {
-    await this.syncWriteChunks(path, data.length, async (start, length) => data.subarray(start, start + length));
+  private async syncWriteInline(path: string, data: Uint8Array, isSecret: boolean): Promise<void> {
+    await this.syncWriteChunks(path, data.length, async (start, length) => data.subarray(start, start + length), isSecret);
   }
 
   private async syncWriteChunks(
-    path: string, size: number, read: (start: number, length: number) => Promise<Uint8Array>,
+    path: string, size: number, read: (start: number, length: number) => Promise<Uint8Array>, isSecret = false,
   ): Promise<void> {
     const uploadId = ulid();
     let result: SyncWriteResult | undefined;
@@ -1626,7 +1627,7 @@ export class VM {
       const data = await read(start, end - start);
       result = await this.sendOneWrite({
         path, size, upload_id: uploadId, content: bytesToBase64(data),
-        start, end, is_secret: false,
+        start, end, is_secret: isSecret,
       });
     }
     assertWriteComplete(result!, "inline write");
