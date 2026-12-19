@@ -78,7 +78,8 @@ export class Sandbox {
     assertSupportedObjectKeys(opts, E2B_CREATE_OPTION_KEYS, "e2b", "Sandbox.create");
     const box = await sdk().sandbox.create({
       ...(templateId ? { templateId } : {}),
-      ...(opts?.timeoutMs !== undefined ? { timeout: opts.timeoutMs } : {}),
+      // Like E2B, a sandbox created without a timeout is deleted after 300 seconds.
+      timeout: opts?.timeoutMs ?? 300_000,
     });
     return guardUnsupported(new Sandbox(box), "e2b");
   }

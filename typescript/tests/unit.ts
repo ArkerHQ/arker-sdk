@@ -513,6 +513,19 @@ async function testUpdateSendsPolicies(): Promise<void> {
   assert.deepEqual(JSON.parse(fetch.calls[7]!.body!), {
     resources_autoscaling: { vcpu: { min: 1, max: 3, target_utilization: 0.6 }, memory_mib: null },
   });
+
+  // A metadata key set to null is removed; a list filter is one parameter per key.
+  fetch.addJson(isPatch, 200, { ...vm, metadata: { team: "a&b" } });
+  const labelled = await client(fetch).vm("vm_1").update({ metadata: { team: "a&b", stage: null } });
+  assert.deepEqual(JSON.parse(fetch.calls[8]!.body!), { metadata: { team: "a&b", stage: null } });
+  assert.deepEqual(labelled.metadata, { team: "a&b" });
+  fetch.addJson((method) => method === "GET", 200, { vms: [labelled], next_cursor: null });
+  const { vms } = await client(fetch).listVms({ metadata: { team: "a&b", env: "prod" } });
+  assert.deepEqual(
+    [...new URL(fetch.calls[9]!.url).searchParams],
+    [["metadata[team]", "a&b"], ["metadata[env]", "prod"]],
+  );
+  assert.deepEqual(vms[0]!.metadata, { team: "a&b" });
 }
 
 async function testNestedErrorWithoutOkStillParses(): Promise<void> {
@@ -1206,6 +1219,24 @@ async function testSyncWriteDoesNotRetryAmbiguousNetworkFailure(): Promise<void>
   assert.equal(fetch.calls.length, 1);
 }
 
+async function testSyncSecretWriteSetsWireFlag(): Promise<void> {
+  const fetch = new FakeFetch();
+  const match = (method: string, url: string) => method === "POST" && url.endsWith("/sync");
+  for (const path of ["/home/user/secret", "/home/user/regular"]) {
+    fetch.addJson(match, 200, {
+      ok: true, op: "write", results: [{ path, complete: true, written: true }],
+    });
+  }
+
+  const vm = client(fetch).vm("vm_1");
+  await vm.sync("/home/user/secret", "token", { isSecret: true });
+  await vm.sync("/home/user/regular", "content");
+
+  const writes = fetch.calls.map((call) => JSON.parse(call.body!) as { writes: Array<{ is_secret: boolean }> });
+  assert.equal(writes[0]?.writes[0]?.is_secret, true);
+  assert.equal(writes[1]?.writes[0]?.is_secret, false);
+}
+
 async function testRestart(): Promise<void> {
   const fetch = new FakeFetch();
   fetch.addEmpty(
@@ -1675,6 +1706,7 @@ await testGetRetriesNetworkFailure();
 await testKeyedRunDoesNotRetryAmbiguousNetworkFailure();
 await testMutationDoesNotRetryServerUnknownOutcome();
 await testSyncWriteDoesNotRetryAmbiguousNetworkFailure();
+await testSyncSecretWriteSetsWireFlag();
 await testRestart();
 await testGetAndSetPolicies();
 await testCreateFilesystem();
@@ -1788,6 +1820,34 @@ async function testQueueingWindowDrainsThenSurfacesUnavailable(): Promise<void> 
   assert.deepEqual(sent, [3, 2, 1]);
   assert.ok(elapsed >= 2_000 && elapsed < 5_000, `waited ${elapsed}ms`);
 }
+
+async function test409IsRetriedOnlyWithAHintAndNoStartedWork(): Promise<void> {
+  const runs = (m: string, u: string) => m === "POST" && u.includes("/runs");
+  for (const [hint, work, sent] of [[0, "not_started", 2], [0, undefined, 1], [undefined, "not_started", 1]] as const) {
+    const error = {
+      ...unavailableBody(0).error,
+      code: "resource_busy",
+      details: { resource: "vm" },
+      retry_after_seconds: hint,
+      recovery: work && { work },
+    };
+    const fetchImpl = new FakeFetch();
+    for (let i = 0; i < sent; i++) fetchImpl.addJson(runs, 409, { error });
+    const client = new Arker({
+      apiKey: "k",
+      baseUrl: "http://x",
+      fetch: fetchImpl.fetch,
+      retry: { attempts: 2, baseDelayMs: 1, jitterMs: 0 },
+    });
+    await assert.rejects(
+      client.vm("vm-1").run("true"),
+      (e: unknown) => e instanceof ArkerError && e.status === 409 && e.code === "resource_busy",
+    );
+    assert.equal(fetchImpl.calls.length, sent);
+  }
+}
+
+await test409IsRetriedOnlyWithAHintAndNoStartedWork();
 
 async function testQueueingTimeoutRespectsRetryFalse(): Promise<void> {
   // retry: false = exactly one request, window or not.

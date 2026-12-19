@@ -253,19 +253,23 @@ func TestMutationIsRetriedOnlyWhenItCannotRunTwice(t *testing.T) {
 		key  string
 		body string
 		want int32
+		code int
 	}{
-		{"no recovery", "", `{"error":{"code":"unavailable","message":"x"}}`, 1},
-		{"work unknown", "", `{"error":{"code":"unavailable","message":"x","recovery":{"work":"unknown"}}}`, 1},
-		{"not started", "", `{"error":{"code":"unavailable","message":"x","recovery":{"work":"not_started"}}}`, 4},
-		{"not an envelope", "", `upstream timed out`, 1},
-		{"idempotency key", "run-1", `{"error":{"code":"unavailable","message":"x"}}`, 4},
-		{"keyed but work unknown", "run-1", `{"error":{"code":"unavailable","message":"x","recovery":{"work":"unknown"}}}`, 1},
+		{"no recovery", "", `{"error":{"code":"unavailable","message":"x"}}`, 1, 503},
+		{"work unknown", "", `{"error":{"code":"unavailable","message":"x","recovery":{"work":"unknown"}}}`, 1, 503},
+		{"not started", "", `{"error":{"code":"unavailable","message":"x","recovery":{"work":"not_started"}}}`, 4, 503},
+		{"not an envelope", "", `upstream timed out`, 1, 503},
+		{"idempotency key", "run-1", `{"error":{"code":"unavailable","message":"x"}}`, 4, 503},
+		{"keyed but work unknown", "run-1", `{"error":{"code":"unavailable","message":"x","recovery":{"work":"unknown"}}}`, 1, 503},
+		{"busy with a hint, not started", "", `{"error":{"code":"resource_busy","message":"x","retry_after_seconds":0,"recovery":{"work":"not_started"}}}`, 4, 409},
+		{"busy with a hint, no recovery", "", `{"error":{"code":"resource_busy","message":"x","retry_after_seconds":0}}`, 1, 409},
+		{"busy with no hint", "", `{"error":{"code":"resource_busy","message":"x","recovery":{"work":"not_started"}}}`, 1, 409},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var n int32
 			c, done := testClient(t, func(w http.ResponseWriter, r *http.Request) {
 				atomic.AddInt32(&n, 1)
-				w.WriteHeader(http.StatusServiceUnavailable)
+				w.WriteHeader(tc.code)
 				fmt.Fprint(w, tc.body)
 			})
 			defer done()

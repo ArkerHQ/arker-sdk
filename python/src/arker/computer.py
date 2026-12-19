@@ -489,9 +489,13 @@ class Arker:
         created_after: str | None = None,
         created_before: str | None = None,
         pool_id: str | None = None,
+        metadata: dict[str, str] | None = None,
     ) -> VmList:
         """Admin call - goes through the control plane so it can
         aggregate across providers and regions.
+
+        ``metadata`` lists only the VMs whose metadata holds every given key
+        with exactly that value.
         """
         parameters = ListVmsParameters(
             cursor=cursor,
@@ -505,6 +509,7 @@ class Arker:
             created_after=created_after,
             created_before=created_before,
             pool_id=pool_id,
+            metadata=metadata,
         )
         path = _build_query("/v1/vms", parameters)
         payload = self._request("GET", path, base_url=self._control_base_url)
@@ -725,6 +730,7 @@ class VM:
     pool_id: str | None
     name: str | None
     description: str | None
+    metadata: dict[str, str] | None
     state: str | None
     owner_org_id: str | None
     created_at: str | None
@@ -951,9 +957,10 @@ class VM:
         policies: PolicyUpdate | PolicyDoc | dict[str, Any] | None = None,
         immutable: bool | None = None,
         resources_autoscaling: ResourcesAutoscalingUpdate | dict[str, Any] | None = None,
+        metadata: dict[str, str | None] | None = None,
     ) -> Vm:
-        """Update this VM's description, resources, autoscaling rules, SSH
-        keys, or network policy, or make it immutable, via
+        """Update this VM's description, metadata, resources, autoscaling rules,
+        SSH keys, or network policy, or make it immutable, via
         ``PATCH /v1/vms/{id}``. A VM's pool
         is set when it is forked and never changes.
 
@@ -961,6 +968,11 @@ class VM:
 
         Pass ``None`` or an empty description to clear it. Omit
         ``description`` to leave it unchanged.
+
+        ``metadata`` writes each key it names and keeps the rest; ``None``
+        removes a key::
+
+            vm.update(metadata={"team": "infra", "stage": None})
 
         ``policies`` changes the VM's network policy: ``rules`` writes each
         rule by id (``None`` removes one) and keeps the rules it does not
@@ -1007,6 +1019,7 @@ class VM:
                 policies=_policy_update(policies),
                 immutable=immutable,
                 resources_autoscaling=_explicit_nulls(resources_autoscaling),
+                metadata=_explicit_nulls(metadata),
             )
         else:
             body = {
@@ -1016,6 +1029,7 @@ class VM:
                 "policies": _policy_update(policies),
                 "immutable": immutable,
                 "resources_autoscaling": _explicit_nulls(resources_autoscaling),
+                "metadata": _explicit_nulls(metadata),
             }
         payload = self._client._request("PATCH", _vm_path(self.id), body, base_url=self.base_url)
         return _vm_info(payload)
@@ -1058,17 +1072,18 @@ class VM:
         payload = self._client._request("PUT", f"{_vm_path(self.id)}/policies", doc, base_url=self.base_url)
         return _decode_model(PolicyDoc, payload)
 
-    def sync(self, path: str, data: bytes | str | None = None) -> bytes | None:
+    def sync(self, path: str, data: bytes | str | None = None, *, is_secret: bool = False) -> bytes | None:
         """Read or write a file in this VM over ``POST /v1/vms/{id}/sync``.
 
         Omit ``data`` to read (returns ``bytes``); pass ``data`` to write
-        (returns ``None``). Writes use bounded chunks. To mount a standalone filesystem into the
+        (returns ``None``). Set ``is_secret=True`` to write with mode 0600.
+        Writes use bounded chunks. To mount a standalone filesystem into the
         VM, use ``vm.create_mount``.
         """
         if data is None:
             return self._sync_read(path)
         payload = data.encode("utf-8") if isinstance(data, str) else data
-        self._sync_write_inline(path, payload)
+        self._sync_write_inline(path, payload, is_secret=is_secret)
         return None
 
     def _sync_read(self, path: str) -> bytes:
@@ -1090,10 +1105,14 @@ class VM:
             raise ArkerError("internal", f"signed GET failed: {signed.status_code}", signed.status_code)
         return signed.content
 
-    def _sync_write_inline(self, path: str, data: bytes) -> None:
-        self._sync_write_chunks(path, len(data), lambda start, length: data[start : start + length])
+    def _sync_write_inline(self, path: str, data: bytes, *, is_secret: bool = False) -> None:
+        self._sync_write_chunks(
+            path, len(data), lambda start, length: data[start : start + length], is_secret=is_secret
+        )
 
-    def _sync_write_chunks(self, path: str, size: int, read: Callable[[int, int], bytes]) -> None:
+    def _sync_write_chunks(
+        self, path: str, size: int, read: Callable[[int, int], bytes], *, is_secret: bool = False
+    ) -> None:
         upload_id = _ulid()
         result = None
         # Initialize the upload before later chunks can write to its staging file.
@@ -1111,6 +1130,7 @@ class VM:
                     content=base64.b64encode(chunk).decode("ascii"),
                     start=start,
                     end=end,
+                    is_secret=is_secret,
                 )
             )
         _assert_write_complete(result, "inline write")
@@ -1422,8 +1442,19 @@ class VM:
         payload = self._client._request("GET", path, base_url=self.base_url)
         return _decode_model(ListSessionsResponse, payload)
 
-    def create_session(self, *, env: dict[str, str] | None = None, cwd: str | None = None) -> Session:
-        request = CreateSessionRequest(env=env, cwd=cwd)
+    def create_session(
+        self,
+        *,
+        env: dict[str, str] | None = None,
+        cwd: str | None = None,
+        pty: bool | None = None,
+        cols: int | None = None,
+        rows: int | None = None,
+        command: str | None = None,
+    ) -> Session:
+        """``pty`` marks the session for an interactive terminal; ``cols``,
+        ``rows`` and ``command`` are its advisory initial size and command."""
+        request = CreateSessionRequest(env=env, cwd=cwd, pty=pty, cols=cols, rows=rows, command=command)
         payload = self._client._request("POST", f"{_vm_path(self.id)}/sessions", request, base_url=self.base_url)
         return _session_info(payload)
 
@@ -1833,7 +1864,7 @@ def _retry_delay(retry: RetryOptions, attempt: int, error: ArkerError | None = N
     """
     jitter_range = max(1, int(retry.jitter_s * 1000) + 1)
     jitter = secrets.randbelow(jitter_range) / 1000.0
-    hint = _wire_retry_after((error.raw or {}).get("retry_after_seconds")) if error else None
+    hint = _retry_after_hint(error)
     if hint is not None:
         if retry.max_delay_s is not None:
             hint = min(float(hint), retry.max_delay_s)
@@ -1863,7 +1894,12 @@ def _build_query(
     values = _drop_none(parameters)
     if not isinstance(values, dict):
         raise TypeError("operation parameters must serialize to an object")
-    pairs = [(key, str(value)) for key, value in values.items() if key not in path_fields]
+    pairs = [
+        (f"{key}[{name}]" if name else key, str(item))
+        for key, value in values.items()
+        if key not in path_fields
+        for name, item in (value.items() if isinstance(value, dict) else [("", value)])
+    ]
     qs = urllib.parse.urlencode(pairs)
     return f"{path}?{qs}" if qs else path
 
@@ -2141,6 +2177,10 @@ def _wire_retry_after(value: Any) -> float | None:
     return float(value)
 
 
+def _retry_after_hint(error: ArkerError | None) -> float | None:
+    return _wire_retry_after((error.raw or {}).get("retry_after_seconds")) if error else None
+
+
 def _delete_after_failed_build(vm: VM, attempts: int = 3, base_delay_s: float = 1.0) -> None:
     for attempt in range(attempts):
         try:
@@ -2163,6 +2203,9 @@ def _is_retryable(status: int, error: ArkerError | None, *, replay_safe: bool = 
         if work != "not_started":
             return False
         replay_safe = True
+    # A 409 is worth repeating only when the server says when to try again.
+    if status == 409 and _retry_after_hint(error) is not None:
+        return replay_safe
     return replay_safe and (status in RETRYABLE_HTTP or bool(error and error.code in RETRYABLE_CODES))
 
 

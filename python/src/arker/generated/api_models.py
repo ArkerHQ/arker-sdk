@@ -77,6 +77,21 @@ RunState: TypeAlias = Literal['pending', 'running', 'completed', 'failed', 'canc
 Provider: TypeAlias = str
 
 
+AbsolutePolicyPaths: TypeAlias = list[str]
+
+
+NonEmptyPolicyBodySubstrings: TypeAlias = list[str]
+
+
+NonEmptyPolicyHeaderValue: TypeAlias = str
+
+
+NonEmptyPolicyHeaderValues: TypeAlias = dict[str, list[NonEmptyPolicyHeaderValue]]
+
+
+NonEmptyPolicyQueryValues: TypeAlias = dict[str, list[str]]
+
+
 Port: TypeAlias = int
 
 
@@ -651,6 +666,7 @@ Feature: TypeAlias = Literal[
     'presigned_sync',
     'sync_manifest',
     'live_run_fork',
+    'vm_metadata',
 ]
 
 
@@ -1389,8 +1405,8 @@ class AlreadyExistsOrConflictOrIdempotencyConflictOrInvalidStateOrResourceBusyEr
 
 
 @dataclass(frozen=True)
-class AlreadyExistsOrInvalidStateOrResourceBusyErrorResponse:
-    error: AlreadyExists | InvalidState | ResourceBusy
+class AlreadyExistsOrConflictOrInvalidStateOrResourceBusyErrorResponse:
+    error: AlreadyExists | Conflict | InvalidState | ResourceBusy
 
 
 @dataclass(frozen=True)
@@ -1411,11 +1427,6 @@ class AlreadyExistsOrInvalidStateErrorResponse:
 @dataclass(frozen=True)
 class ConflictOrInvalidStateOrResourceBusyErrorResponse:
     error: Conflict | InvalidState | ResourceBusy
-
-
-@dataclass(frozen=True)
-class InvalidStateOrResourceBusyErrorResponse:
-    error: InvalidState | ResourceBusy
 
 
 @dataclass(frozen=True)
@@ -1930,6 +1941,12 @@ EventActorType: TypeAlias = Literal['member', 'api_key', 'ssh_key', 'arker']
 EventCategory: TypeAlias = Literal['compute', 'organization']
 
 
+VmMetadata: TypeAlias = dict[str, str]
+
+
+VmMetadataUpdate: TypeAlias = dict[str, str | None]
+
+
 @dataclass(frozen=True)
 class ListVmsParameters:
     cursor: str | None = None
@@ -1943,6 +1960,7 @@ class ListVmsParameters:
     created_after: str | None = None
     created_before: str | None = None
     pool_id: str | None = None
+    metadata: VmMetadata | None = None
 
 
 @dataclass(frozen=True)
@@ -2619,6 +2637,7 @@ class ForkRequest1:
     source_org_name: None = None
     name: str | None = None
     description: str | None = None
+    metadata: VmMetadataUpdate | None = None
     public: bool | None = None
     ssh_public_keys: SshKeysUpdate | list[str] | None = None
     disk: bool | None = None
@@ -2646,6 +2665,7 @@ class ForkRequest2:
     source_org_name: None = None
     name: str | None = None
     description: str | None = None
+    metadata: VmMetadataUpdate | None = None
     public: bool | None = None
     ssh_public_keys: SshKeysUpdate | list[str] | None = None
     disk: bool | None = None
@@ -2673,6 +2693,7 @@ class ForkRequest3:
     source_org_name: None = None
     name: str | None = None
     description: str | None = None
+    metadata: VmMetadataUpdate | None = None
     public: bool | None = None
     ssh_public_keys: SshKeysUpdate | list[str] | None = None
     disk: bool | None = None
@@ -2700,6 +2721,7 @@ class ForkRequest4:
     source_org_id: None = None
     name: str | None = None
     description: str | None = None
+    metadata: VmMetadataUpdate | None = None
     public: bool | None = None
     ssh_public_keys: SshKeysUpdate | list[str] | None = None
     disk: bool | None = None
@@ -2727,6 +2749,7 @@ class ForkRequest5:
     source_org_name: None = None
     name: str | None = None
     description: str | None = None
+    metadata: VmMetadataUpdate | None = None
     public: bool | None = None
     ssh_public_keys: SshKeysUpdate | list[str] | None = None
     disk: bool | None = None
@@ -2754,6 +2777,7 @@ class ForkRequest6:
     source_org_name: None = None
     name: str | None = None
     description: str | None = None
+    metadata: VmMetadataUpdate | None = None
     public: bool | None = None
     ssh_public_keys: SshKeysUpdate | list[str] | None = None
     disk: bool | None = None
@@ -2803,6 +2827,7 @@ SyncWriteResult: TypeAlias = (
 @dataclass(frozen=True)
 class PatchVmRequest:
     description: str | None = None
+    metadata: VmMetadataUpdate | None = None
     immutable: bool | None = None
     resources: ResourcesInput | None = None
     ssh_public_keys: SshKeysUpdate | list[str] | None = None
@@ -2830,6 +2855,7 @@ class Vm:
     sessions: list[Session]
     resources: VmResources
     name: str | None = None
+    metadata: VmMetadata | None = None
     hostname: str | None = None
     immutable: bool | None = None
     root_source_vm_id: str | None = None

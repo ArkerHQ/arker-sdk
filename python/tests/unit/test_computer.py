@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import time
+import urllib.parse
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -1652,6 +1653,7 @@ def test_empty_write_sends_one_empty_chunk() -> None:
     assert len(writes) == 1
     assert (writes[0]["start"], writes[0]["end"], writes[0]["size"]) == (0, 0, 0)
     assert writes[0]["content"] == ""
+    assert writes[0]["is_secret"] is False
 
 
 def test_mid_size_write_sends_ordered_chunks() -> None:
@@ -1678,13 +1680,14 @@ def test_mid_size_write_sends_ordered_chunks() -> None:
             },
         )
     with use_transport(t):
-        client().vm("vm_1").sync("/home/user/big", payload)
+        client().vm("vm_1").sync("/home/user/big", payload, is_secret=True)
     assert [call["method"] for call in t.calls] == ["POST", "POST"]
     writes = [json.loads(call["body"])["writes"][0] for call in t.calls]
     assert writes[0]["upload_id"] == writes[1]["upload_id"]
     assert (writes[0]["start"], writes[0]["end"]) == (0, sdk.CHUNK_SIZE)
     assert (writes[1]["start"], writes[1]["end"]) == (sdk.CHUNK_SIZE, len(payload))
     assert all(write["size"] == len(payload) for write in writes)
+    assert all(write["is_secret"] is True for write in writes)
     assert b"".join(base64.b64decode(write["content"]) for write in writes) == payload
 
 
@@ -2573,6 +2576,26 @@ def test_queueing_window_drains_then_surfaces_unavailable() -> None:
     assert error.value.status == 503
     assert [json.loads(c["body"])["queueing_timeout"] for c in t.calls] == [3, 2, 1]
     assert 2.0 <= elapsed < 5.0, f"waited {elapsed}s"
+
+
+@pytest.mark.parametrize(
+    ("hint", "recovery", "sent"),
+    [(0, {"work": "not_started"}, 2), (0, None, 1), (None, {"work": "not_started"}, 1)],
+)
+def test_a_409_is_retried_only_with_a_hint_and_no_started_work(
+    hint: int | None, recovery: dict[str, str] | None, sent: int
+) -> None:
+    body = _unavailable_body(0)
+    body["error"].update(code="resource_busy", details={"resource": "vm"}, retry_after_seconds=hint, recovery=recovery)
+    body["error"] = {key: value for key, value in body["error"].items() if value is not None}
+    t = FakeTransport()
+    for _ in range(sent):
+        t.add_json(lambda method, url: method == "POST" and url.endswith("/v1/vms/vm_1/runs"), 409, body)
+
+    with use_transport(t), pytest.raises(sdk.ArkerError) as error:
+        _queueing_client(attempts=2).vm("vm_1").run("true")
+    assert (error.value.status, error.value.code) == (409, "resource_busy")
+    assert len(t.calls) == sent
 
 
 def test_queueing_timeout_respects_retry_false() -> None:
@@ -3485,3 +3508,38 @@ def test_update_sets_and_clears_autoscaling_rules() -> None:
         "resources_autoscaling": {"vcpu": {"min": 1, "max": 3, "target_utilization": 0.6}, "memory_mib": None}
     }
     assert result.resources_autoscaling.vcpu.max == 3
+
+
+def test_metadata_is_filtered_by_key_changed_by_key_and_read_back() -> None:
+    vm = {
+        "vm_id": "vm_1",
+        "owner_org_id": "owner",
+        "created_at": "now",
+        "description": None,
+        "metadata": {"team": "a&b"},
+        "public": False,
+        "state": "idle",
+        "sessions": [],
+        "resources": {"vcpu": 2, "memory_mib": 4096},
+        "network": {},
+    }
+    t = FakeTransport()
+    t.add_json(lambda method, _: method == "GET", 200, {"vms": [vm], "next_cursor": None})
+    for expected in ("PATCH", "PATCH", "POST"):
+        t.add_json(lambda method, _, expected=expected: method == expected, 200, vm)
+    change = {"team": "a&b", "stage": None}
+
+    with use_transport(t):
+        listed = client().list_vms(metadata={"team": "a&b", "env": "prod"})
+        updated = client().vm("vm_1").update(metadata=change)
+        client().vm("vm_1").update(description=None, metadata=change)
+        client().vm("vm_1").fork(metadata=change)
+
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(t.calls[0]["url"]).query)
+    assert query == {"metadata[team]": ["a&b"], "metadata[env]": ["prod"]}
+    assert listed.vms[0].metadata == updated.metadata == {"team": "a&b"}
+    assert [json.loads(call["body"]) for call in t.calls[1:]] == [
+        {"metadata": change},
+        {"description": None, "metadata": change},
+        {"source_vm_id": "vm_1", "metadata": change},
+    ]

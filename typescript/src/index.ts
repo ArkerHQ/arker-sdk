@@ -316,6 +316,8 @@ export type ResourcesInput = ApiSchema<"ResourcesInput">;
 export type VmNetwork = ApiSchema<"VmNetwork">;
 export type Session = ApiSchema<"Session">;
 export type Vm = ApiSchema<"Vm">;
+export type VmMetadata = ApiSchema<"VmMetadata">;
+export type VmMetadataUpdate = ApiSchema<"VmMetadataUpdate">;
 export type ListVmsResponse = ApiSchema<"ListVmsResponse">;
 export type ListSessionsResponse = ApiSchema<"ListSessionsResponse">;
 export type DeleteVmResponse = ApiSchema<"DeleteVmResponse">;
@@ -1046,6 +1048,7 @@ export class VM {
   readonly vm_id?: Vm["vm_id"];
   readonly pool_id?: Vm["pool_id"];
   readonly name?: Vm["name"];
+  readonly metadata?: Vm["metadata"];
   readonly state?: Vm["state"];
   readonly owner_org_id?: Vm["owner_org_id"];
   readonly created_at?: Vm["created_at"];
@@ -1274,7 +1277,8 @@ export class VM {
   /**
    * Read or write a file in this VM over `POST /v1/vms/{id}/sync`.
    * Omit `data` to read; pass `data` (string or bytes) to write. The
-   * client writes files in bounded chunks.
+   * client writes files in bounded chunks. Pass `{ isSecret: true }` to write
+   * the file with mode 0600.
    *
    *     const bytes = await vm.sync("/home/user/out.txt");   // read
    *     await vm.sync("/home/user/in.txt", "hello\n");       // write
@@ -1282,11 +1286,11 @@ export class VM {
    * To mount a standalone filesystem into the VM, use `vm.createMount`.
    */
   async sync(path: string): Promise<Uint8Array>;
-  async sync(path: string, data: Uint8Array | string): Promise<void>;
-  async sync(path: string, data?: Uint8Array | string): Promise<Uint8Array | void> {
+  async sync(path: string, data: Uint8Array | string, options?: { isSecret?: boolean }): Promise<void>;
+  async sync(path: string, data?: Uint8Array | string, options: { isSecret?: boolean } = {}): Promise<Uint8Array | void> {
     if (data === undefined) return this.syncRead(path);
     const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
-    await this.syncWriteInline(path, bytes);
+    await this.syncWriteInline(path, bytes, options.isSecret ?? false);
   }
 
   /**
@@ -1623,12 +1627,12 @@ export class VM {
     return new Uint8Array(await signed.arrayBuffer());
   }
 
-  private async syncWriteInline(path: string, data: Uint8Array): Promise<void> {
-    await this.syncWriteChunks(path, data.length, async (start, length) => data.subarray(start, start + length));
+  private async syncWriteInline(path: string, data: Uint8Array, isSecret: boolean): Promise<void> {
+    await this.syncWriteChunks(path, data.length, async (start, length) => data.subarray(start, start + length), isSecret);
   }
 
   private async syncWriteChunks(
-    path: string, size: number, read: (start: number, length: number) => Promise<Uint8Array>,
+    path: string, size: number, read: (start: number, length: number) => Promise<Uint8Array>, isSecret = false,
   ): Promise<void> {
     const uploadId = ulid();
     let result: SyncWriteResult | undefined;
@@ -1637,7 +1641,7 @@ export class VM {
       const data = await read(start, end - start);
       result = await this.sendOneWrite({
         path, size, upload_id: uploadId, content: bytesToBase64(data),
-        start, end, is_secret: false,
+        start, end, is_secret: isSecret,
       });
     }
     assertWriteComplete(result!, "inline write");
@@ -1664,13 +1668,15 @@ export class VM {
   }
 
   /**
-   * Update this VM's description, resources, autoscaling rules, SSH keys,
+   * Update this VM's description, metadata, resources, autoscaling rules, SSH keys,
    * or network policy, or make it immutable, via `PATCH /v1/vms/{id}`. Returns the updated
    * `Vm`. A VM's pool is set when it is forked and never changes.
    *
    * Accepts either a `PatchVmRequest` or flat resource fields
    * (`{ vcpu, memory_mib, disk_mib, vgpu }`), which are folded into
    * `resources`.
+   * `metadata` writes each key it names and keeps the rest; `null` removes a
+   * key.
    * `policies` changes the VM's network policy: `rules` writes each rule by
    * id (`null` removes one) and keeps the rules it does not name; `secrets`
    * works the same way. An ordered `policies` list instead replaces the
@@ -1692,7 +1698,7 @@ export class VM {
       | (ResourcesInput &
           Pick<
             PatchVmRequest,
-            "description" | "ssh_public_keys" | "policies" | "immutable" | "resources_autoscaling"
+            "description" | "metadata" | "ssh_public_keys" | "policies" | "immutable" | "resources_autoscaling"
           >),
   ): Promise<Vm> {
     const r = request as PatchVmRequest &
@@ -1704,6 +1710,7 @@ export class VM {
         : { vcpu: r.vcpu, memory_mib: r.memory_mib, disk_mib: r.disk_mib, vgpu: r.vgpu };
     const body: PatchVmRequest = {
       description: r.description,
+      metadata: r.metadata,
       resources,
       ssh_public_keys: r.ssh_public_keys,
       policies: r.policies && withoutReadOnlyPolicyFields(r.policies),
@@ -1885,7 +1892,9 @@ function buildQuery(path: string, params: Record<string, unknown>): string {
   const usp = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (value === undefined || value === null) continue;
-    usp.append(key, String(value));
+    if (typeof value === "object") {
+      for (const [name, item] of Object.entries(value)) usp.append(`${key}[${name}]`, String(item));
+    } else usp.append(key, String(value));
   }
   const qs = usp.toString();
   return qs ? `${path}?${qs}` : path;
@@ -2404,6 +2413,13 @@ function wireRetryAfter(value: unknown): number | undefined {
   return value;
 }
 
+// Read from the raw envelope: the hint is on every typed error, including
+// codes newer than the schema this SDK validates bodies against.
+function retryAfterHint(error?: ArkerError): number | undefined {
+  const envelope = error?.raw ?? error?.body;
+  return isObject(envelope) ? wireRetryAfter(envelope.retry_after_seconds) : undefined;
+}
+
 function isRetryable(status: number, error?: ArkerError, replaySafe = false): boolean {
   if (error?.code === "quota_exceeded") return false;
   const work = error?.body?.recovery?.work;
@@ -2411,6 +2427,8 @@ function isRetryable(status: number, error?: ArkerError, replaySafe = false): bo
     if (work !== "not_started") return false;
     replaySafe = true;
   }
+  // A 409 is worth repeating only when the server says when to try again.
+  if (status === 409 && retryAfterHint(error) !== undefined) return replaySafe;
   return replaySafe && (RETRYABLE_HTTP.has(status) || Boolean(error && RETRYABLE_CODES.has(error.code)));
 }
 
@@ -2418,10 +2436,7 @@ function retryDelay(retry: RetryConfig, attempt: number, error?: ArkerError): nu
   // The server's hint beats backoff, bounded by an explicitly configured
   // maxDelayMs - the caller's latency budget outranks the server. The DEFAULT
   // max only shapes backoff; applying it here would neuter real capacity waits.
-  // Read from the raw envelope: the hint is on every typed error, including
-  // codes newer than the schema this SDK validates bodies against.
-  const envelope = error?.raw ?? error?.body;
-  const hint = isObject(envelope) ? wireRetryAfter(envelope.retry_after_seconds) : undefined;
+  const hint = retryAfterHint(error);
   if (hint !== undefined) {
     return Math.min(hint * 1000, retry.hintCapMs ?? Number.POSITIVE_INFINITY) + jitter(retry.jitterMs);
   }
