@@ -20,11 +20,12 @@ import hashlib
 import os
 import secrets
 import sys
+import time
 from collections.abc import Iterator
 
 import pytest
 
-from arker import VM, Arker
+from arker import VM, Arker, ArkerError
 
 API_KEY = os.environ.get("ARKER_API_KEY")
 BASE_URL = os.environ.get("ARKER_BASE_URL")
@@ -123,6 +124,87 @@ def test_sync_streams_a_large_payload(vm: VM) -> None:
 
     assert hashlib.sha256(vm.sync(path)).hexdigest() == digest
     assert vm.run(f"sha256sum {path}").stdout.split()[0] == digest
+
+
+def test_secret_writes_are_private_to_the_owner(vm: VM) -> None:
+    vm.sync("/home/user/secret.txt", b"s3cret\n", is_secret=True)
+    vm.sync("/home/user/plain.txt", b"plain\n")
+
+    assert vm.run("stat -c %a /home/user/secret.txt").stdout.strip() == "600"
+    assert vm.run("stat -c %a /home/user/plain.txt").stdout.strip() != "600"
+    assert vm.sync("/home/user/secret.txt") == b"s3cret\n"
+
+
+def test_metadata_is_set_merged_and_copied_to_forks(vm: VM) -> None:
+    tag = secrets.token_hex(4)
+    child = vm.fork(name="python-sdk-e2e-metadata", metadata={"suite": "python-e2e", "run": tag})
+    try:
+        assert child.refresh().metadata == {"suite": "python-e2e", "run": tag}
+
+        updated = child.update(metadata={"stage": "test", "suite": None})
+        assert updated.metadata == {"run": tag, "stage": "test"}
+
+        grandchild = child.fork(name="python-sdk-e2e-metadata-copy")
+        try:
+            assert grandchild.refresh().metadata == {"run": tag, "stage": "test"}
+        finally:
+            grandchild.delete()
+    finally:
+        child.delete()
+
+
+def test_list_filters_vms_by_metadata(arker: Arker, vm: VM) -> None:
+    tag = secrets.token_hex(4)
+    child = vm.fork(name="python-sdk-e2e-metadata-list", metadata={"run": tag})
+    try:
+        listed = arker.list_vms(metadata={"run": tag}).vms
+        assert [v.id for v in listed] == [child.id]
+        assert arker.list_vms(metadata={"run": tag, "other": "x"}).vms == []
+    finally:
+        child.delete()
+
+
+def test_restart_keeps_the_disk_and_drops_memory(vm: VM) -> None:
+    child = vm.fork(name="python-sdk-e2e-restart")
+    try:
+        child.sync("/home/user/on-disk.txt", b"disk\n")
+        child.run("sync; echo mem > /dev/shm/in-memory.txt")
+
+        child.restart()
+
+        assert child.sync("/home/user/on-disk.txt") == b"disk\n"
+        assert child.run("test -e /dev/shm/in-memory.txt").exit_code != 0
+    finally:
+        child.delete()
+
+
+def test_an_immutable_vm_refuses_changes_and_forks_mutable(vm: VM) -> None:
+    frozen = vm.fork(name="python-sdk-e2e-immutable")
+    try:
+        frozen.sync("/home/user/frozen.txt", b"frozen\n")
+        deadline = time.monotonic() + 120
+        while True:
+            try:
+                frozen.update(immutable=True)
+                break
+            except ArkerError as error:
+                if error.code != "resource_busy" or time.monotonic() > deadline:
+                    raise
+                time.sleep(2)
+
+        with pytest.raises(ArkerError):
+            frozen.run("true")
+        with pytest.raises(ArkerError):
+            frozen.update(metadata={"k": "v"})
+
+        child = frozen.fork(name="python-sdk-e2e-immutable-child")
+        try:
+            assert child.sync("/home/user/frozen.txt") == b"frozen\n"
+            assert child.run("printf ok").stdout == "ok"
+        finally:
+            child.delete()
+    finally:
+        frozen.delete()
 
 
 def test_control_plane_works_without_placement(monkeypatch) -> None:
