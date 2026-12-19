@@ -1991,6 +1991,136 @@ async function testSyncDirUploadErrorsStopExtraction(): Promise<void> {
 await testSyncDirUploadsThenExtracts();
 await testSyncDirUploadErrorsStopExtraction();
 
+// ── syncDir on Windows VMs ───────────────────────────────────────────
+// A Windows-absolute remote path keeps its shape, stages in the guest's own
+// Temp directory, and extracts with the guest's tar.exe through PowerShell,
+// which cmd.exe passes through untouched because the script is base64.
+
+/** The exact PowerShell script a Windows extract must run. */
+function expectedWindowsExtractScript(quotedTar: string, quotedRoot: string): string {
+  return [
+    "$ProgressPreference='SilentlyContinue'",
+    `try { [void][IO.Directory]::CreateDirectory(${quotedRoot}) } ` +
+      "catch { [Console]::Error.WriteLine($_); exit 1 }",
+    `tar.exe -xpf ${quotedTar} -C ${quotedRoot}`,
+    "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+    `Remove-Item -LiteralPath ${quotedTar} -Force -ErrorAction Stop`,
+  ].join("; ");
+}
+
+async function checkSyncDirWindowsExtract(
+  remoteDir: string,
+  remoteRoot: string,
+  quotedRoot: string,
+): Promise<void> {
+  const { dir, fetch, cleanup } = await syncDirFixture(1);
+  try {
+    acceptSyncArchive(fetch);
+    await client(fetch).vm("vm_1").syncDir(dir, remoteDir);
+
+    assert.equal(JSON.parse(fetch.calls[0]!.body!).path, remoteRoot, "manifest path keeps its Windows shape");
+    const write = JSON.parse(fetch.calls[1]!.body!);
+    const remoteTar: string = write.writes[0].path;
+    assert.ok(remoteTar.startsWith("C:\\Windows\\Temp\\.arker-sync-"), "must stage in Windows Temp");
+
+    const command = JSON.parse(fetch.calls[2]!.body!).command;
+    const prefix = "powershell.exe -NoProfile -NonInteractive -EncodedCommand ";
+    assert.ok(command.startsWith(prefix), "must run through PowerShell -EncodedCommand");
+    const script = Buffer.from(command.slice(prefix.length), "base64").toString("utf16le");
+    assert.equal(script, expectedWindowsExtractScript("'" + remoteTar + "'", quotedRoot));
+  } finally { cleanup(); }
+}
+
+async function testSyncDirWindowsStagesAndExtractsWithTarExe(): Promise<void> {
+  await checkSyncDirWindowsExtract(
+    "C:\\Windows\\Temp\\app\\",
+    "C:\\Windows\\Temp\\app",
+    "'C:\\Windows\\Temp\\app'",
+  );
+}
+
+async function testSyncDirWindowsExtractsIntoAPathWithAnApostrophe(): Promise<void> {
+  await checkSyncDirWindowsExtract(
+    "C:\\Windows\\Temp\\it's\\",
+    "C:\\Windows\\Temp\\it's",
+    "'C:\\Windows\\Temp\\it''s'",
+  );
+}
+
+async function testSyncDirWindowsExtractsIntoAPathWithATypographicApostrophe(): Promise<void> {
+  await checkSyncDirWindowsExtract(
+    "C:\\Windows\\Temp\\Bob\u2019s\\",
+    "C:\\Windows\\Temp\\Bob\u2019s",
+    "'C:\\Windows\\Temp\\Bob\u2019\u2019s'",
+  );
+}
+
+async function testSyncDirWindowsComparesOnlyContent(): Promise<void> {
+  await withCacheDir(async () => {
+    const dir = fs.mkdtempSync(nodePath.join(os.tmpdir(), "syncdir-winmode-"));
+    const executable = nodePath.join(dir, "run.sh");
+    fs.writeFileSync(executable, "#!/bin/sh\n");
+    fs.chmodSync(executable, 0o755);
+    const readonly = nodePath.join(dir, "notes.txt");
+    fs.writeFileSync(readonly, "notes\n");
+    fs.chmodSync(readonly, 0o444);
+    fs.writeFileSync(nodePath.join(dir, "data.txt"), "new\n");
+    const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+    const fetch = new FakeFetch();
+    fetch.addJson((m, url) => m === "POST" && url.endsWith("/sync"), 200, {
+      ok: true, op: "manifest",
+      entries: [
+        { path: "data.txt", hash: hash("old\n"), mode: 0o644 },
+        { path: "notes.txt", hash: hash("notes\n"), mode: 0o644 },
+        { path: "run.sh", hash: hash("#!/bin/sh\n"), mode: 0o644 },
+      ],
+      truncated: false,
+    });
+    acceptSyncArchive(fetch);
+    try {
+      // A Windows guest keeps no POSIX permission bits, so only content is
+      // compared: the 0o755 and 0o444 files match their 0o644 entries and are
+      // skipped, while the changed hash is sent.
+      const result = await client(fetch).vm("vm_1").syncDir(dir, "C:\\app");
+      assert.equal(result.sent, 1);
+      assert.equal(result.skipped, 2);
+      const write = fetch.calls.find(
+        (c) => c.url.endsWith("/sync") && (c.body ?? "").includes('"op":"write"'),
+      );
+      assert.ok(write, "syncDir must upload the changed file");
+      const entry = JSON.parse(write!.body!).writes[0];
+      const tarball = (await import("node:zlib")).gunzipSync(Buffer.from(entry.content, "base64")).toString("latin1");
+      assert.ok(tarball.includes("data.txt"), "the changed file must be sent");
+      assert.ok(!tarball.includes("notes.txt") && !tarball.includes("run.sh"), "unchanged files must be skipped");
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+}
+
+async function testSyncDirLinuxCommandIsUnchanged(): Promise<void> {
+  const { dir, fetch, cleanup } = await syncDirFixture(1);
+  try {
+    acceptSyncArchive(fetch);
+    const vm = client(fetch).vm("vm_1");
+    (vm as unknown as { shouldCompress: () => Promise<boolean> }).shouldCompress = async () => false;
+    await vm.syncDir(dir, "/home/user/p/");
+
+    assert.equal(JSON.parse(fetch.calls[0]!.body!).path, "/home/user/p");
+    const write = JSON.parse(fetch.calls[1]!.body!);
+    const remoteTar: string = write.writes[0].path;
+    assert.match(remoteTar, /^\/tmp\/\.arker-sync-[0-9A-Z]{26}\.tar$/);
+    assert.equal(
+      JSON.parse(fetch.calls[2]!.body!).command,
+      `set -e; mkdir -p '/home/user/p'; tar -xpf '${remoteTar}' -C '/home/user/p'; rm -f '${remoteTar}'`,
+    );
+  } finally { cleanup(); }
+}
+
+await testSyncDirWindowsStagesAndExtractsWithTarExe();
+await testSyncDirWindowsExtractsIntoAPathWithAnApostrophe();
+await testSyncDirWindowsExtractsIntoAPathWithATypographicApostrophe();
+await testSyncDirWindowsComparesOnlyContent();
+await testSyncDirLinuxCommandIsUnchanged();
+
 // ── syncDir assumeEmpty ──────────────────────────────────────────────
 // A known-empty destination does not need a remote manifest request.
 
