@@ -2675,7 +2675,10 @@ class Http2Connection {
     this.session.on("error", () => {});
     // Node has no connect option for the session window and rejects the call before
     // the socket connects. Every request waits for "connect", so none starts before it.
-    this.session.once("connect", () => this.session.setLocalWindowSize(HTTP2_RECEIVE_WINDOW_BYTES));
+    // Bun stops delivering a body past 64 KiB once the session window is raised.
+    if (!BUN_RUNTIME) {
+      this.session.once("connect", () => this.session.setLocalWindowSize(HTTP2_RECEIVE_WINDOW_BYTES));
+    }
     this.ready = new Promise<void>((resolve, reject) => {
       const cleanup = () => {
         clearTimeout(timeout);

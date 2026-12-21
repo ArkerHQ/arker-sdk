@@ -151,9 +151,32 @@ async function testHttp2GrantsALargeReceiveWindow(): Promise<void> {
   await h2client(port).vm("vm_1").run("printf hi");
 
   const window = 16 * 1024 * 1024;
-  assert.deepEqual(granted, [{ stream: window, session: window }]);
+  // Bun keeps its default session window (see the transport).
+  const session = process.versions.bun ? granted[0]?.session : window;
+  assert.deepEqual(granted, [{ stream: window, session }]);
 
   await shutdown(server, sessions);
+}
+
+// A body larger than the default 64 KiB window must arrive in full on every runtime.
+async function testHttp2ReceivesABodyLargerThanTheDefaultWindow(): Promise<void> {
+  const stdout = "x".repeat(1024 * 1024);
+  const server = http2.createServer();
+  const sessions = trackSessions(server);
+  server.on("stream", (stream: http2.ServerHttp2Stream) => {
+    stream.respond({ ":status": 200, "content-type": "application/json" });
+    stream.end(JSON.stringify({ ...JSON.parse(RUN_BODY), stdout }));
+  });
+  const port = await listen(server);
+  try {
+    const result = await Promise.race([
+      h2client(port).vm("vm_1").run("cat big"),
+      sleep(10_000).then(() => assert.fail("a 1 MiB response did not arrive within 10 s")),
+    ]);
+    assert.equal((result as CompletedRunResult).stdout.length, stdout.length);
+  } finally {
+    await shutdown(server, sessions);
+  }
 }
 
 async function testAbortedRequestSettlesWithoutHanging(): Promise<void> {
@@ -242,6 +265,7 @@ await testHttp2HappyPath();
 await testHttp2DeclaresContentLength();
 await testHttp2MultiplexesConcurrentRequests();
 await testHttp2GrantsALargeReceiveWindow();
+await testHttp2ReceivesABodyLargerThanTheDefaultWindow();
 await testAbortedRequestSettlesWithoutHanging();
 await testFirstHttp2MutationFailureDoesNotReplayOrDisableHttp2();
 await testHttp1MutationWorksWithoutAnEarlierRead();
