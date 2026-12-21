@@ -1,3 +1,4 @@
+import { version as SDK_VERSION } from "../package.json";
 import { validateHttpError, validateFileError } from "./generated/error-validators.js";
 /**
  * Arker TypeScript SDK.
@@ -188,9 +189,7 @@ const RETRYABLE_CODES: ReadonlySet<string> = new Set([
 const ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 export type ComputeProvider = string;
 const DEFAULT_CONTROL_BASE_URL = "https://arker.ai/api";
-// This SDK's release, sent in the User-Agent. Kept equal to package.json by a unit test.
-const SDK_VERSION = "1.3.0";
-// A browser sets its own User-Agent; only server runtimes name the SDK.
+// A browser sets its own User-Agent; only server runtimes name the SDK and its version.
 const CLIENT_HEADERS: Readonly<Record<string, string>> =
   typeof process !== "undefined" && process.versions?.node
     ? { "user-agent": `arker-ts/${SDK_VERSION}` }
