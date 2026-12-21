@@ -247,6 +247,43 @@ func TestServerRetryableFalseBeatsTheStatus(t *testing.T) {
 	}
 }
 
+func TestMutationIsRetriedOnlyWhenItCannotRunTwice(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		key  string
+		body string
+		want int32
+		code int
+	}{
+		{"no recovery", "", `{"error":{"code":"unavailable","message":"x"}}`, 1, 503},
+		{"work unknown", "", `{"error":{"code":"unavailable","message":"x","recovery":{"work":"unknown"}}}`, 1, 503},
+		{"not started", "", `{"error":{"code":"unavailable","message":"x","recovery":{"work":"not_started"}}}`, 4, 503},
+		{"not an envelope", "", `upstream timed out`, 1, 503},
+		{"idempotency key", "run-1", `{"error":{"code":"unavailable","message":"x"}}`, 4, 503},
+		{"keyed but work unknown", "run-1", `{"error":{"code":"unavailable","message":"x","recovery":{"work":"unknown"}}}`, 1, 503},
+		{"busy with a hint, not started", "", `{"error":{"code":"resource_busy","message":"x","retry_after_seconds":0,"recovery":{"work":"not_started"}}}`, 4, 409},
+		{"busy with a hint, no recovery", "", `{"error":{"code":"resource_busy","message":"x","retry_after_seconds":0}}`, 1, 409},
+		{"busy with no hint", "", `{"error":{"code":"resource_busy","message":"x","recovery":{"work":"not_started"}}}`, 1, 409},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var n int32
+			c, done := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+				atomic.AddInt32(&n, 1)
+				w.WriteHeader(tc.code)
+				fmt.Fprint(w, tc.body)
+			})
+			defer done()
+
+			if _, err := c.VM("vm_1").Run(context.Background(), arker.RunRequest{Command: "true", IdempotencyKey: tc.key}); err == nil {
+				t.Fatal("expected an error")
+			}
+			if got := atomic.LoadInt32(&n); got != tc.want {
+				t.Fatalf("sent %d times, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
 // ── Error shape ─────────────────────────────────────────────────────────
 
 func TestDeleteTreatsAbsentAsSuccess(t *testing.T) {
@@ -258,6 +295,27 @@ func TestDeleteTreatsAbsentAsSuccess(t *testing.T) {
 
 	if err := c.VM("vm_gone").Delete(context.Background()); err != nil {
 		t.Fatalf("delete of an absent VM must be success, got: %v", err)
+	}
+}
+
+func TestRestartPostsAndSucceedsOnNoContent(t *testing.T) {
+	var posts atomic.Int32
+	c, done := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		posts.Add(1)
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/vms/vm_1/restart" {
+			t.Errorf("restart sent %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	defer done()
+
+	if err := c.VM("vm_1").Restart(context.Background()); err != nil {
+		t.Fatalf("restart: %v", err)
+	}
+	if n := posts.Load(); n != 1 {
+		t.Fatalf("restart sent %d requests, want 1", n)
 	}
 }
 

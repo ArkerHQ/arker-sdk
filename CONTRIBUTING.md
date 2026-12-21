@@ -46,6 +46,9 @@ bindings:
 Fix description wording upstream, or the next sync reverts it. Do not edit
 `openapi.json` or the generated models directly.
 
+When a sync adds a query parameter, each SDK's query-parameter test fails until
+its method takes and sends it.
+
 ## Validation
 
 Run `scripts/check-local` before opening a pull request.

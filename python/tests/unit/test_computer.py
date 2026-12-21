@@ -2,9 +2,13 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import hashlib
 import json
+import re
 import time
+import urllib.parse
 from contextlib import contextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -284,6 +288,69 @@ def test_whoami_uses_authenticated_control_plane() -> None:
     assert identity.org_name == "ArkerHQ"
 
 
+VM_ENDPOINT_CASES = json.loads((Path(__file__).parents[3] / "tests" / "vm-endpoint-cases.json").read_text())["cases"]
+
+
+@pytest.mark.parametrize("case", VM_ENDPOINT_CASES, ids=[c["name"] for c in VM_ENDPOINT_CASES])
+def test_vm_endpoint_cases_shared_by_every_sdk(case: dict[str, Any], monkeypatch) -> None:
+    for name in ("ARKER_BASE_URL", "ARKER_PROVIDER", "ARKER_REGION", "ARKER_CONTROL_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    arker = sdk.Arker(
+        api_key="ark_live_test",
+        base_url=case["client"].get("base_url"),
+        provider=case["client"].get("provider"),
+        region=case["client"].get("region"),
+    )
+    vm = case["vm"] or {}
+
+    assert arker._vm_base_url(vm.get("provider"), vm.get("region")) == case["expected"]
+
+
+def test_fork_through_the_control_plane_addresses_the_vm_region() -> None:
+    t = FakeTransport()
+    t.add_json(
+        lambda method, url: method == "POST" and url == "https://arker.ai/api/v1/fork",
+        200,
+        {
+            "vm_id": "vm_child",
+            "owner_org_id": "owner",
+            "created_at": "now",
+            "description": None,
+            "public": False,
+            "state": "idle",
+            "provider": "aws",
+            "region": "us-west-2",
+            "network": {},
+            "sessions": [],
+            "resources": {},
+        },
+    )
+
+    with use_transport(t):
+        vm = sdk.Arker(api_key="ark_live_test", base_url="https://arker.ai/api", retry=False).fork(
+            source_vm_name="ubuntu"
+        )
+
+    assert vm.base_url == "https://aws-us-west-2.arker.ai/api"
+
+
+def test_requests_name_the_sdk_and_its_package_version() -> None:
+    t = FakeTransport()
+    t.add_json(
+        lambda method, url: method == "GET" and url.endswith("/v1/whoami"),
+        200,
+        {"org_id": "org_01", "org_name": "ArkerHQ"},
+    )
+
+    with use_transport(t):
+        sdk.Arker(api_key="ark_live_test", control_base_url="https://control.invalid/api", retry=False).whoami()
+
+    pyproject = (Path(__file__).parents[2] / "pyproject.toml").read_text()
+    version = re.search(r'^version = "([^"]+)"$', pyproject, re.MULTILINE)
+    assert version is not None
+    assert t.calls[0]["headers"]["user-agent"] == f"arker-python/{version[1]}"
+
+
 POOL_REQUEST = {
     "type": "managed",
     "platform": "icelake",
@@ -295,7 +362,7 @@ POOL = {
     "name": None,
     "region": "aws-us-west-2",
     "provider": "aws",
-    "state": "active",
+    "state": "running",
     "reason": None,
     "created_at": "2026-10-15T00:00:00Z",
     "resources_reserved": POOL_REQUEST["resources"],
@@ -739,7 +806,8 @@ def test_listed_vm_uses_its_placement_endpoint() -> None:
 
     arker = sdk.Arker(
         api_key="ark_live_test",
-        base_url="https://fallback.invalid/api",
+        provider="provider-one",
+        region="region-one",
         retry=False,
     )
     with use_transport(t):
@@ -942,8 +1010,23 @@ def test_removed_background_argument_is_rejected() -> None:
         client().vm("vm_1").run("sleep 999", background=True)  # type: ignore[call-arg]
 
 
-def test_run_sends_policies() -> None:
+def test_run_applies_policies_with_update_before_the_command() -> None:
     t = FakeTransport()
+    t.add_json(
+        lambda method, url: method == "PATCH" and url.endswith("/v1/vms/vm_1"),
+        200,
+        {
+            "vm_id": "vm_1",
+            "owner_org_id": "owner",
+            "created_at": "now",
+            "description": None,
+            "public": False,
+            "state": "idle",
+            "sessions": [],
+            "resources": {"vcpu": 2, "memory_mib": 1024, "disk_mib": 4096},
+            "network": {},
+        },
+    )
     t.add_json(
         lambda method, url: method == "POST" and url.endswith("/v1/vms/vm_1/runs"),
         200,
@@ -974,10 +1057,9 @@ def test_run_sends_policies() -> None:
     with use_transport(t):
         client().vm("vm_1").run("curl https://example.com", policies=policies)
 
-    assert json.loads(t.calls[0]["body"]) == {
-        "command": "curl https://example.com",
-        "policies": policies,
-    }
+    assert [call["method"] for call in t.calls] == ["PATCH", "POST"]
+    assert json.loads(t.calls[0]["body"]) == {"policies": policies}
+    assert json.loads(t.calls[1]["body"]) == {"command": "curl https://example.com"}
 
 
 @pytest.mark.parametrize(
@@ -1571,6 +1653,7 @@ def test_empty_write_sends_one_empty_chunk() -> None:
     assert len(writes) == 1
     assert (writes[0]["start"], writes[0]["end"], writes[0]["size"]) == (0, 0, 0)
     assert writes[0]["content"] == ""
+    assert writes[0]["is_secret"] is False
 
 
 def test_mid_size_write_sends_ordered_chunks() -> None:
@@ -1597,13 +1680,14 @@ def test_mid_size_write_sends_ordered_chunks() -> None:
             },
         )
     with use_transport(t):
-        client().vm("vm_1").sync("/home/user/big", payload)
+        client().vm("vm_1").sync("/home/user/big", payload, is_secret=True)
     assert [call["method"] for call in t.calls] == ["POST", "POST"]
     writes = [json.loads(call["body"])["writes"][0] for call in t.calls]
     assert writes[0]["upload_id"] == writes[1]["upload_id"]
     assert (writes[0]["start"], writes[0]["end"]) == (0, sdk.CHUNK_SIZE)
     assert (writes[1]["start"], writes[1]["end"]) == (sdk.CHUNK_SIZE, len(payload))
     assert all(write["size"] == len(payload) for write in writes)
+    assert all(write["is_secret"] is True for write in writes)
     assert b"".join(base64.b64decode(write["content"]) for write in writes) == payload
 
 
@@ -1802,6 +1886,18 @@ def test_per_entry_unavailable_error_retries(monkeypatch) -> None:
         )
 
     assert len(t.calls) == 2
+
+
+def test_restart_posts_and_returns_none_on_no_content() -> None:
+    t = FakeTransport()
+    t.add_raw(
+        lambda method, url: method == "POST" and url == "https://test.invalid/api/v1/vms/vm_1/restart",
+        204,
+        b"",
+    )
+    with use_transport(t):
+        assert client().vm("vm_1").restart() is None
+    assert [call["method"] for call in t.calls] == ["POST"]
 
 
 def test_get_and_set_policies() -> None:
@@ -2482,6 +2578,26 @@ def test_queueing_window_drains_then_surfaces_unavailable() -> None:
     assert 2.0 <= elapsed < 5.0, f"waited {elapsed}s"
 
 
+@pytest.mark.parametrize(
+    ("hint", "recovery", "sent"),
+    [(0, {"work": "not_started"}, 2), (0, None, 1), (None, {"work": "not_started"}, 1)],
+)
+def test_a_409_is_retried_only_with_a_hint_and_no_started_work(
+    hint: int | None, recovery: dict[str, str] | None, sent: int
+) -> None:
+    body = _unavailable_body(0)
+    body["error"].update(code="resource_busy", details={"resource": "vm"}, retry_after_seconds=hint, recovery=recovery)
+    body["error"] = {key: value for key, value in body["error"].items() if value is not None}
+    t = FakeTransport()
+    for _ in range(sent):
+        t.add_json(lambda method, url: method == "POST" and url.endswith("/v1/vms/vm_1/runs"), 409, body)
+
+    with use_transport(t), pytest.raises(sdk.ArkerError) as error:
+        _queueing_client(attempts=2).vm("vm_1").run("true")
+    assert (error.value.status, error.value.code) == (409, "resource_busy")
+    assert len(t.calls) == sent
+
+
 def test_queueing_timeout_respects_retry_false() -> None:
     # retry=False = exactly one request, window or not.
     t = FakeTransport()
@@ -2793,7 +2909,7 @@ def test_a_failed_build_step_deletes_the_vm_it_created(tmp_path, monkeypatch):
     assert deleted == ["vmh-fake"]
 
 
-def test_a_delete_that_fails_does_not_mask_the_build_error(tmp_path, monkeypatch):
+def test_a_delete_that_fails_warns_with_the_vm_id_and_keeps_the_build_error(tmp_path, monkeypatch):
     import arker.build as build_mod
     from arker.build import BuildError
 
@@ -2804,6 +2920,7 @@ def test_a_delete_that_fails_does_not_mask_the_build_error(tmp_path, monkeypatch
 
     arker = sdk.Arker(api_key="ark_live_test", base_url="https://test.invalid/api", retry=False)
     monkeypatch.setattr(sdk.Arker, "_fork", lambda self, options, *, base_url: fake_vm)
+    monkeypatch.setattr(sdk.time, "sleep", lambda _s: None)
 
     def failing_step(vm, steps, context_root, **kwargs):
         raise BuildError("RUN exited 1")
@@ -2813,8 +2930,9 @@ def test_a_delete_that_fails_does_not_mask_the_build_error(tmp_path, monkeypatch
     dockerfile = tmp_path / "Dockerfile"
     dockerfile.write_text("FROM ubuntu:24.04\nRUN false\n")
 
-    with pytest.raises(BuildError, match="RUN exited 1"):
+    with pytest.warns(RuntimeWarning, match="vmh-fake") as caught, pytest.raises(BuildError, match="RUN exited 1"):
         arker.fork(dockerfile=str(dockerfile))
+    assert caught[0].filename == __file__
 
 
 def _dockerfile(tmp_path) -> str:
@@ -3028,6 +3146,7 @@ def test_pool_variants_decode_and_preserve_setup(pool_type: str) -> None:
                 "role_name": "role",
                 "external_id": "external",
                 "setup_url": "https://console.aws.amazon.com/setup",
+                "access": "granted",
             },
         )
     else:
@@ -3079,3 +3198,372 @@ def test_pool_shell_is_refused_before_creating_session() -> None:
         with pytest.raises(ValueError, match="interactive shells"):
             vm.connect_pty()
     assert t.calls == []
+
+
+RUN_RESULT_FIXTURES = json.loads(
+    (Path(__file__).resolve().parents[3] / "tests" / "contract-fixtures" / "run-results.json").read_text()
+)["cases"]
+
+
+@pytest.mark.parametrize("case", RUN_RESULT_FIXTURES, ids=[case["name"] for case in RUN_RESULT_FIXTURES])
+def test_run_result_matches_the_shared_contract_fixture(monkeypatch, case: dict[str, Any]) -> None:
+    monkeypatch.setattr(sdk.time, "sleep", lambda _s: None)
+    t = FakeTransport()
+    for response in case["responses"]:
+        t.add_json(
+            lambda method, url, r=response: method == r["method"] and url.endswith(r["path"]),
+            200,
+            response["body"],
+        )
+
+    with use_transport(t):
+        result = client().vm("vm_1").run("true", **case["options"])
+
+    assert {field: getattr(result, field) for field in case["expect"]} == case["expect"]
+    assert not t.script, "every recorded response must be consumed"
+
+
+def test_env_values_are_trimmed(monkeypatch) -> None:
+    monkeypatch.setenv("ARKER_API_KEY", " ark_live_env\n")
+    monkeypatch.setenv("ARKER_BASE_URL", "  ")
+    monkeypatch.setenv("ARKER_PROVIDER", "provider-one ")
+    monkeypatch.setenv("ARKER_REGION", "\tregion-one")
+    arker = sdk.Arker()
+    assert arker._api_key == "ark_live_env"
+    assert arker.base_url == "https://provider-one-region-one.arker.ai/api"
+
+
+def test_request_timeout_outlives_the_longest_sync_window() -> None:
+    contract = json.loads(sdk.package_files("arker").joinpath("_openapi.json").read_text())
+    window = contract["components"]["schemas"]["RunRequest"]["properties"]["time_to_background"]
+    assert window["maximum"] == sdk.MAX_TIME_TO_BACKGROUND_S
+    assert sdk.REQUEST_TIMEOUT_S > sdk.MAX_TIME_TO_BACKGROUND_S
+
+
+def test_failed_presigned_read_raises_arker_error() -> None:
+    t = FakeTransport()
+    t.add_json(
+        lambda method, url: method == "POST" and url.endswith("/sync"),
+        200,
+        {
+            "ok": True,
+            "op": "read",
+            "path": "/home/user/big",
+            "size": 5,
+            "presigned_url": "https://s3.invalid/file",
+            "expires_in": 900,
+            "method": "GET",
+        },
+    )
+    t.add_raw(lambda method, url: method == "GET" and url == "https://s3.invalid/file", 403, b"expired")
+
+    with use_transport(t), pytest.raises(sdk.ArkerError) as excinfo:
+        client().vm("vm_1").sync("/home/user/big")
+
+    assert (excinfo.value.code, excinfo.value.status) == ("internal", 403)
+
+
+def test_sync_dir_resends_a_file_whose_permissions_changed(tmp_path, monkeypatch) -> None:
+    script = tmp_path / "run.sh"
+    script.write_bytes(b"echo hi\n")
+    script.chmod(0o755)
+    digest = hashlib.sha256(b"echo hi\n").hexdigest()
+
+    def manifest(mode: int) -> dict[str, Any]:
+        return {
+            "root": "/app",
+            "hash_algo": "sha256",
+            "entries": [{"path": "run.sh", "size": 8, "mode": 0o100000 | mode, "hash": digest}],
+            "truncated": False,
+        }
+
+    uploaded: list[list[str]] = []
+    vm = client().vm("vm_1")
+    monkeypatch.setattr(
+        vm, "_upload_and_extract_tarball", lambda changed, _root: uploaded.append([r for r, _ in changed])
+    )
+    t = FakeTransport()
+    sync = lambda method, url: method == "POST" and url.endswith("/sync")
+    t.add_json(sync, 200, manifest(0o644))
+    t.add_json(sync, 200, manifest(0o755))
+
+    with use_transport(t):
+        changed = vm.sync_dir(str(tmp_path), "/app")
+        unchanged = vm.sync_dir(str(tmp_path), "/app")
+
+    assert (changed.sent, changed.skipped) == (1, 0)
+    assert (unchanged.sent, unchanged.skipped) == (0, 1)
+    assert uploaded == [["run.sh"]]
+
+
+SYNC_RUN_OK = {
+    "stdout": "",
+    "stdout_encoding": "utf-8",
+    "stderr": "",
+    "stderr_encoding": "utf-8",
+    "exit_code": 0,
+}
+
+
+def _sync_write_ok(path: str) -> dict[str, Any]:
+    return {
+        "ok": True,
+        "op": "write",
+        "results": [
+            {
+                "path": path,
+                "size": 1,
+                "received_bytes": 1,
+                "ranges": [{"start": 0, "end": 1}],
+                "complete": True,
+                "written": True,
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("remote_dir", "remote_root", "expected_script"),
+    [
+        (
+            "C:\\Windows\\Temp\\app\\",
+            "C:\\Windows\\Temp\\app",
+            "$ProgressPreference='SilentlyContinue'; "
+            "try { [void][IO.Directory]::CreateDirectory('C:\\Windows\\Temp\\app') } "
+            "catch { [Console]::Error.WriteLine($_); exit 1 }; "
+            "tar.exe -xpf 'C:\\Windows\\Temp\\.arker-sync-01TESTSYNCULID0000000000AA.tar' "
+            "-C 'C:\\Windows\\Temp\\app'; "
+            "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; "
+            "Remove-Item -LiteralPath 'C:\\Windows\\Temp\\.arker-sync-01TESTSYNCULID0000000000AA.tar' "
+            "-Force -ErrorAction Stop",
+        ),
+        (
+            "C:\\Windows\\Temp\\it's\\",
+            "C:\\Windows\\Temp\\it's",
+            "$ProgressPreference='SilentlyContinue'; "
+            "try { [void][IO.Directory]::CreateDirectory('C:\\Windows\\Temp\\it''s') } "
+            "catch { [Console]::Error.WriteLine($_); exit 1 }; "
+            "tar.exe -xpf 'C:\\Windows\\Temp\\.arker-sync-01TESTSYNCULID0000000000AA.tar' "
+            "-C 'C:\\Windows\\Temp\\it''s'; "
+            "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; "
+            "Remove-Item -LiteralPath 'C:\\Windows\\Temp\\.arker-sync-01TESTSYNCULID0000000000AA.tar' "
+            "-Force -ErrorAction Stop",
+        ),
+        (
+            "C:\\Windows\\Temp\\Bob\u2019s\\",
+            "C:\\Windows\\Temp\\Bob\u2019s",
+            "$ProgressPreference='SilentlyContinue'; "
+            "try { [void][IO.Directory]::CreateDirectory('C:\\Windows\\Temp\\Bob\u2019\u2019s') } "
+            "catch { [Console]::Error.WriteLine($_); exit 1 }; "
+            "tar.exe -xpf 'C:\\Windows\\Temp\\.arker-sync-01TESTSYNCULID0000000000AA.tar' "
+            "-C 'C:\\Windows\\Temp\\Bob\u2019\u2019s'; "
+            "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; "
+            "Remove-Item -LiteralPath 'C:\\Windows\\Temp\\.arker-sync-01TESTSYNCULID0000000000AA.tar' "
+            "-Force -ErrorAction Stop",
+        ),
+        (
+            "C:\\",
+            "C:\\",
+            "$ProgressPreference='SilentlyContinue'; "
+            "try { [void][IO.Directory]::CreateDirectory('C:\\') } "
+            "catch { [Console]::Error.WriteLine($_); exit 1 }; "
+            "tar.exe -xpf 'C:\\Windows\\Temp\\.arker-sync-01TESTSYNCULID0000000000AA.tar' "
+            "-C 'C:\\'; "
+            "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; "
+            "Remove-Item -LiteralPath 'C:\\Windows\\Temp\\.arker-sync-01TESTSYNCULID0000000000AA.tar' "
+            "-Force -ErrorAction Stop",
+        ),
+        (
+            "D:/",
+            "D:\\",
+            "$ProgressPreference='SilentlyContinue'; "
+            "try { [void][IO.Directory]::CreateDirectory('D:\\') } "
+            "catch { [Console]::Error.WriteLine($_); exit 1 }; "
+            "tar.exe -xpf 'C:\\Windows\\Temp\\.arker-sync-01TESTSYNCULID0000000000AA.tar' "
+            "-C 'D:\\'; "
+            "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; "
+            "Remove-Item -LiteralPath 'C:\\Windows\\Temp\\.arker-sync-01TESTSYNCULID0000000000AA.tar' "
+            "-Force -ErrorAction Stop",
+        ),
+    ],
+)
+def test_sync_dir_windows_stages_and_extracts_with_tar_exe(
+    tmp_path, monkeypatch, remote_dir: str, remote_root: str, expected_script: str
+) -> None:
+    """A Windows-absolute remote path is kept as-is (no leading slash), staged
+    on the guest's own drive, and extracted by a cmd.exe-safe PowerShell
+    command, with apostrophes in the path doubled."""
+    (tmp_path / "app.txt").write_bytes(b"hello\n")
+    fixed = "01TESTSYNCULID0000000000AA"
+    monkeypatch.setattr(sdk, "_ulid", lambda: fixed)
+    monkeypatch.setattr(sdk.VM, "_should_compress", staticmethod(lambda _changed: False))
+    remote_tar = f"C:\\Windows\\Temp\\.arker-sync-{fixed}.tar"
+
+    t = FakeTransport()
+    sync = lambda method, url: method == "POST" and url.endswith("/sync")
+    t.add_json(sync, 200, {"root": remote_root, "hash_algo": "sha256", "entries": [], "truncated": False})
+    t.add_json(sync, 200, _sync_write_ok(remote_tar))
+    t.add_json(lambda method, url: method == "POST" and url.endswith("/runs"), 200, SYNC_RUN_OK)
+
+    with use_transport(t):
+        client().vm("vm_1").sync_dir(str(tmp_path), remote_dir)
+
+    assert json.loads(t.calls[0]["body"])["path"] == remote_root
+    (write,) = json.loads(t.calls[1]["body"])["writes"]
+    assert write["path"].startswith("C:\\Windows\\Temp\\.arker-sync-")
+    assert write["path"] == remote_tar
+
+    command = json.loads(t.calls[2]["body"])["command"]
+    prefix = "powershell.exe -NoProfile -NonInteractive -EncodedCommand "
+    assert command.startswith(prefix)
+    script = base64.b64decode(command[len(prefix) :]).decode("utf-16-le")
+    assert script == expected_script
+
+
+def test_sync_dir_windows_compares_only_content(tmp_path, monkeypatch) -> None:
+    """A Windows VM keeps no POSIX permission bits, so sync_dir compares only
+    file content: local 0o755 and 0o444 files whose hashes match the guest's
+    0o644 entries are both skipped, and only a changed hash is sent."""
+    executable = tmp_path / "run.sh"
+    executable.write_bytes(b"#!/bin/sh\n")
+    executable.chmod(0o755)
+    readonly = tmp_path / "notes.txt"
+    readonly.write_bytes(b"notes\n")
+    readonly.chmod(0o444)
+    (tmp_path / "data.txt").write_bytes(b"new\n")
+
+    def entry(path: str, data: bytes) -> dict[str, Any]:
+        return {"path": path, "size": len(data), "mode": 0o100644, "hash": hashlib.sha256(data).hexdigest()}
+
+    manifest = {
+        "root": "C:\\app",
+        "hash_algo": "sha256",
+        "entries": [
+            entry("data.txt", b"old\n"),
+            entry("notes.txt", b"notes\n"),
+            entry("run.sh", b"#!/bin/sh\n"),
+        ],
+        "truncated": False,
+    }
+
+    uploaded: list[list[str]] = []
+    vm = client().vm("vm_1")
+    monkeypatch.setattr(
+        vm, "_upload_and_extract_tarball", lambda changed, _root: uploaded.append([r for r, _ in changed])
+    )
+    t = FakeTransport()
+    sync = lambda method, url: method == "POST" and url.endswith("/sync")
+    t.add_json(sync, 200, manifest)
+
+    with use_transport(t):
+        result = vm.sync_dir(str(tmp_path), "C:\\app")
+
+    assert (result.sent, result.skipped) == (1, 2)
+    assert uploaded == [["data.txt"]]
+
+
+def test_sync_dir_linux_command_is_unchanged(tmp_path, monkeypatch) -> None:
+    (tmp_path / "app.txt").write_bytes(b"hello\n")
+    fixed = "01TESTSYNCULID0000000000AA"
+    monkeypatch.setattr(sdk, "_ulid", lambda: fixed)
+    monkeypatch.setattr(sdk.VM, "_should_compress", staticmethod(lambda _changed: False))
+    remote_tar = f"/tmp/.arker-sync-{fixed}.tar"
+
+    t = FakeTransport()
+    sync = lambda method, url: method == "POST" and url.endswith("/sync")
+    t.add_json(sync, 200, {"root": "/app", "hash_algo": "sha256", "entries": [], "truncated": False})
+    t.add_json(sync, 200, _sync_write_ok(remote_tar))
+    t.add_json(lambda method, url: method == "POST" and url.endswith("/runs"), 200, SYNC_RUN_OK)
+
+    with use_transport(t):
+        client().vm("vm_1").sync_dir(str(tmp_path), "/app/")
+
+    assert json.loads(t.calls[0]["body"])["path"] == "/app"
+    (write,) = json.loads(t.calls[1]["body"])["writes"]
+    assert write["path"] == remote_tar
+    assert json.loads(t.calls[2]["body"])["command"] == (
+        f"set -e; mkdir -p /app; tar -xpf {remote_tar} -C /app; rm -f {remote_tar}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("C:\\x", True),
+        ("c:/x", True),
+        ("\\\\server\\share", True),
+        ("/x", False),
+        ("C:", False),
+        ("C:x", False),
+        ("relative\\x", False),
+    ],
+)
+def test_is_windows_path(path: str, expected: bool) -> None:
+    assert sdk._is_windows_path(path) is expected
+
+
+def test_update_sets_and_clears_autoscaling_rules() -> None:
+    t = FakeTransport()
+    t.add_json(
+        lambda method, url: method == "PATCH" and url.endswith("/v1/vms/vm_1"),
+        200,
+        {
+            "vm_id": "vm_1",
+            "owner_org_id": "owner",
+            "created_at": "now",
+            "description": None,
+            "public": False,
+            "state": "idle",
+            "sessions": [],
+            "resources": {"vcpu": 2, "memory_mib": 4096},
+            "resources_autoscaling": {"vcpu": {"min": 1, "max": 3, "target_utilization": 0.6}},
+            "network": {},
+        },
+    )
+
+    with use_transport(t):
+        result = (
+            client()
+            .vm("vm_1")
+            .update(resources_autoscaling={"vcpu": {"min": 1, "max": 3, "target_utilization": 0.6}, "memory_mib": None})
+        )
+
+    assert json.loads(t.calls[0]["body"]) == {
+        "resources_autoscaling": {"vcpu": {"min": 1, "max": 3, "target_utilization": 0.6}, "memory_mib": None}
+    }
+    assert result.resources_autoscaling.vcpu.max == 3
+
+
+def test_metadata_is_filtered_by_key_changed_by_key_and_read_back() -> None:
+    vm = {
+        "vm_id": "vm_1",
+        "owner_org_id": "owner",
+        "created_at": "now",
+        "description": None,
+        "metadata": {"team": "a&b"},
+        "public": False,
+        "state": "idle",
+        "sessions": [],
+        "resources": {"vcpu": 2, "memory_mib": 4096},
+        "network": {},
+    }
+    t = FakeTransport()
+    t.add_json(lambda method, _: method == "GET", 200, {"vms": [vm], "next_cursor": None})
+    for expected in ("PATCH", "PATCH", "POST"):
+        t.add_json(lambda method, _, expected=expected: method == expected, 200, vm)
+    change = {"team": "a&b", "stage": None}
+
+    with use_transport(t):
+        listed = client().list_vms(metadata={"team": "a&b", "env": "prod"})
+        updated = client().vm("vm_1").update(metadata=change)
+        client().vm("vm_1").update(description=None, metadata=change)
+        client().vm("vm_1").fork(metadata=change)
+
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(t.calls[0]["url"]).query)
+    assert query == {"metadata[team]": ["a&b"], "metadata[env]": ["prod"]}
+    assert listed.vms[0].metadata == updated.metadata == {"team": "a&b"}
+    assert [json.loads(call["body"]) for call in t.calls[1:]] == [
+        {"metadata": change},
+        {"description": None, "metadata": change},
+        {"source_vm_id": "vm_1", "metadata": change},
+    ]

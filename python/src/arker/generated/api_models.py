@@ -77,6 +77,21 @@ RunState: TypeAlias = Literal['pending', 'running', 'completed', 'failed', 'canc
 Provider: TypeAlias = str
 
 
+AbsolutePolicyPaths: TypeAlias = list[str]
+
+
+NonEmptyPolicyBodySubstrings: TypeAlias = list[str]
+
+
+NonEmptyPolicyHeaderValue: TypeAlias = str
+
+
+NonEmptyPolicyHeaderValues: TypeAlias = dict[str, list[NonEmptyPolicyHeaderValue]]
+
+
+NonEmptyPolicyQueryValues: TypeAlias = dict[str, list[str]]
+
+
 Port: TypeAlias = int
 
 
@@ -92,6 +107,7 @@ class PolicyMatch:
     body_contains: list[str] | None = None
     vm_state: Literal['idle', 'running'] | None = None
     via: list[Literal['port', 'ssh', 'pty']] | None = None
+    org_ids: list[str] | None = None
     ssh_keys: list[str] | None = None
     connection_state: list[Literal['new', 'open']] | None = None
 
@@ -512,6 +528,7 @@ OpenApiOperationId: TypeAlias = Literal[
     'getVm',
     'deleteVm',
     'patchVm',
+    'restartVm',
     'getVmMetrics',
     'getVmPolicies',
     'putVmPolicies',
@@ -649,6 +666,7 @@ Feature: TypeAlias = Literal[
     'presigned_sync',
     'sync_manifest',
     'live_run_fork',
+    'vm_metadata',
 ]
 
 
@@ -1387,8 +1405,8 @@ class AlreadyExistsOrConflictOrIdempotencyConflictOrInvalidStateOrResourceBusyEr
 
 
 @dataclass(frozen=True)
-class AlreadyExistsOrInvalidStateOrResourceBusyErrorResponse:
-    error: AlreadyExists | InvalidState | ResourceBusy
+class AlreadyExistsOrConflictOrInvalidStateOrResourceBusyErrorResponse:
+    error: AlreadyExists | Conflict | InvalidState | ResourceBusy
 
 
 @dataclass(frozen=True)
@@ -1409,11 +1427,6 @@ class AlreadyExistsOrInvalidStateErrorResponse:
 @dataclass(frozen=True)
 class ConflictOrInvalidStateOrResourceBusyErrorResponse:
     error: Conflict | InvalidState | ResourceBusy
-
-
-@dataclass(frozen=True)
-class InvalidStateOrResourceBusyErrorResponse:
-    error: InvalidState | ResourceBusy
 
 
 @dataclass(frozen=True)
@@ -1531,8 +1544,12 @@ PoolName: TypeAlias = str | None
 ByocProvider: TypeAlias = Literal['aws', 'gcp']
 
 
+ByocAccess: TypeAlias = Literal['waiting', 'granted']
+
+
 @dataclass(frozen=True)
 class AwsPoolByoc:
+    access: ByocAccess
     account_id: str
     subnet_ids: list[str]
     security_group_ids: list[str]
@@ -1544,6 +1561,7 @@ class AwsPoolByoc:
 
 @dataclass(frozen=True)
 class GcpPoolByoc:
+    access: ByocAccess
     project_id: str
     subnetwork: str
     instance_types: list[str]
@@ -1558,7 +1576,7 @@ PoolByoc: TypeAlias = AwsPoolByoc | GcpPoolByoc
 @dataclass(frozen=True)
 class AwsCreatePoolByoc:
     account_id: str
-    subnet_ids: list[str]
+    subnet_ids: list[str] | None = None
     security_group_ids: list[str] | None = None
     instance_types: list[str] | None = None
 
@@ -1567,7 +1585,7 @@ class AwsCreatePoolByoc:
 class GcpCreatePoolByoc:
     project_id: str
     subnetwork: str
-    instance_types: list[str]
+    instance_types: list[str] | None = None
 
 
 CreatePoolByoc: TypeAlias = AwsCreatePoolByoc | GcpCreatePoolByoc
@@ -1923,6 +1941,12 @@ EventActorType: TypeAlias = Literal['member', 'api_key', 'ssh_key', 'arker']
 EventCategory: TypeAlias = Literal['compute', 'organization']
 
 
+VmMetadata: TypeAlias = dict[str, str]
+
+
+VmMetadataUpdate: TypeAlias = dict[str, str | None]
+
+
 @dataclass(frozen=True)
 class ListVmsParameters:
     cursor: str | None = None
@@ -1936,6 +1960,7 @@ class ListVmsParameters:
     created_after: str | None = None
     created_before: str | None = None
     pool_id: str | None = None
+    metadata: VmMetadata | None = None
 
 
 @dataclass(frozen=True)
@@ -1973,6 +1998,11 @@ class DeleteVmParameters:
 
 @dataclass(frozen=True)
 class PatchVmParameters:
+    id: str
+
+
+@dataclass(frozen=True)
+class RestartVmParameters:
     id: str
 
 
@@ -2607,6 +2637,7 @@ class ForkRequest1:
     source_org_name: None = None
     name: str | None = None
     description: str | None = None
+    metadata: VmMetadataUpdate | None = None
     public: bool | None = None
     ssh_public_keys: SshKeysUpdate | list[str] | None = None
     disk: bool | None = None
@@ -2634,6 +2665,7 @@ class ForkRequest2:
     source_org_name: None = None
     name: str | None = None
     description: str | None = None
+    metadata: VmMetadataUpdate | None = None
     public: bool | None = None
     ssh_public_keys: SshKeysUpdate | list[str] | None = None
     disk: bool | None = None
@@ -2661,6 +2693,7 @@ class ForkRequest3:
     source_org_name: None = None
     name: str | None = None
     description: str | None = None
+    metadata: VmMetadataUpdate | None = None
     public: bool | None = None
     ssh_public_keys: SshKeysUpdate | list[str] | None = None
     disk: bool | None = None
@@ -2688,6 +2721,7 @@ class ForkRequest4:
     source_org_id: None = None
     name: str | None = None
     description: str | None = None
+    metadata: VmMetadataUpdate | None = None
     public: bool | None = None
     ssh_public_keys: SshKeysUpdate | list[str] | None = None
     disk: bool | None = None
@@ -2715,6 +2749,7 @@ class ForkRequest5:
     source_org_name: None = None
     name: str | None = None
     description: str | None = None
+    metadata: VmMetadataUpdate | None = None
     public: bool | None = None
     ssh_public_keys: SshKeysUpdate | list[str] | None = None
     disk: bool | None = None
@@ -2742,6 +2777,7 @@ class ForkRequest6:
     source_org_name: None = None
     name: str | None = None
     description: str | None = None
+    metadata: VmMetadataUpdate | None = None
     public: bool | None = None
     ssh_public_keys: SshKeysUpdate | list[str] | None = None
     disk: bool | None = None
@@ -2791,6 +2827,7 @@ SyncWriteResult: TypeAlias = (
 @dataclass(frozen=True)
 class PatchVmRequest:
     description: str | None = None
+    metadata: VmMetadataUpdate | None = None
     immutable: bool | None = None
     resources: ResourcesInput | None = None
     ssh_public_keys: SshKeysUpdate | list[str] | None = None
@@ -2818,6 +2855,7 @@ class Vm:
     sessions: list[Session]
     resources: VmResources
     name: str | None = None
+    metadata: VmMetadata | None = None
     hostname: str | None = None
     immutable: bool | None = None
     root_source_vm_id: str | None = None

@@ -3,7 +3,6 @@ import { e2b as createE2BProvider } from "@computesdk/e2b";
 import {
   assertSupportedObjectKeys,
   guardUnsupported,
-  resolveTimeout,
   type CreateOptions,
   type UniversalSandbox,
 } from "./compat/common.js";
@@ -15,7 +14,7 @@ export interface CommandExitResult {
   exitCode: number;
 }
 
-const E2B_CREATE_OPTION_KEYS = ["timeout", "timeoutMs"] as const;
+const E2B_CREATE_OPTION_KEYS = ["timeoutMs"] as const;
 
 function sdk() {
   return createCompatSdk({
@@ -77,10 +76,10 @@ export class Sandbox {
       );
     }
     assertSupportedObjectKeys(opts, E2B_CREATE_OPTION_KEYS, "e2b", "Sandbox.create");
-    const timeout = resolveTimeout(opts);
     const box = await sdk().sandbox.create({
       ...(templateId ? { templateId } : {}),
-      ...(timeout !== undefined ? { timeout } : {}),
+      // Like E2B, a sandbox created without a timeout is deleted after 300 seconds.
+      timeout: opts?.timeoutMs ?? 300_000,
     });
     return guardUnsupported(new Sandbox(box), "e2b");
   }

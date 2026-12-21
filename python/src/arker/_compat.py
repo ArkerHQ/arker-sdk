@@ -40,17 +40,25 @@ class UnsupportedMixin:
         )
 
 
+# A drop-in replacement forks this golden in this region unless the
+# configuration or the environment names others.
+DEFAULT_SOURCE = "ubuntu-small"
+DEFAULT_PLACEMENT = {"provider": "aws", "region": "us-east-1"}
+PLACEMENT_KEYS = ("base_url", "provider", "region")
+PLACEMENT_ENV = ("ARKER_BASE_URL", "ARKER_PROVIDER", "ARKER_REGION")
+
+
 def arker_client(config: dict[str, Any] | None = None) -> Arker:
     cfg = {key: value for key, value in (config or {}).items() if key in ARKER_CLIENT_KEYS}
+    if not any(cfg.get(key) for key in PLACEMENT_KEYS) and not any(os.environ.get(name) for name in PLACEMENT_ENV):
+        cfg.update(DEFAULT_PLACEMENT)
     return Arker(**cfg)
 
 
 def arker_source(config: dict[str, Any] | None = None) -> str:
     cfg = config or {}
     source = cfg.get("source") or os.environ.get("ARKER_SOURCE") or os.environ.get("ARKER_SOURCE_VM")
-    if not source:
-        raise ValueError("Arker source is required; set source, ARKER_SOURCE, or ARKER_SOURCE_VM")
-    return str(source)
+    return str(source or DEFAULT_SOURCE)
 
 
 def arker_create(
@@ -58,13 +66,17 @@ def arker_create(
     *,
     name: str | None = None,
     template_id: str | None = None,
+    timeout: int | None = None,
 ) -> VM:
+    """Fork the sandbox VM. With ``timeout``, it is deleted that many seconds after it is created."""
     cfg = config or {}
     source = template_id or arker_source(config)
-    return arker_client(config).fork(
-        source_vm_name=source,
-        name=name or cfg.get("name"),
-    )
+    options: dict[str, Any] = {"source_vm_name": source, "name": name or cfg.get("name")}
+    if timeout is not None:
+        options["policies"] = {
+            "rules": {"sandbox-timeout": {"type": "schedule", "after_created": timeout, "action": "delete"}}
+        }
+    return arker_client(config).fork(**options)
 
 
 def arker_get(vm_id: str, config: dict[str, Any] | None = None) -> VM | None:

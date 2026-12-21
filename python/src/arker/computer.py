@@ -15,6 +15,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import secrets
 import shlex
 import tarfile
@@ -23,6 +24,7 @@ import threading
 import time
 import types
 import urllib.parse
+import warnings
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from importlib.resources import files as package_files
@@ -41,6 +43,7 @@ from jsonschema import Draft202012Validator, FormatChecker
 from jsonschema.exceptions import ValidationError as SchemaValidationError
 from pydantic import TypeAdapter, ValidationError
 
+from ._version import __version__
 from .generated.api_models import (
     ApiKeyScope,
     BackgroundRunResponse,
@@ -82,6 +85,7 @@ from .generated.api_models import (
     Pool,
     PoolCommitment,
     PtyTicketResponse,
+    ResourcesAutoscalingUpdate,
     ResourcesInput,
     Run,
     RunRequest,
@@ -177,9 +181,11 @@ def run_poll_budget_s(timeout: int | None) -> float | None:
 # set is treated as non-terminal, so an unknown future state degrades to
 # "keep polling" rather than a false completion.
 TERMINAL_RUN_STATES = frozenset({"completed", "failed", "cancelled"})
-# Must exceed the server's 120s sync window, or the request is given up on just
-# as the background ack arrives and run() never gets to poll.
-REQUEST_TIMEOUT_S = 300
+# The contract's longest sync window (`time_to_background`). A request must
+# outlive it, or it is given up on just as the background ack arrives and run()
+# never gets to poll.
+MAX_TIME_TO_BACKGROUND_S = 300
+REQUEST_TIMEOUT_S = MAX_TIME_TO_BACKGROUND_S + RUN_POLL_MARGIN_S
 RETRYABLE_HTTP = {429, 502, 503, 504}
 RETRYABLE_CODES = {"unavailable", "capacity_unavailable", "rate_limited", "gateway_timeout"}
 ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -332,6 +338,9 @@ class Arker:
 
         # base_url fully determines routing, so provider/region are ignored when it is set.
         base_url = base_url or _env("ARKER_BASE_URL")
+        # A base URL other than the public control plane pins the client: its
+        # VMs are never readdressed to a regional endpoint.
+        self._pinned = bool(base_url) and _normalize_base_url(base_url) != _normalize_base_url(DEFAULT_CONTROL_BASE_URL)
         if base_url:
             provider = region = None
         else:
@@ -419,7 +428,7 @@ class Arker:
                 preserve_nulls=True,
             )
         )
-        return VM(self, info.vm_id, base_url, info)
+        return VM(self, info.vm_id, self._vm_base_url(info.provider, info.region, base_url), info)
 
     def _fork_dockerfile(
         self,
@@ -476,9 +485,17 @@ class Arker:
         org_id: str | None = None,
         public: bool | None = None,
         state: str | None = None,
+        platform: str | None = None,
+        created_after: str | None = None,
+        created_before: str | None = None,
+        pool_id: str | None = None,
+        metadata: dict[str, str] | None = None,
     ) -> VmList:
         """Admin call - goes through the control plane so it can
         aggregate across providers and regions.
+
+        ``metadata`` lists only the VMs whose metadata holds every given key
+        with exactly that value.
         """
         parameters = ListVmsParameters(
             cursor=cursor,
@@ -488,15 +505,18 @@ class Arker:
             org_id=org_id,
             public=public,
             state=state,
+            platform=platform,
+            created_after=created_after,
+            created_before=created_before,
+            pool_id=pool_id,
+            metadata=metadata,
         )
         path = _build_query("/v1/vms", parameters)
         payload = self._request("GET", path, base_url=self._control_base_url)
         vms = []
         for item in payload.get("vms", []):
             info = _vm_info(item)
-            placed = info.provider and info.region
-            base_url = _compute_base_url(info.provider, info.region) if placed else self.base_url
-            vms.append(VM(self, info.vm_id, base_url, info))
+            vms.append(VM(self, info.vm_id, self._vm_base_url(info.provider, info.region), info))
         return VmList(vms=vms, next_cursor=_optional_str(payload.get("next_cursor")))
 
     def list_runs(
@@ -555,7 +575,7 @@ class Arker:
     def get_vm(self, vm_id: str) -> VM:
         base_url = self.base_url
         info = _vm_info(self._request("GET", _vm_path(vm_id), base_url=base_url))
-        return VM(self, vm_id, base_url, info)
+        return VM(self, vm_id, self._vm_base_url(info.provider, info.region, base_url), info)
 
     # ── Filesystems (org-scoped, control-plane) ─────────────────────────
     def list_filesystems(
@@ -691,6 +711,16 @@ class Arker:
     def _retry_delay(self, attempt: int, error: ArkerError | None = None) -> float:
         return _retry_delay(self._retry, attempt, error)
 
+    def _vm_base_url(self, provider: str | None, region: str | None, reached_through: str | None = None) -> str:
+        """Where a VM's calls go: its own region when the placement is known and
+        the client is not pinned, else the endpoint it was reached through (the
+        client's base URL by default). The same rule in every SDK;
+        tests/vm-endpoint-cases.json is the shared definition.
+        """
+        if not self._pinned and provider and region:
+            return _compute_base_url(provider, region)
+        return reached_through or self.base_url
+
 
 class VM:
     # Data fields - populated from fork/get/list/refresh; ``None`` on a bare
@@ -700,6 +730,7 @@ class VM:
     pool_id: str | None
     name: str | None
     description: str | None
+    metadata: dict[str, str] | None
     state: str | None
     owner_org_id: str | None
     created_at: str | None
@@ -733,7 +764,7 @@ class VM:
     def refresh(self) -> VM:
         """Re-fetch this VM and return a fresh, fully-populated handle."""
         info = _vm_info(self._client._request("GET", _vm_path(self.id), base_url=self.base_url))
-        return VM(self._client, self.id, self.base_url, info)
+        return VM(self._client, self.id, self._client._vm_base_url(info.provider, info.region, self.base_url), info)
 
     def fork(self, **options: Any) -> VM:
         """Fork this VM and return its child."""
@@ -833,7 +864,13 @@ class VM:
 
         ``idempotency_key`` asks the server to deduplicate the command. It does
         not make an ambiguous network failure safe to retry automatically.
+
+        ``policies`` changes the VM's network policy with :meth:`update`
+        before the command, which runs only once the policy is applied; the
+        change is kept afterwards. Prefer calling :meth:`update` yourself.
         """
+        if policies is not None:
+            self.update(policies=policies)
         body = RunRequest(
             command=command,
             session_id=session_id,
@@ -844,7 +881,6 @@ class VM:
             end_symbol=end_symbol,
             end_after_all_subprocesses=end_after_all_subprocesses,
             signal=signal,
-            policies=policies,
         )
         headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
         result = _run_response(
@@ -920,9 +956,12 @@ class VM:
         ssh_public_keys: list[str] | None = None,
         policies: PolicyUpdate | PolicyDoc | dict[str, Any] | None = None,
         immutable: bool | None = None,
+        resources_autoscaling: ResourcesAutoscalingUpdate | dict[str, Any] | None = None,
+        metadata: dict[str, str | None] | None = None,
     ) -> Vm:
-        """Update this VM's description, resources, SSH keys, or network
-        policy, or make it immutable, via ``PATCH /v1/vms/{id}``. A VM's pool
+        """Update this VM's description, metadata, resources, autoscaling rules,
+        SSH keys, or network policy, or make it immutable, via
+        ``PATCH /v1/vms/{id}``. A VM's pool
         is set when it is forked and never changes.
 
         Pass an empty ``ssh_public_keys`` list to remove all authorized keys.
@@ -930,17 +969,32 @@ class VM:
         Pass ``None`` or an empty description to clear it. Omit
         ``description`` to leave it unchanged.
 
+        ``metadata`` writes each key it names and keeps the rest; ``None``
+        removes a key::
+
+            vm.update(metadata={"team": "infra", "stage": None})
+
         ``policies`` changes the VM's network policy: ``rules`` writes each
         rule by id (``None`` removes one) and keeps the rules it does not
         name; ``secrets`` works the same way. An ordered ``policies`` list
-        instead replaces the whole policy, and ``{"policies": []}`` clears it
-        to allow-all. Omit it to leave the current policy unchanged::
+        instead replaces the network rules and keeps schedule rules, and
+        ``{"policies": []}`` removes every network rule, which allows all
+        traffic. Omit it to leave the current policy unchanged::
 
             vm.update(policies={"rules": {
                 "nap": {"type": "schedule", "after_last_running_start": 600,
                         "action": "suspend"},
                 "old": None,
             }})
+
+        ``resources_autoscaling`` sets a complete rule for each resource it
+        names and keeps the rules it does not name; ``None`` for a resource
+        turns its autoscaling off::
+
+            vm.update(resources_autoscaling={
+                "vcpu": {"min": 2, "max": 6, "target_utilization": 0.7},
+                "memory_mib": None,
+            })
 
         ``immutable=True`` freezes the VM for good: it can still be viewed,
         listed, forked, and deleted, but anything that changes or starts it is
@@ -964,6 +1018,8 @@ class VM:
                 ssh_public_keys=ssh_public_keys,
                 policies=_policy_update(policies),
                 immutable=immutable,
+                resources_autoscaling=_explicit_nulls(resources_autoscaling),
+                metadata=_explicit_nulls(metadata),
             )
         else:
             body = {
@@ -972,6 +1028,8 @@ class VM:
                 "ssh_public_keys": ssh_public_keys,
                 "policies": _policy_update(policies),
                 "immutable": immutable,
+                "resources_autoscaling": _explicit_nulls(resources_autoscaling),
+                "metadata": _explicit_nulls(metadata),
             }
         payload = self._client._request("PATCH", _vm_path(self.id), body, base_url=self.base_url)
         return _vm_info(payload)
@@ -980,15 +1038,24 @@ class VM:
         payload = self._client._request("DELETE", _vm_path(self.id), base_url=self.base_url)
         return _decode_model(DeleteVmResponse, payload)
 
+    def restart(self) -> None:
+        """Restart this VM from its disk via ``POST /v1/vms/{id}/restart``.
+        Running commands are cancelled, and anything held only in memory is
+        lost. Sessions keep their working directory and exported environment
+        variables. Returns once the VM is ready."""
+        self._client._request("POST", f"{_vm_path(self.id)}/restart", base_url=self.base_url)
+
     def get_policies(self) -> PolicyDoc:
         """Read this VM's network policy via ``GET /v1/vms/{id}/policies``."""
         payload = self._client._request("GET", f"{_vm_path(self.id)}/policies", base_url=self.base_url)
         return _decode_model(PolicyDoc, payload)
 
     def set_policies(self, doc: PolicyDoc | dict[str, Any]) -> PolicyDoc:
-        """Replace this VM's network policy with ``doc`` via
-        ``PUT /v1/vms/{id}/policies``. An empty
-        doc (``{}`` or ``{"policies": []}``) clears the policy to allow-all.
+        """Replace this VM's network rules with the ordered list in ``doc`` via
+        ``PUT /v1/vms/{id}/policies``. Schedule rules are kept, and so are
+        secrets ``doc`` does not name. An empty doc (``{}`` or
+        ``{"policies": []}``) removes every network rule, which allows all
+        traffic. To change rules by id, use ``vm.update(policies={"rules": ...})``.
 
         Returns the stored policy document, including response-only hostname
         and warning fields::
@@ -1005,17 +1072,18 @@ class VM:
         payload = self._client._request("PUT", f"{_vm_path(self.id)}/policies", doc, base_url=self.base_url)
         return _decode_model(PolicyDoc, payload)
 
-    def sync(self, path: str, data: bytes | str | None = None) -> bytes | None:
+    def sync(self, path: str, data: bytes | str | None = None, *, is_secret: bool = False) -> bytes | None:
         """Read or write a file in this VM over ``POST /v1/vms/{id}/sync``.
 
         Omit ``data`` to read (returns ``bytes``); pass ``data`` to write
-        (returns ``None``). Writes use bounded chunks. To mount a standalone filesystem into the
+        (returns ``None``). Set ``is_secret=True`` to write with mode 0600.
+        Writes use bounded chunks. To mount a standalone filesystem into the
         VM, use ``vm.create_mount``.
         """
         if data is None:
             return self._sync_read(path)
         payload = data.encode("utf-8") if isinstance(data, str) else data
-        self._sync_write_inline(path, payload)
+        self._sync_write_inline(path, payload, is_secret=is_secret)
         return None
 
     def _sync_read(self, path: str) -> bytes:
@@ -1032,14 +1100,19 @@ class VM:
             return _decode_bytes(response.content, response.encoding)
         if not isinstance(response, SyncReadPresignedResponse):
             raise ArkerError("internal", "unrecognized sync read response", 200)
-        signed = _http_client.get(response.presigned_url, timeout=300)
-        signed.raise_for_status()
+        signed = _http_client.get(response.presigned_url, timeout=REQUEST_TIMEOUT_S)
+        if signed.is_error:
+            raise ArkerError("internal", f"signed GET failed: {signed.status_code}", signed.status_code)
         return signed.content
 
-    def _sync_write_inline(self, path: str, data: bytes) -> None:
-        self._sync_write_chunks(path, len(data), lambda start, length: data[start : start + length])
+    def _sync_write_inline(self, path: str, data: bytes, *, is_secret: bool = False) -> None:
+        self._sync_write_chunks(
+            path, len(data), lambda start, length: data[start : start + length], is_secret=is_secret
+        )
 
-    def _sync_write_chunks(self, path: str, size: int, read: Callable[[int, int], bytes]) -> None:
+    def _sync_write_chunks(
+        self, path: str, size: int, read: Callable[[int, int], bytes], *, is_secret: bool = False
+    ) -> None:
         upload_id = _ulid()
         result = None
         # Initialize the upload before later chunks can write to its staging file.
@@ -1057,6 +1130,7 @@ class VM:
                     content=base64.b64encode(chunk).decode("ascii"),
                     start=start,
                     end=end,
+                    is_secret=is_secret,
                 )
             )
         _assert_write_complete(result, "inline write")
@@ -1099,8 +1173,8 @@ class VM:
     ) -> SyncDirResult:
         """Recursively sync a local directory INTO this VM at ``remote_dir``,
         rsync-style: compare the local tree with the VM's current contents and
-        upload only files that are new or changed. Works on a VM that has never
-        run.
+        upload only files whose content or permissions differ. Works on a VM
+        that has never run.
 
         The remote manifest is authoritative. ``cache`` (an optional dict you own
         and reuse across calls) is a pure accelerator: it skips re-hashing local
@@ -1112,10 +1186,16 @@ class VM:
         path; returning True drops it. Applied BEFORE hashing, so an ignored
         file costs nothing and cannot perturb the incremental diff.
 
+        A Windows VM takes a Windows path such as ``C:\\Users\\me\\project``, and
+        its files are extracted with the guest's own ``tar.exe``.
+
         Returns a :class:`SyncDirResult` (sent / skipped / bytes).
         """
         local_root = os.path.abspath(local_dir)
-        remote_root = "/" + remote_dir.strip("/")
+        windows = _is_windows_path(remote_dir)
+        remote_root = remote_dir.rstrip("\\/") if windows else "/" + remote_dir.strip("/")
+        if windows and len(remote_root) == 2:
+            remote_root += "\\"  # a drive root such as C:\ keeps its separator
 
         # 1. Authoritative remote manifest: rel_path -> sha256. A directory that
         #    doesn't exist yet (or an empty VM) yields {} -> everything is sent.
@@ -1123,7 +1203,7 @@ class VM:
 
         # 2. Enumerate local regular files (skip symlinks - the manifest lists
         #    regular files only, so a symlink would always look "missing").
-        local_files: dict[str, tuple[str, int, int]] = {}
+        local_files: dict[str, tuple[str, int, int, int | None]] = {}
         for root, _dirs, files in os.walk(local_root):
             for name in files:
                 abs_path = os.path.join(root, name)
@@ -1133,7 +1213,7 @@ class VM:
                 if ignore is not None and ignore(rel):
                     continue
                 st = os.stat(abs_path)
-                local_files[rel] = (abs_path, st.st_size, st.st_mtime_ns)
+                local_files[rel] = (abs_path, st.st_size, st.st_mtime_ns, _sync_mode(st.st_mode, windows))
 
         # 3. Diff local vs the REMOTE manifest → the set of new/changed files.
         result = SyncDirResult(manifest_truncated=manifest_truncated)
@@ -1153,13 +1233,14 @@ class VM:
                 )
         else:
             hashes = [
-                _file_hash_cached(abs_path, size, mtime_ns, cache) for _rel, (abs_path, size, mtime_ns) in entries
+                _file_hash_cached(abs_path, size, mtime_ns, cache)
+                for _rel, (abs_path, size, mtime_ns, _mode) in entries
             ]
 
         # Diff in sorted order so the tarball is reproducible and the counters
         # are deterministic regardless of which hash finished first.
-        for (rel, (abs_path, size, _mtime_ns)), local_hash in zip(entries, hashes, strict=True):
-            if remote.get(rel) == local_hash:
+        for (rel, (abs_path, size, _mtime_ns, mode)), local_hash in zip(entries, hashes, strict=True):
+            if remote.get(rel) == (local_hash, mode):
                 result.skipped += 1
                 continue
             changed.append((rel, abs_path))
@@ -1172,9 +1253,11 @@ class VM:
             self._upload_and_extract_tarball(changed, remote_root)
         return result
 
-    def _remote_manifest(self, path: str) -> tuple[dict[str, str], bool]:
-        """Fetch the VM's file manifest under ``path`` → ({rel_path: sha256},
-        truncated). A path that doesn't exist yet yields an empty manifest.
+    def _remote_manifest(self, path: str) -> tuple[dict[str, tuple[str, int | None]], bool]:
+        """Fetch the VM's file manifest under ``path`` → ({rel_path: (sha256,
+        permission bits)}, truncated). Permission bits are None on a Windows VM,
+        where only content is compared. A path that doesn't exist yet yields an
+        empty manifest.
 
         The server caps the walk (50,000 entries) and reports ``truncated``.
         Past the cap every omitted file looks absent, so the diff marks it
@@ -1189,8 +1272,9 @@ class VM:
             retry_network_failures=True,
         )
         response = _decode_model(SyncManifestResponse, payload)
+        windows = _is_windows_path(path)
         return (
-            {entry.path: entry.hash for entry in response.entries},
+            {entry.path: (entry.hash, _sync_mode(entry.mode, windows)) for entry in response.entries},
             bool(getattr(response, "truncated", False)),
         )
 
@@ -1222,7 +1306,8 @@ class VM:
         """Pack the changed files (arcname = path relative to ``remote_root``)
         into ONE tar, upload it in a single write, and extract it in the guest
         with `tar -x` (which preserves mode/exec bits and creates missing parent
-        dirs). The extract's exit is checked so any failure surfaces."""
+        dirs; a Windows guest runs its own tar.exe through PowerShell and keeps
+        no mode bits). The extract's exit is checked so any failure surfaces."""
         # Sample first to avoid recompressing data that is already compact.
         compress = self._should_compress(changed)
         mode = "tar.gz" if compress else "tar"
@@ -1232,17 +1317,26 @@ class VM:
             with tarfile.open(tar_local, "w:gz" if compress else "w") as tar:
                 for rel, abs_path in changed:
                     tar.add(abs_path, arcname=rel, recursive=False)
-            remote_tar = f"/tmp/.arker-sync-{_ulid()}.{mode}"
+            windows = _is_windows_path(remote_root)
+            if windows:
+                # A Windows guest has no /tmp; stage in its system temp directory.
+                remote_tar = f"C:\\Windows\\Temp\\.arker-sync-{_ulid()}.{mode}"
+            else:
+                remote_tar = f"/tmp/.arker-sync-{_ulid()}.{mode}"
             with open(tar_local, "rb") as fh:
                 self._sync_write_chunks(remote_tar, os.path.getsize(tar_local), lambda _start, length: fh.read(length))
 
-            q = shlex.quote
-            # `set -e` + explicit rm: any extract failure exits non-zero; the
-            # tarball is removed on success. Missing parent dirs are created by
-            # mkdir/tar.
-            cmd = (
-                f"set -e; mkdir -p {q(remote_root)}; tar -xf {q(remote_tar)} -C {q(remote_root)}; rm -f {q(remote_tar)}"
-            )
+            if windows:
+                cmd = _windows_extract_command(remote_tar, remote_root)
+            else:
+                q = shlex.quote
+                # `set -e` + explicit rm: any extract failure exits non-zero; the
+                # tarball is removed on success. Missing parent dirs are created by
+                # mkdir/tar.
+                cmd = (
+                    f"set -e; mkdir -p {q(remote_root)}; "
+                    f"tar -xpf {q(remote_tar)} -C {q(remote_root)}; rm -f {q(remote_tar)}"
+                )
             res = self.run(cmd)
             code = getattr(res, "exit_code", None)
             state = getattr(res, "state", None)
@@ -1352,8 +1446,19 @@ class VM:
         payload = self._client._request("GET", path, base_url=self.base_url)
         return _decode_model(ListSessionsResponse, payload)
 
-    def create_session(self, *, env: dict[str, str] | None = None, cwd: str | None = None) -> Session:
-        request = CreateSessionRequest(env=env, cwd=cwd)
+    def create_session(
+        self,
+        *,
+        env: dict[str, str] | None = None,
+        cwd: str | None = None,
+        pty: bool | None = None,
+        cols: int | None = None,
+        rows: int | None = None,
+        command: str | None = None,
+    ) -> Session:
+        """``pty`` marks the session for an interactive terminal; ``cols``,
+        ``rows`` and ``command`` are its advisory initial size and command."""
+        request = CreateSessionRequest(env=env, cwd=cwd, pty=pty, cols=cols, rows=rows, command=command)
         payload = self._client._request("POST", f"{_vm_path(self.id)}/sessions", request, base_url=self.base_url)
         return _session_info(payload)
 
@@ -1406,7 +1511,7 @@ class VM:
         rows: int | None = None,
         command: str | None = None,
         persist: bool | None = None,
-        cancel_ttl_secs: int | None = None,
+        idle_timeout: int | None = None,
         on_close: Callable[[Pty.CloseEvent], None] | None = None,
         on_error: Callable[[Exception], None] | None = None,
         use_ticket: bool = True,
@@ -1453,7 +1558,7 @@ class VM:
             "rows": _clamp_pty_dimension(rows) if rows is not None else None,
             "command": command,
             "persist": persist,
-            "cancel_ttl_secs": int(cancel_ttl_secs) if cancel_ttl_secs and cancel_ttl_secs > 0 else None,
+            "idle_timeout": idle_timeout,
         }
 
         ticket: str | None = None
@@ -1469,7 +1574,7 @@ class VM:
             ticket = response.ticket
         else:
             # Header auth (server-side use): Bearer key on the WS upgrade.
-            headers = {"authorization": f"Bearer {self._client._api_key}"}
+            headers = {"user-agent": USER_AGENT, "authorization": f"Bearer {self._client._api_key}"}
 
         ws_params = dict(params)
         if ticket is not None:
@@ -1652,6 +1757,7 @@ class Pty:
 # to "Network failure ... outcome is unknown", each one orphaning the VM the
 # server may already have created. The connection limit is the real concurrency
 # bound.
+USER_AGENT = f"arker-python/{__version__}"
 _http_client = httpx.Client(
     http2=False,
     limits=httpx.Limits(max_connections=256, max_keepalive_connections=256),
@@ -1684,7 +1790,9 @@ def _request_json(
     retry_network_failures: bool | None = None,
 ) -> dict[str, Any]:
     url = base_url + path
-    headers = {"authorization": f"Bearer {api_key}"} if api_key else {}
+    headers = {"user-agent": USER_AGENT}
+    if api_key:
+        headers["authorization"] = f"Bearer {api_key}"
     if extra_headers:
         for key, value in extra_headers.items():
             if value is not None:
@@ -1760,7 +1868,7 @@ def _retry_delay(retry: RetryOptions, attempt: int, error: ArkerError | None = N
     """
     jitter_range = max(1, int(retry.jitter_s * 1000) + 1)
     jitter = secrets.randbelow(jitter_range) / 1000.0
-    hint = _wire_retry_after((error.raw or {}).get("retry_after_seconds")) if error else None
+    hint = _retry_after_hint(error)
     if hint is not None:
         if retry.max_delay_s is not None:
             hint = min(float(hint), retry.max_delay_s)
@@ -1790,13 +1898,18 @@ def _build_query(
     values = _drop_none(parameters)
     if not isinstance(values, dict):
         raise TypeError("operation parameters must serialize to an object")
-    pairs = [(key, str(value)) for key, value in values.items() if key not in path_fields]
+    pairs = [
+        (f"{key}[{name}]" if name else key, str(item))
+        for key, value in values.items()
+        if key not in path_fields
+        for name, item in (value.items() if isinstance(value, dict) else [("", value)])
+    ]
     qs = urllib.parse.urlencode(pairs)
     return f"{path}?{qs}" if qs else path
 
 
 def _env(name: str) -> str | None:
-    return os.environ.get(name) or None
+    return os.environ.get(name, "").strip() or None
 
 
 def _normalize_base_url(base_url: str) -> str:
@@ -1915,19 +2028,29 @@ _READ_ONLY_POLICY_FIELDS = frozenset({"hostname", "mitm_domains", "warnings"})
 
 
 def _policy_update(policies: Any) -> Any:
-    """A ``None`` rule or secret in a policy update removes it, so it must reach
-    the wire as ``null`` rather than be pruned like an unset field."""
+    """Rules and secrets merge by name: a ``None`` one is removed."""
     if dataclasses.is_dataclass(policies) and not isinstance(policies, type):
         policies = {field.name: getattr(policies, field.name) for field in dataclasses.fields(policies)}
     if not isinstance(policies, dict):
         return policies
+    # A policy read back masks its secrets as ``***``, which a write refuses;
+    # leaving them out keeps them as they are.
     return {
-        key: {name: _EXPLICIT_NULL if item is None else item for name, item in value.items()}
+        key: _explicit_nulls({name: item for name, item in value.items() if not (key == "secrets" and item == "***")})
         if key in ("rules", "secrets") and isinstance(value, dict)
         else value
         for key, value in policies.items()
         if key not in _READ_ONLY_POLICY_FIELDS
     }
+
+
+def _explicit_nulls(items: Any) -> Any:
+    """In a map an update merges by name, a ``None`` entry removes that name, so
+    it must reach the wire as ``null`` rather than be pruned like an unset
+    field. A dataclass passes as it is: there ``None`` means unset."""
+    if not isinstance(items, dict):
+        return items
+    return {name: _EXPLICIT_NULL if item is None else item for name, item in items.items()}
 
 
 def _drop_none(value: Any) -> Any:
@@ -2058,13 +2181,20 @@ def _wire_retry_after(value: Any) -> float | None:
     return float(value)
 
 
+def _retry_after_hint(error: ArkerError | None) -> float | None:
+    return _wire_retry_after((error.raw or {}).get("retry_after_seconds")) if error else None
+
+
 def _delete_after_failed_build(vm: VM, attempts: int = 3, base_delay_s: float = 1.0) -> None:
     for attempt in range(attempts):
         try:
             vm.delete()
             return
-        except Exception:
+        except Exception as error:
             if attempt == attempts - 1:
+                warnings.warn(
+                    f"build failed and VM {vm.id} could not be deleted: {error}", RuntimeWarning, stacklevel=4
+                )
                 return
             time.sleep(base_delay_s * (attempt + 1))
 
@@ -2077,6 +2207,9 @@ def _is_retryable(status: int, error: ArkerError | None, *, replay_safe: bool = 
         if work != "not_started":
             return False
         replay_safe = True
+    # A 409 is worth repeating only when the server says when to try again.
+    if status == 409 and _retry_after_hint(error) is not None:
+        return replay_safe
     return replay_safe and (status in RETRYABLE_HTTP or bool(error and error.code in RETRYABLE_CODES))
 
 
@@ -2087,6 +2220,59 @@ def _ulid() -> str:
         out.append(ULID_ALPHABET[raw & 31])
         raw >>= 5
     return "".join(reversed(out))
+
+
+def _is_windows_path(path: str) -> bool:
+    r"""Whether ``path`` names a Windows drive (``C:\...`` or ``C:/...``) or a
+    UNC share (``\\server\share``).
+
+    The VM record has no OS field, so a remote path's shape is how sync_dir
+    recognises a Windows guest."""
+    if path.startswith("\\\\"):
+        return True
+    return len(path) >= 3 and path[0].isascii() and path[0].isalpha() and path[1] == ":" and path[2] in "\\/"
+
+
+def _sync_mode(mode: int, windows: bool) -> int | None:
+    """The permission bits sync_dir compares for a file.
+
+    A Windows VM keeps no POSIX permission bits after tar.exe extracts, so on
+    Windows only file content is compared (``None``); Linux compares
+    ``mode & 0o7777``."""
+    if windows:
+        return None
+    return mode & 0o7777
+
+
+def _windows_extract_command(remote_tar: str, remote_root: str) -> str:
+    """The command that extracts ``remote_tar`` into ``remote_root`` in a
+    Windows guest.
+
+    A Windows VM runs commands through cmd.exe, so the work is a PowerShell
+    script handed over as base64 (``-EncodedCommand``, UTF-16LE) and cmd.exe
+    interprets nothing inside it. ``tar.exe`` is the archive tool that ships
+    with Windows and reads both .tar and .tar.gz. The script keeps a native
+    command's stderr warning from failing a good extract: a global
+    ``$ErrorActionPreference='Stop'`` lets Windows PowerShell 5.1 turn
+    redirected stderr into a terminating NativeCommandError."""
+
+    def quote(value: str) -> str:
+        # PowerShell also treats the typographic single quotes as string
+        # delimiters, so double each of them along with the ASCII apostrophe.
+        return "'" + re.sub("['\u2018\u2019\u201a\u201b]", lambda m: m.group(0) * 2, value) + "'"
+
+    script = "; ".join(
+        (
+            "$ProgressPreference='SilentlyContinue'",
+            f"try {{ [void][IO.Directory]::CreateDirectory({quote(remote_root)}) }} "
+            "catch { [Console]::Error.WriteLine($_); exit 1 }",
+            f"tar.exe -xpf {quote(remote_tar)} -C {quote(remote_root)}",
+            "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+            f"Remove-Item -LiteralPath {quote(remote_tar)} -Force -ErrorAction Stop",
+        )
+    )
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    return f"powershell.exe -NoProfile -NonInteractive -EncodedCommand {encoded}"
 
 
 def _decode_bytes(text: str, encoding: str) -> bytes:
@@ -2213,6 +2399,7 @@ def _run_to_completed_result(run: RunRecord) -> CompletedRunResult:
         stderr_bytes=run.stderr_bytes,
         exit_code=exit_code,
         run_id=run.run_id,
+        session_id=run.session_id,
         state=run.state,
         fail_reason=run.fail_reason,
     )

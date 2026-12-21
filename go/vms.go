@@ -17,6 +17,19 @@ type Resources struct {
 	VGPU      *float64 `json:"vgpu,omitempty"`
 }
 
+// AutoscalingRule bounds one resource. A VM's rules set TargetUtilization and
+// its disk rule leaves Min out; a pool's rules set only Min and Max.
+type AutoscalingRule struct {
+	Min               int     `json:"min,omitempty"`
+	Max               int     `json:"max"`
+	TargetUtilization float64 `json:"target_utilization,omitempty"`
+}
+
+// AutoscalingUpdate replaces rules by resource: "vcpu", "memory_mib" or
+// "disk_mib". A nil rule removes that resource's rule; a resource left out
+// keeps its rule.
+type AutoscalingUpdate map[string]*AutoscalingRule
+
 // VMResources is the resource shape the API reports back.
 type VMResources struct {
 	VCPU       *int `json:"vcpu,omitempty"`
@@ -102,12 +115,15 @@ type ForkRequest struct {
 	SourceOrgName string `json:"source_org_name,omitempty"`
 	Image         string `json:"image,omitempty"`
 
-	Name          string     `json:"name,omitempty"`
-	Description   string     `json:"description,omitempty"`
-	Public        *bool      `json:"public,omitempty"`
-	SSHPublicKeys []string   `json:"ssh_public_keys,omitempty"`
-	Resources     *Resources `json:"resources,omitempty"`
-	Platforms     []string   `json:"platforms,omitempty"`
+	Name        string `json:"name,omitempty"`
+	Description string `json:"description,omitempty"`
+	// Metadata is a change applied over the metadata the new VM copies from a
+	// source its organization owns: a nil value removes its key.
+	Metadata      map[string]*string `json:"metadata,omitempty"`
+	Public        *bool              `json:"public,omitempty"`
+	SSHPublicKeys []string           `json:"ssh_public_keys,omitempty"`
+	Resources     *Resources         `json:"resources,omitempty"`
+	Platforms     []string           `json:"platforms,omitempty"`
 	// Layers is the state inherited from the source. Omit it, or pass
 	// ["disk","memory"], for a warm fork that resumes where the source left off.
 	Layers          []string      `json:"layers,omitempty"`
@@ -117,6 +133,9 @@ type ForkRequest struct {
 	QueueingTimeout *int          `json:"queueing_timeout,omitempty"`
 	Policies        *PolicyUpdate `json:"policies,omitempty"`
 	RegistryAuth    *RegistryAuth `json:"registry_auth,omitempty"`
+	// Command starts as a background run on the new VM's default session.
+	Command              string            `json:"command,omitempty"`
+	ResourcesAutoscaling AutoscalingUpdate `json:"resources_autoscaling,omitempty"`
 
 	// Dockerfile is rejected by the API by design -- the SDKs build it
 	// client-side. Go does not implement that build yet; see Client.Fork.
@@ -144,6 +163,7 @@ type VMInfo struct {
 	PoolID              *string              `json:"pool_id,omitempty"`
 	Name                string               `json:"name,omitempty"`
 	Description         string               `json:"description,omitempty"`
+	Metadata            map[string]string    `json:"metadata,omitempty"`
 	OwnerOrgID          string               `json:"owner_org_id,omitempty"`
 	Hostname            string               `json:"hostname,omitempty"`
 	CreatedAt           string               `json:"created_at,omitempty"`
@@ -197,17 +217,21 @@ func (c *Client) VM(vmID string) *VM {
 	return &VM{ID: vmID, client: c, baseURL: c.baseURL}
 }
 
-// newVM binds a decoded VMInfo to base VERBATIM.
-//
-// It deliberately does not derive an endpoint from the VM's provider/region.
-// Fork and GetVM already went to the endpoint the caller configured, and that
-// endpoint is what serves the machine; recomputing a public URL from the
-// response would send every later per-VM call for a test or private
-// deployment to production instead. Only ListVMs, which aggregates across
-// regions through the control plane, needs a per-VM endpoint -- and it derives
-// one itself.
-func (c *Client) newVM(info *VMInfo, base string) *VM {
-	return &VM{ID: info.VMID, Info: info, client: c, baseURL: base}
+// newVM binds a decoded VMInfo to the endpoint vmBaseURL picks for it.
+func (c *Client) newVM(info *VMInfo, reachedThrough string) *VM {
+	return &VM{ID: info.VMID, Info: info, client: c, baseURL: c.vmBaseURL(info, reachedThrough)}
+}
+
+// vmBaseURL is where a VM's calls go: its own region when the placement is
+// known and the client is not pinned, else the endpoint it was reached
+// through. A pinned client (a test or private deployment) is never sent to a
+// public regional endpoint. The same rule in every SDK;
+// tests/vm-endpoint-cases.json is the shared definition.
+func (c *Client) vmBaseURL(info *VMInfo, reachedThrough string) string {
+	if !c.pinned && info.Provider != "" && info.Region != "" {
+		return computeBaseURL(info.Provider, info.Region)
+	}
+	return reachedThrough
 }
 
 // Fork creates a VM from a source.
@@ -262,14 +286,21 @@ func (c *Client) GetVM(ctx context.Context, vmID string) (*VM, bool, error) {
 }
 
 // ListVMsOptions narrows a listing. OrgID and Public are admin filters.
+// CreatedAfter and CreatedBefore are RFC 3339 timestamps. Metadata keeps the VMs
+// whose metadata holds every given key with exactly that value.
 type ListVMsOptions struct {
-	Cursor   string
-	Limit    int
-	Region   string
-	Provider string
-	OrgID    string
-	State    string
-	Public   *bool
+	Cursor        string
+	Limit         int
+	Region        string
+	Provider      string
+	OrgID         string
+	State         string
+	Public        *bool
+	Platform      string
+	CreatedAfter  string
+	CreatedBefore string
+	PoolID        string
+	Metadata      map[string]string
 }
 
 // VMList is one page of VMs.
@@ -289,6 +320,13 @@ func (c *Client) ListVMs(ctx context.Context, opts ListVMsOptions) (*VMList, err
 	q.str("org_id", opts.OrgID)
 	q.str("state", opts.State)
 	q.boolPtr("public", opts.Public)
+	q.str("platform", opts.Platform)
+	q.str("created_after", opts.CreatedAfter)
+	q.str("created_before", opts.CreatedBefore)
+	q.str("pool_id", opts.PoolID)
+	for key, value := range opts.Metadata {
+		q.values.Set("metadata["+key+"]", value)
+	}
 	var out struct {
 		VMs        []VMInfo `json:"vms"`
 		NextCursor string   `json:"next_cursor"`
@@ -298,13 +336,7 @@ func (c *Client) ListVMs(ctx context.Context, opts ListVMsOptions) (*VMList, err
 	}
 	list := &VMList{VMs: make([]*VM, 0, len(out.VMs)), NextCursor: out.NextCursor}
 	for i := range out.VMs {
-		// This listing spans regions, so a placed VM is addressed at its own
-		// regional endpoint rather than the client's.
-		base := c.baseURL
-		if info := &out.VMs[i]; info.Provider != "" && info.Region != "" {
-			base = computeBaseURL(info.Provider, info.Region)
-		}
-		list.VMs = append(list.VMs, c.newVM(&out.VMs[i], base))
+		list.VMs = append(list.VMs, c.newVM(&out.VMs[i], c.baseURL))
 	}
 	return list, nil
 }
@@ -316,6 +348,7 @@ func (v *VM) Refresh(ctx context.Context) error {
 		return err
 	}
 	v.Info = &info
+	v.baseURL = v.client.vmBaseURL(&info, v.baseURL)
 	return nil
 }
 
@@ -340,10 +373,15 @@ func (v *VM) Fork(ctx context.Context, req ForkRequest) (*VM, error) {
 // against a live deployment: PATCH {"description":null} left the value intact
 // while {"description":""} cleared it.
 type UpdateRequest struct {
-	Description   *string       `json:"description,omitempty"`
-	Resources     *Resources    `json:"resources,omitempty"`
-	SSHPublicKeys *[]string     `json:"ssh_public_keys,omitempty"`
-	Policies      *PolicyUpdate `json:"policies,omitempty"`
+	Description *string `json:"description,omitempty"`
+	// Metadata writes the keys it names and keeps the rest. A nil value removes
+	// its key.
+	Metadata      map[string]*string `json:"metadata,omitempty"`
+	Resources     *Resources         `json:"resources,omitempty"`
+	SSHPublicKeys *[]string          `json:"ssh_public_keys,omitempty"`
+	Policies      *PolicyUpdate      `json:"policies,omitempty"`
+	// ResourcesAutoscaling replaces the rules it names; see AutoscalingUpdate.
+	ResourcesAutoscaling AutoscalingUpdate `json:"resources_autoscaling,omitempty"`
 
 	// Immutable freezes the VM for good: it can still be viewed, listed,
 	// forked and deleted, but anything that changes or starts it is refused,
@@ -352,7 +390,7 @@ type UpdateRequest struct {
 	Immutable bool `json:"immutable,omitempty"`
 }
 
-// Update changes this VM's description, resources, authorized SSH keys and/or
+// Update changes this VM's description, metadata, resources, authorized SSH keys and/or
 // network policy, or makes it immutable, and returns the updated record.
 func (v *VM) Update(ctx context.Context, req UpdateRequest) (*VMInfo, error) {
 	var info VMInfo
@@ -369,6 +407,14 @@ func (v *VM) Delete(ctx context.Context) error {
 	if status == http.StatusNotFound {
 		return nil
 	}
+	return err
+}
+
+// Restart restarts this VM from its disk and returns once it is ready. Running
+// commands are cancelled, and anything held only in memory is lost. Sessions
+// keep their working directory and exported environment variables.
+func (v *VM) Restart(ctx context.Context) error {
+	_, err := v.do(ctx, http.MethodPost, v.path("/restart"), nil, nil)
 	return err
 }
 

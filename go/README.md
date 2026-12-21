@@ -29,7 +29,7 @@ calls do not require a placement. VM operations require a regional endpoint.
 
 | Client | VM |
 | --- | --- |
-| `VM` `Fork` `GetVM` `ListVMs` | `Refresh` `Fork` `Update` `Delete` |
+| `VM` `Fork` `GetVM` `ListVMs` | `Refresh` `Fork` `Update` `Delete` `Restart` |
 | `ListRuns` `ListRegions` `Whoami` | `Run` `ListRuns` `GetRun` `CancelRun` |
 | `ListFilesystems` `CreateFilesystem` | `ListSessions` `CreateSession` `GetSession` |
 | `GetFilesystem` `DeleteFilesystem` | `UpdateSession` `DeleteSession` |
@@ -75,7 +75,8 @@ arker.IsConflict(err)   // 409
 `UnknownOutcomeError` means a **mutation** failed at the transport layer, so
 whether the server acted is unknown. The SDK does not retry those: the work may
 be done, and retrying blind is how one fork becomes two VMs. Reads are retried
-normally, as are responses the server marks retryable (and 429/502/503/504).
+normally, as are responses the server marks retryable (and 429/502/503/504,
+and a 409 that says when to try again).
 
 ## Sessions
 

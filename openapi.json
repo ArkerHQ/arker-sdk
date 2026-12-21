@@ -245,7 +245,7 @@
           "VMs"
         ],
         "summary": "List VMs",
-        "description": "List VMs visible to the authenticated caller, optionally filtered by region, provider, owner, visibility, lifecycle state, platform, or creation time. All filters compose with AND semantics.",
+        "description": "List VMs visible to the authenticated caller, optionally filtered by region, provider, owner, visibility, lifecycle state, platform, creation time, or metadata. All filters compose with AND semantics.",
         "parameters": [
           {
             "$ref": "#/components/parameters/Cursor"
@@ -336,6 +336,17 @@
               "format": "uuid"
             },
             "description": "Filter the caller organization\u2019s VMs by pool membership."
+          },
+          {
+            "in": "query",
+            "name": "metadata",
+            "required": false,
+            "style": "deepObject",
+            "explode": true,
+            "description": "Match VMs whose metadata holds each given key with exactly that value, as `metadata[team]=infra&metadata[env]=prod`.",
+            "schema": {
+              "$ref": "#/components/schemas/VmMetadata"
+            }
           }
         ],
         "responses": {
@@ -628,6 +639,9 @@
           "404": {
             "$ref": "#/components/responses/NotFoundError"
           },
+          "409": {
+            "$ref": "#/components/responses/ConflictError"
+          },
           "422": {
             "$ref": "#/components/responses/UnrecoverableError"
           },
@@ -676,7 +690,7 @@
             "$ref": "#/components/responses/NotFoundError"
           },
           "409": {
-            "$ref": "#/components/responses/InvalidStateOrResourceBusyError"
+            "$ref": "#/components/responses/ConflictOrInvalidStateOrResourceBusyError"
           },
           "422": {
             "$ref": "#/components/responses/UnrecoverableError"
@@ -701,7 +715,7 @@
           "VMs"
         ],
         "summary": "Update a VM",
-        "description": "Update a VM's resources, SSH keys, or network policy, or make it immutable.",
+        "description": "Update a VM's resources, SSH keys, network policy, or metadata, or make it immutable.",
         "requestBody": {
           "required": true,
           "content": {
@@ -742,10 +756,66 @@
             "$ref": "#/components/responses/RequestTimeoutError"
           },
           "409": {
-            "$ref": "#/components/responses/AlreadyExistsOrInvalidStateOrResourceBusyError"
+            "$ref": "#/components/responses/AlreadyExistsOrConflictOrInvalidStateOrResourceBusyError"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLargeError"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnrecoverableOrUnsupportedOperationError"
+          },
+          "429": {
+            "$ref": "#/components/responses/QuotaExceededOrRateLimitedError"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/CapacityUnavailableOrUnavailableError"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeoutError"
+          }
+        }
+      }
+    },
+    "/v1/vms/{id}/restart": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/VmId"
+        }
+      ],
+      "post": {
+        "summary": "Restart a VM",
+        "description": "Restart a VM from its disk. Running commands are cancelled, and anything held only in memory is lost. Sessions keep their working directory and exported environment variables. Returns once the VM is ready.",
+        "operationId": "restartVm",
+        "tags": [
+          "VMs"
+        ],
+        "responses": {
+          "204": {
+            "description": "The new guest is ready."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestError"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedError"
+          },
+          "402": {
+            "$ref": "#/components/responses/PaymentRequiredError"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenError"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundError"
+          },
+          "408": {
+            "$ref": "#/components/responses/RequestTimeoutError"
+          },
+          "409": {
+            "$ref": "#/components/responses/ConflictOrInvalidStateOrResourceBusyError"
           },
           "422": {
             "$ref": "#/components/responses/UnrecoverableOrUnsupportedOperationError"
@@ -791,7 +861,7 @@
             "in": "query",
             "name": "started_at_lt",
             "required": false,
-            "description": "Window end. Defaults to now.",
+            "description": "Window end. Defaults to now, or to `started_at_gte` when that is later, which gives an empty window.",
             "schema": {
               "type": "string",
               "format": "date-time"
@@ -834,6 +904,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFoundError"
+          },
+          "409": {
+            "$ref": "#/components/responses/ConflictError"
           },
           "422": {
             "$ref": "#/components/responses/UnsupportedOperationError"
@@ -890,7 +963,7 @@
             "$ref": "#/components/responses/NotFoundError"
           },
           "409": {
-            "$ref": "#/components/responses/InvalidStateError"
+            "$ref": "#/components/responses/ConflictOrInvalidStateError"
           },
           "422": {
             "$ref": "#/components/responses/UnrecoverableOrUnsupportedOperationError"
@@ -916,7 +989,7 @@
           "Policies"
         ],
         "summary": "Replace a VM network policy",
-        "description": "Deprecated: use `policies` on `PATCH /v1/vms/{id}`, which changes rules by id without resending the others. Replaces the complete network policy of a mutable VM owned by the authenticated caller and applies it to the running VM. Rules in the ordered list get ids `rule-0`, `rule-1`, ... and priorities that keep their order. Public base VMs are immutable.",
+        "description": "Deprecated: use `policies` on `PATCH /v1/vms/{id}`, which changes rules by id without resending the others. Replaces the network rules of a mutable VM owned by the authenticated caller and applies them to the running VM. Schedule rules are kept, and so are secrets the request does not name. Rules in the ordered list get ids `rule-0`, `rule-1`, ..., skipping any id a kept rule has, and priorities that keep their order. Public base VMs are immutable.",
         "requestBody": {
           "required": true,
           "content": {
@@ -954,7 +1027,7 @@
             "$ref": "#/components/responses/RequestTimeoutError"
           },
           "409": {
-            "$ref": "#/components/responses/InvalidStateError"
+            "$ref": "#/components/responses/ConflictOrInvalidStateError"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLargeError"
@@ -1146,7 +1219,7 @@
             "$ref": "#/components/responses/NotFoundError"
           },
           "409": {
-            "$ref": "#/components/responses/InvalidStateError"
+            "$ref": "#/components/responses/ConflictOrInvalidStateError"
           },
           "422": {
             "$ref": "#/components/responses/UnrecoverableError"
@@ -1206,7 +1279,7 @@
             "$ref": "#/components/responses/NotFoundError"
           },
           "409": {
-            "$ref": "#/components/responses/InvalidStateError"
+            "$ref": "#/components/responses/ConflictOrInvalidStateError"
           },
           "422": {
             "$ref": "#/components/responses/UnrecoverableError"
@@ -1256,7 +1329,7 @@
             "$ref": "#/components/responses/NotFoundError"
           },
           "409": {
-            "$ref": "#/components/responses/InvalidStateOrResourceBusyError"
+            "$ref": "#/components/responses/ConflictOrInvalidStateOrResourceBusyError"
           },
           "422": {
             "$ref": "#/components/responses/UnrecoverableOrUnsupportedOperationError"
@@ -1330,7 +1403,7 @@
             "$ref": "#/components/responses/NotFoundError"
           },
           "409": {
-            "$ref": "#/components/responses/InvalidStateError"
+            "$ref": "#/components/responses/ConflictOrInvalidStateError"
           },
           "422": {
             "$ref": "#/components/responses/UnrecoverableError"
@@ -1459,7 +1532,7 @@
             "$ref": "#/components/responses/NotFoundError"
           },
           "409": {
-            "$ref": "#/components/responses/InvalidStateError"
+            "$ref": "#/components/responses/ConflictOrInvalidStateError"
           },
           "422": {
             "$ref": "#/components/responses/UnrecoverableError"
@@ -1522,7 +1595,7 @@
             "$ref": "#/components/responses/RequestTimeoutError"
           },
           "409": {
-            "$ref": "#/components/responses/InvalidStateError"
+            "$ref": "#/components/responses/ConflictOrInvalidStateError"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLargeError"
@@ -1550,7 +1623,7 @@
           "Sessions"
         ],
         "summary": "Delete a session",
-        "description": "Close and remove a persistent VM session. Every run admitted to the session ends `cancelled`, including queued and backgrounded runs, and everything the session started, detached processes included, is stopped. A request that names the session after the delete begins is refused. If the delete cannot complete it returns 503, and the session stays hidden and refuses new runs until a retried delete finishes it.",
+        "description": "Close and remove a persistent VM session. Every run admitted to the session ends `cancelled`, including queued and backgrounded runs, and everything the session started, detached processes included, is stopped. A request that names the session after the delete begins is refused. If the delete cannot complete it returns 503, and the session stays hidden and refuses new runs until a retried delete finishes it. An id that is not a session of this VM, including one already deleted, returns 404.",
         "responses": {
           "200": {
             "description": "Delete result.",
@@ -1575,7 +1648,7 @@
             "$ref": "#/components/responses/NotFoundError"
           },
           "409": {
-            "$ref": "#/components/responses/InvalidStateOrResourceBusyError"
+            "$ref": "#/components/responses/ConflictOrInvalidStateOrResourceBusyError"
           },
           "422": {
             "$ref": "#/components/responses/UnrecoverableError"
@@ -1708,7 +1781,7 @@
             "$ref": "#/components/responses/NotFoundError"
           },
           "409": {
-            "$ref": "#/components/responses/InvalidStateOrResourceBusyError"
+            "$ref": "#/components/responses/ConflictOrInvalidStateOrResourceBusyError"
           },
           "422": {
             "$ref": "#/components/responses/UnrecoverableOrUnsupportedOperationError"
@@ -1774,7 +1847,7 @@
             "$ref": "#/components/responses/RequestTimeoutError"
           },
           "409": {
-            "$ref": "#/components/responses/InvalidStateError"
+            "$ref": "#/components/responses/ConflictOrInvalidStateError"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLargeError"
@@ -1920,7 +1993,7 @@
             "$ref": "#/components/responses/NotFoundError"
           },
           "409": {
-            "$ref": "#/components/responses/InvalidStateError"
+            "$ref": "#/components/responses/ConflictOrInvalidStateError"
           },
           "422": {
             "$ref": "#/components/responses/UnrecoverableOrUnsupportedOperationError"
@@ -1980,7 +2053,7 @@
             "$ref": "#/components/responses/NotFoundError"
           },
           "409": {
-            "$ref": "#/components/responses/InvalidStateError"
+            "$ref": "#/components/responses/ConflictOrInvalidStateError"
           },
           "422": {
             "$ref": "#/components/responses/UnrecoverableOrUnsupportedOperationError"
@@ -3529,7 +3602,7 @@
         "name": "id",
         "in": "path",
         "required": true,
-        "description": "VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id.",
+        "description": "VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id.",
         "schema": {
           "type": "string"
         }
@@ -4716,8 +4789,8 @@
           }
         }
       },
-      "AlreadyExistsOrInvalidStateOrResourceBusyError": {
-        "description": "HTTP 409: already_exists, invalid_state, resource_busy. The code selects the required details.",
+      "AlreadyExistsOrConflictOrInvalidStateOrResourceBusyError": {
+        "description": "HTTP 409: already_exists, conflict, invalid_state, resource_busy. The code selects the required details.",
         "x-http-status": 409,
         "headers": {
           "Retry-After": {
@@ -4727,11 +4800,14 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/AlreadyExistsOrInvalidStateOrResourceBusyErrorResponse"
+              "$ref": "#/components/schemas/AlreadyExistsOrConflictOrInvalidStateOrResourceBusyErrorResponse"
             },
             "examples": {
               "already_exists": {
                 "$ref": "#/components/responses/AlreadyExistsError/content/application~1json/examples/already_exists"
+              },
+              "conflict": {
+                "$ref": "#/components/responses/ConflictError/content/application~1json/examples/conflict"
               },
               "invalid_state": {
                 "$ref": "#/components/responses/InvalidStateError/content/application~1json/examples/invalid_state"
@@ -4838,30 +4914,6 @@
               "conflict": {
                 "$ref": "#/components/responses/ConflictError/content/application~1json/examples/conflict"
               },
-              "invalid_state": {
-                "$ref": "#/components/responses/InvalidStateError/content/application~1json/examples/invalid_state"
-              },
-              "resource_busy": {
-                "$ref": "#/components/responses/ResourceBusyError/content/application~1json/examples/resource_busy"
-              }
-            }
-          }
-        }
-      },
-      "InvalidStateOrResourceBusyError": {
-        "description": "HTTP 409: invalid_state, resource_busy. The code selects the required details.",
-        "x-http-status": 409,
-        "headers": {
-          "Retry-After": {
-            "$ref": "#/components/headers/RetryAfter"
-          }
-        },
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/InvalidStateOrResourceBusyErrorResponse"
-            },
-            "examples": {
               "invalid_state": {
                 "$ref": "#/components/responses/InvalidStateError/content/application~1json/examples/invalid_state"
               },
@@ -5261,7 +5313,7 @@
           "idle",
           "running"
         ],
-        "description": "`running` while something uses the VM: a run, an SSH connection, a terminal, an inbound request, a sync or a resize. `idle` otherwise. A Windows VM is `running` from its start until it is suspended."
+        "description": "`running` while something uses the VM: a run, an SSH connection, a terminal, an inbound request, a sync or a resize. `idle` otherwise. Some older Windows VMs stay `running` until suspended."
       },
       "SessionState": {
         "type": "string",
@@ -5290,7 +5342,7 @@
       "PolicyWriteRequest": {
         "type": "object",
         "additionalProperties": false,
-        "description": "A complete replacement for a VM's network policy. Rules are evaluated in order, and the first matching rule determines the result. An empty rule list allows all outbound traffic and permits authenticated inbound access to any guest port.",
+        "description": "A replacement for a VM's network rules. Schedule rules, and secrets not named in `secrets`, are kept. Rules are evaluated in order, and the first matching rule determines the result. An empty rule list allows all outbound traffic and permits authenticated inbound access to any guest port.",
         "properties": {
           "policies": {
             "type": "array",
@@ -5304,7 +5356,7 @@
             "additionalProperties": {
               "type": "string"
             },
-            "description": "Named secret values referenced by `${secret:NAME}` in rewrite actions, match values and `auth.token`. Values are encrypted at rest and masked in subsequent policy responses."
+            "description": "Named secret values referenced by `${secret:NAME}` in rewrite actions, match values and `auth.token`. A value replaces the secret with that name, and secrets not named here are kept. Values are encrypted at rest and masked in subsequent policy responses."
           },
           "hostname": {
             "type": [
@@ -5329,6 +5381,34 @@
             },
             "readOnly": true,
             "description": "Server-derived; accepted and ignored on write so a client can PUT back a document it read."
+          }
+        },
+        "dependentSchemas": {
+          "policies": {
+            "properties": {
+              "policies": {
+                "items": {
+                  "properties": {
+                    "match": {
+                      "properties": {
+                        "paths": {
+                          "$ref": "#/components/schemas/AbsolutePolicyPaths"
+                        },
+                        "body_contains": {
+                          "$ref": "#/components/schemas/NonEmptyPolicyBodySubstrings"
+                        },
+                        "headers": {
+                          "$ref": "#/components/schemas/NonEmptyPolicyHeaderValues"
+                        },
+                        "query_params": {
+                          "$ref": "#/components/schemas/NonEmptyPolicyQueryValues"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       },
@@ -5407,6 +5487,41 @@
               "arker"
             ],
             "description": "Authentication for an inbound rule that exposes a port - `allow`, or a `suspend` or `scaling`-only action. `open` exposes the port publicly; `arker` requires `Authorization: Bearer $ARKER_API_KEY` from the VM owner's organization before forwarding to the guest. The default is `arker`. This field is invalid on deny and outbound rules. Inbound port matches must use individual ports rather than ranges."
+          }
+        }
+      },
+      "AbsolutePolicyPaths": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "pattern": "^/"
+        }
+      },
+      "NonEmptyPolicyBodySubstrings": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "NonEmptyPolicyHeaderValues": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "NonEmptyPolicyQueryValues": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
           }
         }
       },
@@ -5522,6 +5637,14 @@
               ]
             },
             "description": "`inbound` only. How the request reaches the VM: `port` to a guest port at its `.arker.app` hostname, `ssh` over SSH, `pty` by attaching a terminal (`GET /v1/vms/{id}/sessions/{sid}/pty`). Defaults to `[\"port\"]`. A way no rule names works as it does without rules; once a rule names it, the rules decide, and a request no rule matches is refused. A rule naming `ssh` or `pty` matches only on `ips`, `vm_state`, `connection_state` and, for `ssh` alone, `ssh_keys`, and is `allow` or `deny`. A region that does not yet pass an SSH caller's address on refuses `ips` on a rule naming `ssh`."
+          },
+          "org_ids": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            },
+            "description": "`inbound` only. The organizations whose VMs send the traffic, over the peer network. For now it may name only the VM's own organization, whose other VMs it then means; any other id is refused. A VM with an `allow` naming its organization in `org_ids` is on that network: interface `arker0` in the guest holds its address in `198.18.0.0/15`, kept for the VM's life, and the organization's other members reach it there from any host. A rule naming `org_ids` matches only on `ports` (TCP and UDP; ranges allowed; absent, every port), and is `allow` or `deny`; it opens nothing through `.arker.app`, SSH or terminals. ICMP between members and replies to the VM's own connections always pass; other traffic no such rule allows is dropped. Outbound rules do not govern it: a member reaches every member whose `org_ids` rules take its traffic, whatever its own outbound rules say. Traffic for an idle member wakes it. Linux VMs on Firecracker and Cloud Hypervisor only."
           },
           "ssh_keys": {
             "type": "array",
@@ -5863,13 +5986,17 @@
               "string",
               "null"
             ],
-            "description": "VM name within the caller organization or `ArkerHQ`. Omit the organization scope to search the caller first and then `ArkerHQ`."
+            "description": "VM name within the caller organization or `ArkerHQ`. Omit the organization scope to search the caller first and then `ArkerHQ`. A name more than one of the caller organization's live VMs carry means the newest of them."
           },
           "image": {
             "type": [
               "string",
               "null"
             ],
+            "not": {
+              "type": "string",
+              "pattern": "://"
+            },
             "description": "OCI image reference to fork from - for example `ubuntu:24.04`, `ghcr.io/org/image:v1`, or `image@sha256:...`. An unqualified name resolves against Docker Hub. Give a bare reference, not a URI. The new VM boots a rootfs converted from that image rather than from an existing VM, so neither `source_vm_id` nor `source_vm_name` is given."
           },
           "dockerfile": {
@@ -5917,6 +6044,10 @@
             "maxLength": 1024,
             "description": "Optional short description for the new VM. Blank strings normalize to null and forked VMs never inherit their source's description."
           },
+          "metadata": {
+            "$ref": "#/components/schemas/VmMetadataUpdate",
+            "description": "A change applied over the metadata the new VM copies from its source VM. Only a fork of a VM the caller's organization owns copies it; a fork of another organization's public VM, or from an image or a Dockerfile, starts with none. Not supported for forks into a self-hosted pool."
+          },
           "public": {
             "type": [
               "boolean",
@@ -5955,7 +6086,7 @@
             ]
           },
           "platforms": {
-            "description": "Preferred compute platforms for a public template, such as `[\"graviton3\"]`. Supply multiple values to allow any listed platform. Omit or pass an empty list for automatic selection, except on an `image` fork with a non-zero `resources.vgpu`, which must name a GPU platform. A fork of an existing VM inherits its source platform.",
+            "description": "Preferred compute platforms for a public template, such as `[\"graviton3\"]`. Supply multiple values to allow any listed platform. Omit or pass an empty list for automatic selection, except on an `image` fork with a non-zero `resources.vgpu`, which must name a GPU platform. A fork of an existing VM inherits its source platform. A list the fork cannot run on is refused with 422 `unsupported_operation`, reason `platform_mismatch`: when no listed platform is served in the region, or none is one of the public template's platforms, the pool's platform, or the source VM's platform when the source is the caller's own VM.",
             "type": [
               "array",
               "null"
@@ -5971,6 +6102,9 @@
               "null"
             ],
             "minItems": 1,
+            "contains": {
+              "const": "disk"
+            },
             "items": {
               "type": "string",
               "enum": [
@@ -6195,6 +6329,10 @@
             ],
             "maxLength": 1024,
             "description": "Short optional description owned by this VM."
+          },
+          "metadata": {
+            "$ref": "#/components/schemas/VmMetadata",
+            "description": "The VM's metadata. Change it with `metadata` on `PATCH /v1/vms/{id}` and match it with `metadata[key]=value` on `GET /v1/vms`. Forks made by the same organization copy it."
           },
           "hostname": {
             "type": [
@@ -6478,6 +6616,7 @@
               "null"
             ],
             "minimum": 0,
+            "maximum": 2147483647,
             "format": "uint32"
           },
           "command": {
@@ -6556,7 +6695,57 @@
               }
             ]
           }
-        }
+        },
+        "allOf": [
+          {
+            "not": {
+              "required": [
+                "background",
+                "time_to_background"
+              ],
+              "properties": {
+                "background": {
+                  "const": true
+                },
+                "time_to_background": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          {
+            "not": {
+              "required": [
+                "signal",
+                "time_to_background"
+              ],
+              "properties": {
+                "signal": {
+                  "type": "string"
+                },
+                "time_to_background": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          {
+            "not": {
+              "required": [
+                "signal",
+                "background"
+              ],
+              "properties": {
+                "signal": {
+                  "type": "string"
+                },
+                "background": {
+                  "const": true
+                }
+              }
+            }
+          }
+        ]
       },
       "RunResponse": {
         "oneOf": [
@@ -7507,11 +7696,12 @@
             "minimum": 0
           },
           "sha256": {
-            "description": "Lowercase hexadecimal SHA-256 digest used to verify file content.",
+            "description": "SHA-256 digest used to verify file content, as 64 hexadecimal digits in either case.",
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "pattern": "^[0-9A-Fa-f]{64}$"
           },
           "is_secret": {
             "description": "When true, prevent the file content from appearing in logs or previews.",
@@ -7568,15 +7758,17 @@
             "minimum": 0
           },
           "upload_id": {
-            "description": "Identifier for a multipart upload.",
-            "type": "string"
+            "description": "Identifier for a multipart upload, as 1 to 128 ASCII letters, digits, underscores or hyphens.",
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$"
           },
           "sha256": {
-            "description": "Lowercase hexadecimal SHA-256 digest used to verify file content.",
+            "description": "SHA-256 digest used to verify file content, as 64 hexadecimal digits in either case.",
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "pattern": "^[0-9A-Fa-f]{64}$"
           }
         }
       },
@@ -8330,6 +8522,10 @@
             "maxLength": 1024,
             "description": "Replace the VM description. Null or a blank string clears it; omit this field to leave it unchanged."
           },
+          "metadata": {
+            "$ref": "#/components/schemas/VmMetadataUpdate",
+            "description": "A change to the VM's metadata. Keys named are written or removed; the rest are kept, so concurrent changes to different keys do not overwrite each other. Omit it to leave the metadata unchanged. The metadata is stored before the response. Not supported for a VM in a self-hosted pool."
+          },
           "immutable": {
             "type": "boolean",
             "description": "Make the VM immutable. Only `true` is accepted, and it must be the only field in its request: an immutable VM cannot be made mutable again. An immutable VM can be viewed, listed, forked, and deleted, and every request that would change it or start it is refused. A running VM is refused with `resource_busy`; retry once it is idle. Repeating the request for an immutable VM changes nothing."
@@ -8374,6 +8570,16 @@
           },
           "resources_autoscaling": {
             "$ref": "#/components/schemas/ResourcesAutoscalingUpdate"
+          }
+        },
+        "dependentSchemas": {
+          "immutable": {
+            "properties": {
+              "immutable": {
+                "const": true
+              }
+            },
+            "maxProperties": 1
           }
         }
       },
@@ -8560,6 +8766,7 @@
           "getVm",
           "deleteVm",
           "patchVm",
+          "restartVm",
           "getVmMetrics",
           "getVmPolicies",
           "putVmPolicies",
@@ -8738,7 +8945,8 @@
           "resize",
           "presigned_sync",
           "sync_manifest",
-          "live_run_fork"
+          "live_run_fork",
+          "vm_metadata"
         ]
       },
       "WorkState": {
@@ -11552,7 +11760,7 @@
           }
         }
       },
-      "AlreadyExistsOrInvalidStateOrResourceBusyErrorResponse": {
+      "AlreadyExistsOrConflictOrInvalidStateOrResourceBusyErrorResponse": {
         "type": "object",
         "required": [
           "error"
@@ -11565,6 +11773,9 @@
                 "$ref": "#/components/schemas/AlreadyExists"
               },
               {
+                "$ref": "#/components/schemas/Conflict"
+              },
+              {
                 "$ref": "#/components/schemas/InvalidState"
               },
               {
@@ -11575,6 +11786,7 @@
               "propertyName": "code",
               "mapping": {
                 "already_exists": "#/components/schemas/AlreadyExists",
+                "conflict": "#/components/schemas/Conflict",
                 "invalid_state": "#/components/schemas/InvalidState",
                 "resource_busy": "#/components/schemas/ResourceBusy"
               }
@@ -11695,33 +11907,6 @@
               "propertyName": "code",
               "mapping": {
                 "conflict": "#/components/schemas/Conflict",
-                "invalid_state": "#/components/schemas/InvalidState",
-                "resource_busy": "#/components/schemas/ResourceBusy"
-              }
-            },
-            "description": "The error category and its details, request metadata, and recovery context."
-          }
-        }
-      },
-      "InvalidStateOrResourceBusyErrorResponse": {
-        "type": "object",
-        "required": [
-          "error"
-        ],
-        "additionalProperties": false,
-        "properties": {
-          "error": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/InvalidState"
-              },
-              {
-                "$ref": "#/components/schemas/ResourceBusy"
-              }
-            ],
-            "discriminator": {
-              "propertyName": "code",
-              "mapping": {
                 "invalid_state": "#/components/schemas/InvalidState",
                 "resource_busy": "#/components/schemas/ResourceBusy"
               }
@@ -11917,7 +12102,21 @@
       "PolicyUpdate": {
         "type": "object",
         "additionalProperties": false,
-        "description": "A change to a VM's network policy: only the rules and secrets named are written or removed, and everything else is kept, so `{}` changes nothing. The deprecated `policies` list instead replaces the whole policy.",
+        "not": {
+          "required": [
+            "rules",
+            "policies"
+          ],
+          "properties": {
+            "rules": {
+              "minProperties": 1
+            },
+            "policies": {
+              "type": "array"
+            }
+          }
+        },
+        "description": "A change to a VM's network policy: only the rules and secrets named are written or removed, and everything else is kept, so `{}` changes nothing. The deprecated `policies` list instead replaces every network rule, and keeps schedule rules.",
         "properties": {
           "rules": {
             "type": "object",
@@ -11970,7 +12169,61 @@
             "items": {
               "$ref": "#/components/schemas/PolicyEntry"
             },
-            "description": "Deprecated: an ordered rule list that replaces the whole policy, first match wins. An empty list clears it. Use `rules`. Cannot be combined with `rules`."
+            "description": "Deprecated: an ordered rule list that replaces every network rule, first match wins. Schedule rules are kept. An empty list removes every network rule. Use `rules`. Cannot be combined with `rules`."
+          }
+        },
+        "dependentSchemas": {
+          "rules": {
+            "properties": {
+              "rules": {
+                "additionalProperties": {
+                  "properties": {
+                    "match": {
+                      "properties": {
+                        "paths": {
+                          "$ref": "#/components/schemas/AbsolutePolicyPaths"
+                        },
+                        "body_contains": {
+                          "$ref": "#/components/schemas/NonEmptyPolicyBodySubstrings"
+                        },
+                        "headers": {
+                          "$ref": "#/components/schemas/NonEmptyPolicyHeaderValues"
+                        },
+                        "query_params": {
+                          "$ref": "#/components/schemas/NonEmptyPolicyQueryValues"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "policies": {
+            "properties": {
+              "policies": {
+                "items": {
+                  "properties": {
+                    "match": {
+                      "properties": {
+                        "paths": {
+                          "$ref": "#/components/schemas/AbsolutePolicyPaths"
+                        },
+                        "body_contains": {
+                          "$ref": "#/components/schemas/NonEmptyPolicyBodySubstrings"
+                        },
+                        "headers": {
+                          "$ref": "#/components/schemas/NonEmptyPolicyHeaderValues"
+                        },
+                        "query_params": {
+                          "$ref": "#/components/schemas/NonEmptyPolicyQueryValues"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       },
@@ -12073,6 +12326,23 @@
         "required": [
           "type",
           "action"
+        ],
+        "oneOf": [
+          {
+            "required": [
+              "at"
+            ]
+          },
+          {
+            "required": [
+              "after_created"
+            ]
+          },
+          {
+            "required": [
+              "after_last_running_start"
+            ]
+          }
         ],
         "additionalProperties": false,
         "description": "A rule that acts on the VM itself when its clock fires. It names exactly one clock: `at` a time, `after_created`, or `after_last_running_start`. It has no `priority` and does not affect traffic.",
@@ -12361,6 +12631,14 @@
         ],
         "description": "The cloud of your account. It decides the shape of `byoc`."
       },
+      "ByocAccess": {
+        "type": "string",
+        "enum": [
+          "waiting",
+          "granted"
+        ],
+        "description": "Whether Arker can act in a `byoc` pool's cloud account: `waiting` until the role or service account its setup creates lets Arker in, then `granted`."
+      },
       "AwsPoolByoc": {
         "type": "object",
         "additionalProperties": false,
@@ -12371,10 +12649,14 @@
           "instance_types",
           "role_name",
           "external_id",
-          "setup_url"
+          "setup_url",
+          "access"
         ],
         "description": "Where a `byoc` pool's workers run in your cloud account. This shape is for `provider: aws`.",
         "properties": {
+          "access": {
+            "$ref": "#/components/schemas/ByocAccess"
+          },
           "account_id": {
             "type": "string",
             "pattern": "^[0-9]{12}$",
@@ -12382,11 +12664,10 @@
           },
           "subnet_ids": {
             "type": "array",
-            "minItems": 1,
             "items": {
               "type": "string"
             },
-            "description": "Subnets the workers launch into (https://console.aws.amazon.com/vpcconsole/home#subnets:, or `aws ec2 describe-subnets`). They need outbound internet access only: a route to a NAT gateway, or to an internet gateway with public IPv4 addresses assigned on launch."
+            "description": "Subnets the workers launch into (https://console.aws.amazon.com/vpcconsole/home#subnets:, or `aws ec2 describe-subnets`). They need outbound internet access only: a route to a NAT gateway, or to an internet gateway with public IPv4 addresses assigned on launch. Empty for a pool that names none: its workers launch into any subnet of the account in the pool's region that has such a route."
           },
           "security_group_ids": {
             "type": "array",
@@ -12429,10 +12710,14 @@
           "instance_types",
           "service_account",
           "setup_url",
-          "setup_command"
+          "setup_command",
+          "access"
         ],
         "description": "Where a `byoc` pool's workers run in your cloud account. This shape is for `provider: gcp`.",
         "properties": {
+          "access": {
+            "$ref": "#/components/schemas/ByocAccess"
+          },
           "project_id": {
             "type": "string",
             "pattern": "^[a-z][a-z0-9-]{4,28}[a-z0-9]$",
@@ -12483,8 +12768,7 @@
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "account_id",
-          "subnet_ids"
+          "account_id"
         ],
         "description": "Where a `byoc` pool's workers run in your cloud account. This shape is for `provider: aws`.",
         "properties": {
@@ -12495,11 +12779,10 @@
           },
           "subnet_ids": {
             "type": "array",
-            "minItems": 1,
             "items": {
               "type": "string"
             },
-            "description": "Subnets the workers launch into (https://console.aws.amazon.com/vpcconsole/home#subnets:, or `aws ec2 describe-subnets`). They need outbound internet access only: a route to a NAT gateway, or to an internet gateway with public IPv4 addresses assigned on launch."
+            "description": "Subnets the workers launch into (https://console.aws.amazon.com/vpcconsole/home#subnets:, or `aws ec2 describe-subnets`). They need outbound internet access only: a route to a NAT gateway, or to an internet gateway with public IPv4 addresses assigned on launch. Left out or empty, every subnet of the account in the pool's region that has such a route; `security_group_ids` then cannot be named."
           },
           "security_group_ids": {
             "type": "array",
@@ -12523,8 +12806,7 @@
         "additionalProperties": false,
         "required": [
           "project_id",
-          "subnetwork",
-          "instance_types"
+          "subnetwork"
         ],
         "description": "Where a `byoc` pool's workers run in your cloud account. This shape is for `provider: gcp`.",
         "properties": {
@@ -12544,7 +12826,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Compute Engine machine types to launch, in order of preference. Required: the platform's types run from a 4-vCPU VM to a 192-vCPU metal host, so a pool names the ones it means."
+            "description": "Compute Engine machine types to launch, in order of preference. Left out, the platform's default: `z3-highmem-192-highlssd-metal` for `sapphirerapids`, the only type a pool may name there for now."
           }
         }
       },
@@ -14395,6 +14677,38 @@
           "compute",
           "organization"
         ]
+      },
+      "VmMetadata": {
+        "type": "object",
+        "description": "String key-value pairs for the owner's own use, such as labels to find VMs by. At most 50 keys. A key is 1-40 characters and contains no `[` or `]`; a value is a string of at most 500 characters.",
+        "maxProperties": 50,
+        "propertyNames": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[^\\[\\]]+$"
+        },
+        "additionalProperties": {
+          "type": "string",
+          "maxLength": 500
+        }
+      },
+      "VmMetadataUpdate": {
+        "type": "object",
+        "description": "A change to a VM's metadata: a string writes its key, `null` removes the key, and keys not named are kept, so `{}` changes nothing. The resulting metadata must hold at most 50 keys.",
+        "propertyNames": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[^\\[\\]]+$"
+        },
+        "additionalProperties": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 500
+        }
       }
     }
   }

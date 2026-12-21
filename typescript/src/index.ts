@@ -6,7 +6,7 @@ import { validateHttpError, validateFileError } from "./generated/error-validato
  * Arker endpoints, or pass baseUrl directly for a custom endpoint.
  */
 
-import { runPollBudgetMs } from "./internal/run-poll.js";
+import { RUN_POLL_MARGIN_MS, runPollBudgetMs } from "./internal/run-poll.js";
 import { trimSlashes, trimTrailingSlashes } from "./internal/slashes.js";
 import type { components, operations } from "./generated/api-types.js";
 
@@ -188,6 +188,13 @@ const RETRYABLE_CODES: ReadonlySet<string> = new Set([
 const ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 export type ComputeProvider = string;
 const DEFAULT_CONTROL_BASE_URL = "https://arker.ai/api";
+// This SDK's release, sent in the User-Agent. Kept equal to package.json by a unit test.
+const SDK_VERSION = "1.3.0";
+// A browser sets its own User-Agent; only server runtimes name the SDK.
+const CLIENT_HEADERS: Readonly<Record<string, string>> =
+  typeof process !== "undefined" && process.versions?.node
+    ? { "user-agent": `arker-ts/${SDK_VERSION}` }
+    : {};
 
 type FetchLike = typeof fetch;
 type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -309,6 +316,8 @@ export type ResourcesInput = ApiSchema<"ResourcesInput">;
 export type VmNetwork = ApiSchema<"VmNetwork">;
 export type Session = ApiSchema<"Session">;
 export type Vm = ApiSchema<"Vm">;
+export type VmMetadata = ApiSchema<"VmMetadata">;
+export type VmMetadataUpdate = ApiSchema<"VmMetadataUpdate">;
 export type ListVmsResponse = ApiSchema<"ListVmsResponse">;
 export type ListSessionsResponse = ApiSchema<"ListSessionsResponse">;
 export type DeleteVmResponse = ApiSchema<"DeleteVmResponse">;
@@ -534,12 +543,10 @@ export interface PtyConnectOptions {
   /** Defaults to the backend's persistent detach semantics. */
   persist?: boolean;
   /**
-   * Auto-cancel the PTY run after this many seconds with no terminal I/O. When
-   * the window elapses the server completes the underlying run and DESTROYS the
-   * shell (not just a detach) - a reconnect to the same `sessionId` starts
-   * fresh. Unset (default) means no auto-cancel.
+   * Destroy the PTY after this many seconds with no terminal input or output.
+   * Unset or zero disables it.
    */
-  cancelTtlSecs?: number;
+  idleTimeout?: number;
   /** @internal Test/runtime override for browser-ticket vs Node-header auth. */
   useTicket?: boolean;
   /** @internal Test/runtime override for WebSocket construction. */
@@ -627,8 +634,11 @@ async function deleteAfterFailedBuild(vm: VM, attempts = 3, baseDelayMs = 1000):
     try {
       await vm.delete();
       return;
-    } catch {
-      if (attempt === attempts - 1) return;
+    } catch (error) {
+      if (attempt === attempts - 1) {
+        process.emitWarning(`build failed and VM ${vm.id} could not be deleted: ${String(error)}`);
+        return;
+      }
       await new Promise((resolve) => setTimeout(resolve, baseDelayMs * (attempt + 1)));
     }
   }
@@ -642,6 +652,8 @@ export class Arker {
   readonly region?: string;
   readonly provider?: ComputeProvider;
   private readonly apiKey: string;
+  /** A base URL other than the public control plane: VMs are never readdressed away from it. */
+  private readonly pinned: boolean;
   private readonly fetchImpl: FetchLike;
   private readonly http2: boolean;
   private readonly retry: RetryConfig;
@@ -663,6 +675,9 @@ export class Arker {
     if (!apiKey) throw new Error("apiKey is required; pass apiKey or set ARKER_API_KEY");
     this.apiKey = apiKey;
     this.computeBaseUrl = baseUrl ? normalizeBaseUrl(baseUrl) : undefined;
+    this.pinned =
+      explicitBaseUrl !== undefined &&
+      normalizeBaseUrl(explicitBaseUrl) !== normalizeBaseUrl(DEFAULT_CONTROL_BASE_URL);
     this.controlBaseUrl = normalizeBaseUrl(controlBaseUrl);
     this.region = region;
     this.provider = provider;
@@ -736,7 +751,7 @@ export class Arker {
       key ? { "Idempotency-Key": key } : undefined,
       request.queueing_timeout,
     );
-    return new VM(this, wire.vm_id, baseUrl, wire);
+    return new VM(this, wire.vm_id, this._baseUrlFor(wire.vm_id, wire, baseUrl), wire);
   }
 
   private async forkDockerfile(
@@ -842,7 +857,7 @@ export class Arker {
   async getVm(vmId: string, placement?: VmPlacement): Promise<VM> {
     const baseUrl = this._baseUrlFor(vmId, placement);
     const data = await this._request<Vm>("GET", vmPath(vmId), undefined, baseUrl);
-    return new VM(this, vmId, baseUrl, data);
+    return new VM(this, vmId, this._baseUrlFor(vmId, data, baseUrl), data);
   }
 
   // ── Filesystems (region-scoped) ────────────────────────────────────
@@ -935,9 +950,7 @@ export class Arker {
     retryNetworkFailures?: boolean,
   ): Promise<T> {
     const url = `${baseUrl}${path}`;
-    const headers: Record<string, string> = {
-      authorization: `Bearer ${this.apiKey}`,
-    };
+    const headers: Record<string, string> = this._authHeaders();
     if (extraHeaders) {
       for (const [key, value] of Object.entries(extraHeaders)) {
         if (value !== undefined) headers[key] = value;
@@ -973,7 +986,7 @@ export class Arker {
 
   /** @internal */
   _authHeaders(): Record<string, string> {
-    return { authorization: `Bearer ${this.apiKey}` };
+    return { ...CLIENT_HEADERS, authorization: `Bearer ${this.apiKey}` };
   }
 
   /**
@@ -987,15 +1000,22 @@ export class Arker {
     return this.fetchImpl === globalThis.fetch;
   }
 
-  /** @internal */
+  /**
+   * Where a VM's calls go: its own region when the placement is known and the
+   * client is not pinned, else the endpoint it was reached through (the
+   * client's base URL by default). The same rule in every SDK;
+   * tests/vm-endpoint-cases.json is the shared definition.
+   * @internal
+   */
   _baseUrlFor(
     ref: string,
     placement?: { provider?: unknown; region?: string | null },
+    reachedThrough?: string,
   ): string {
     const provider = optionalComputeProvider(placement?.provider);
     const region = placement?.region?.trim();
-    if (provider && region) return computeBaseUrl(provider, region);
-    return this.baseUrl;
+    if (!this.pinned && provider && region) return computeBaseUrl(provider, region);
+    return reachedThrough ?? this.baseUrl;
   }
 }
 
@@ -1028,6 +1048,7 @@ export class VM {
   readonly vm_id?: Vm["vm_id"];
   readonly pool_id?: Vm["pool_id"];
   readonly name?: Vm["name"];
+  readonly metadata?: Vm["metadata"];
   readonly state?: Vm["state"];
   readonly owner_org_id?: Vm["owner_org_id"];
   readonly created_at?: Vm["created_at"];
@@ -1059,7 +1080,7 @@ export class VM {
   /** Re-fetch this VM and return a fresh, fully-populated handle. */
   async refresh(): Promise<VM> {
     const data = await this._client._request<Vm>("GET", vmPath(this.id), undefined, this.baseUrl);
-    return new VM(this._client, this.id, this.baseUrl, data);
+    return new VM(this._client, this.id, this._client._baseUrlFor(this.id, data, this.baseUrl), data);
   }
 
   /** Fork this VM and return its child. */
@@ -1074,7 +1095,7 @@ export class VM {
    * Run `command` in this VM via `POST /v1/vms/{id}/runs`.
    *
    * Synchronous by default. If the run outlives the server sync window
-   * (`time_to_background`, default 120s) the API returns a background ack
+   * (`time_to_background`, default 300s) the API returns a background ack
    * with a `run_id`; run() then transparently polls {@link getRun} until the
    * run reaches a terminal state and resolves to the completed run - so a
    * synchronous caller always receives the final result. Polling is bounded
@@ -1099,7 +1120,10 @@ export class VM {
   async run(command: string, options: RunOptions): Promise<RunResult>;
   async run(command: string, options: RunOptions = {}): Promise<RunResult> {
     rejectUnsupportedRunNetworkInputs(options);
-    const { idempotencyKey, onOutput, ...body } = options;
+    const { idempotencyKey, onOutput, policies, ...body } = options;
+    // A run's policies are set with update() first, and the command runs only
+    // once they are applied.
+    if (policies != null) await this.update({ policies });
     const headers = idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined;
     const request: RunRequest = { ...body, command };
     const response = await this._client._request<unknown>(
@@ -1253,7 +1277,8 @@ export class VM {
   /**
    * Read or write a file in this VM over `POST /v1/vms/{id}/sync`.
    * Omit `data` to read; pass `data` (string or bytes) to write. The
-   * client writes files in bounded chunks.
+   * client writes files in bounded chunks. Pass `{ isSecret: true }` to write
+   * the file with mode 0600.
    *
    *     const bytes = await vm.sync("/home/user/out.txt");   // read
    *     await vm.sync("/home/user/in.txt", "hello\n");       // write
@@ -1261,11 +1286,11 @@ export class VM {
    * To mount a standalone filesystem into the VM, use `vm.createMount`.
    */
   async sync(path: string): Promise<Uint8Array>;
-  async sync(path: string, data: Uint8Array | string): Promise<void>;
-  async sync(path: string, data?: Uint8Array | string): Promise<Uint8Array | void> {
+  async sync(path: string, data: Uint8Array | string, options?: { isSecret?: boolean }): Promise<void>;
+  async sync(path: string, data?: Uint8Array | string, options: { isSecret?: boolean } = {}): Promise<Uint8Array | void> {
     if (data === undefined) return this.syncRead(path);
     const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
-    await this.syncWriteInline(path, bytes);
+    await this.syncWriteInline(path, bytes, options.isSecret ?? false);
   }
 
   /**
@@ -1278,6 +1303,9 @@ export class VM {
    * whose (size, mtime) are unchanged. It never decides remote state, so it can
    * never cause a stale or missing upload - worst case it re-hashes a file it
    * didn't need to.
+   *
+   * A Windows VM takes a Windows path such as `C:\Users\me\project`, and its
+   * files are extracted with the guest's own `tar.exe`.
    *
    *     const cache = new Map();
    *     await vm.syncDir("./project", "/home/user/project", { cache }); // full
@@ -1294,7 +1322,9 @@ export class VM {
     const fsp = fs.promises;
 
     const localRoot = nodePath.resolve(localDir);
-    const remoteRoot = "/" + trimSlashes(remoteDir);
+    const windows = isWindowsPath(remoteDir);
+    let remoteRoot = windows ? trimTrailingSlashes(remoteDir, true) : "/" + trimSlashes(remoteDir);
+    if (windows && remoteRoot.length === 2) remoteRoot += "\\"; // a drive root such as C:\ keeps its separator
 
     // 1. Authoritative remote manifest: relative path -> content hash and mode. A directory that
     //    doesn't exist yet (or an empty VM) yields {} -> everything is sent.
@@ -1410,7 +1440,7 @@ export class VM {
     for (let index = 0; index < localFiles.length; index++) {
       const file = localFiles[index]!;
       const entry = remote.get(file.rel);
-      if (entry?.hash === hashes[index] && entry.mode === (file.sig.mode & 0o7777)) {
+      if (entry?.hash === hashes[index] && syncMode(entry?.mode, windows) === syncMode(file.sig.mode, windows)) {
         result.skipped += 1;
         continue;
       }
@@ -1527,13 +1557,17 @@ export class VM {
     const compress = await this.shouldCompress(changed, fsp);
     const mode = compress ? "tar.gz" : "tar";
     const localTar = nodePath.join(os.tmpdir(), `arker-sync-${ulid()}.${mode}`);
+    const windows = isWindowsPath(remoteRoot);
     try {
       await tar.create(
         { file: localTar, cwd: localRoot, gzip: compress },
         changed.map((entry) => entry.rel),
       );
 
-      const remoteTar = `/tmp/.arker-sync-${ulid()}.${mode}`;
+      // A Windows guest has no /tmp; stage in its system temp directory.
+      const remoteTar = windows
+        ? `C:\\Windows\\Temp\\.arker-sync-${ulid()}.${mode}`
+        : `/tmp/.arker-sync-${ulid()}.${mode}`;
       const handle = await fsp.open(localTar, "r");
       try {
         const { size } = await handle.stat();
@@ -1551,12 +1585,18 @@ export class VM {
         await handle.close();
       }
 
-      // `set -e` + explicit rm: any extract failure exits non-zero; the tarball
-      // is removed on success. Missing parent dirs are created by mkdir/tar.
-      const q = shellQuoteSingle;
-      const cmd =
-        `set -e; mkdir -p ${q(remoteRoot)}; ` +
-        `tar -xpf ${q(remoteTar)} -C ${q(remoteRoot)}; rm -f ${q(remoteTar)}`;
+      let cmd: string;
+      if (windows) {
+        cmd = windowsExtractCommand(remoteTar, remoteRoot);
+      } else {
+        // `set -e` + explicit rm: any extract failure exits non-zero; the
+        // tarball is removed on success. Missing parent dirs are created by
+        // mkdir/tar.
+        const q = shellQuoteSingle;
+        cmd =
+          `set -e; mkdir -p ${q(remoteRoot)}; ` +
+          `tar -xpf ${q(remoteTar)} -C ${q(remoteRoot)}; rm -f ${q(remoteTar)}`;
+      }
       const res = await this.run(cmd);
       if (res.state === "failed" || res.exitCode !== 0) {
         const stderr = (res.stderr ?? "").slice(0, 300);
@@ -1588,12 +1628,12 @@ export class VM {
     return new Uint8Array(await signed.arrayBuffer());
   }
 
-  private async syncWriteInline(path: string, data: Uint8Array): Promise<void> {
-    await this.syncWriteChunks(path, data.length, async (start, length) => data.subarray(start, start + length));
+  private async syncWriteInline(path: string, data: Uint8Array, isSecret: boolean): Promise<void> {
+    await this.syncWriteChunks(path, data.length, async (start, length) => data.subarray(start, start + length), isSecret);
   }
 
   private async syncWriteChunks(
-    path: string, size: number, read: (start: number, length: number) => Promise<Uint8Array>,
+    path: string, size: number, read: (start: number, length: number) => Promise<Uint8Array>, isSecret = false,
   ): Promise<void> {
     const uploadId = ulid();
     let result: SyncWriteResult | undefined;
@@ -1602,7 +1642,7 @@ export class VM {
       const data = await read(start, end - start);
       result = await this.sendOneWrite({
         path, size, upload_id: uploadId, content: bytesToBase64(data),
-        start, end, is_secret: false,
+        start, end, is_secret: isSecret,
       });
     }
     assertWriteComplete(result!, "inline write");
@@ -1629,18 +1669,24 @@ export class VM {
   }
 
   /**
-   * Update this VM's description, resources, SSH keys, or network policy,
-   * or make it immutable, via `PATCH /v1/vms/{id}`. Returns the updated
+   * Update this VM's description, metadata, resources, autoscaling rules, SSH keys,
+   * or network policy, or make it immutable, via `PATCH /v1/vms/{id}`. Returns the updated
    * `Vm`. A VM's pool is set when it is forked and never changes.
    *
    * Accepts either a `PatchVmRequest` or flat resource fields
    * (`{ vcpu, memory_mib, disk_mib, vgpu }`), which are folded into
    * `resources`.
+   * `metadata` writes each key it names and keeps the rest; `null` removes a
+   * key.
    * `policies` changes the VM's network policy: `rules` writes each rule by
    * id (`null` removes one) and keeps the rules it does not name; `secrets`
    * works the same way. An ordered `policies` list instead replaces the
-   * whole policy, and `{ policies: [] }` clears it to allow-all. Omit it to
-   * leave the current policy unchanged.
+   * network rules and keeps schedule rules, and `{ policies: [] }` removes
+   * every network rule, which allows all traffic. Omit it to leave the
+   * current policy unchanged.
+   * `resources_autoscaling` sets a complete rule for each resource it names
+   * and keeps the rules it does not name; `null` for a resource turns its
+   * autoscaling off.
    *
    * `{ immutable: true }` freezes the VM for good: it can still be viewed,
    * listed, forked, and deleted, but anything that changes or starts it is
@@ -1651,7 +1697,10 @@ export class VM {
     request:
       | PatchVmRequest
       | (ResourcesInput &
-          Pick<PatchVmRequest, "description" | "ssh_public_keys" | "policies" | "immutable">),
+          Pick<
+            PatchVmRequest,
+            "description" | "metadata" | "ssh_public_keys" | "policies" | "immutable" | "resources_autoscaling"
+          >),
   ): Promise<Vm> {
     const r = request as PatchVmRequest &
       ResourcesInput & { resources?: ResourcesInput | null };
@@ -1662,16 +1711,27 @@ export class VM {
         : { vcpu: r.vcpu, memory_mib: r.memory_mib, disk_mib: r.disk_mib, vgpu: r.vgpu };
     const body: PatchVmRequest = {
       description: r.description,
+      metadata: r.metadata,
       resources,
       ssh_public_keys: r.ssh_public_keys,
       policies: r.policies && withoutReadOnlyPolicyFields(r.policies),
       immutable: r.immutable,
+      resources_autoscaling: r.resources_autoscaling,
     };
     return this._client._request("PATCH", vmPath(this.id), body, this.baseUrl);
   }
 
   async delete(): Promise<DeleteVmResponse> {
     return this._client._request("DELETE", vmPath(this.id), undefined, this.baseUrl);
+  }
+
+  /**
+   * Restart this VM from its disk. Running commands are cancelled, and anything
+   * held only in memory is lost. Sessions keep their working directory and
+   * exported environment variables. Resolves once the VM is ready.
+   */
+  async restart(): Promise<void> {
+    await this._client._request("POST", `${vmPath(this.id)}/restart`, undefined, this.baseUrl);
   }
 
   /**
@@ -1682,7 +1742,10 @@ export class VM {
   }
 
   /**
-   * Replace this VM's network policy with `doc`. The response is the stored
+   * Replace this VM's network rules with the ordered list in `doc`. Schedule
+   * rules are kept, and so are secrets `doc` does not name. An empty doc
+   * removes every network rule, which allows all traffic. To change rules by
+   * id, use `update({ policies: { rules } })`. The response is the stored
    * policy document, including response-only hostname and warning fields.
    *
    *     await vm.setPolicies({
@@ -1805,10 +1868,7 @@ export class VM {
       rows: options.rows,
       command: options.command,
       persist: options.persist,
-      cancel_ttl_secs:
-        options.cancelTtlSecs && options.cancelTtlSecs > 0
-          ? Math.floor(options.cancelTtlSecs)
-          : undefined,
+      idle_timeout: options.idleTimeout,
     };
     let ticket: string | undefined;
     if (useTicket) {
@@ -1833,7 +1893,9 @@ function buildQuery(path: string, params: Record<string, unknown>): string {
   const usp = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (value === undefined || value === null) continue;
-    usp.append(key, String(value));
+    if (typeof value === "object") {
+      for (const [name, item] of Object.entries(value)) usp.append(`${key}[${name}]`, String(item));
+    } else usp.append(key, String(value));
   }
   const qs = usp.toString();
   return qs ? `${path}?${qs}` : path;
@@ -1843,7 +1905,7 @@ function buildPtyWebSocketUrl(
   baseUrl: string,
   vmId: string,
   sessionId: string,
-  params: { cols?: number; rows?: number; command?: string; persist?: boolean; cancel_ttl_secs?: number; ticket?: string },
+  params: ApiQuery<"attachSessionPty">,
 ): string {
   const url = new URL(`${normalizeBaseUrl(baseUrl)}${vmPath(vmId)}/sessions/${pathSegment(sessionId)}/pty`);
   if (url.protocol === "https:") url.protocol = "wss:";
@@ -2213,6 +2275,7 @@ function runToCompletedResult(run: RunRecord): CompletedRunResult {
     stderrBytes: run.stderrBytes,
     exitCode: run.exit_code ?? (run.state === "completed" ? 0 : 1),
     failReason: run.fail_reason ?? null,
+    sessionId: run.session_id ?? null,
   };
 }
 
@@ -2281,6 +2344,9 @@ async function requestJson<T>(
           status,
         );
       }
+      if (!isObject(payload)) {
+        throw new ArkerError("internal", "response must be a JSON object", status);
+      }
 
       return payload as T;
     } catch (error) {
@@ -2314,6 +2380,11 @@ function canRetryAgain(
 /** A policy read back (`vm.policies`) also reports fields an update refuses. */
 function withoutReadOnlyPolicyFields(policies: PolicyUpdate): PolicyUpdate {
   const { hostname: _h, mitm_domains: _m, warnings: _w, ...update } = policies as PolicyUpdate & Partial<PolicyDoc>;
+  // A policy read back masks its secrets as `***`, which a write refuses;
+  // leaving them out keeps them as they are.
+  if (update.secrets) {
+    update.secrets = Object.fromEntries(Object.entries(update.secrets).filter(([, value]) => value !== "***"));
+  }
   return update;
 }
 
@@ -2343,6 +2414,13 @@ function wireRetryAfter(value: unknown): number | undefined {
   return value;
 }
 
+// Read from the raw envelope: the hint is on every typed error, including
+// codes newer than the schema this SDK validates bodies against.
+function retryAfterHint(error?: ArkerError): number | undefined {
+  const envelope = error?.raw ?? error?.body;
+  return isObject(envelope) ? wireRetryAfter(envelope.retry_after_seconds) : undefined;
+}
+
 function isRetryable(status: number, error?: ArkerError, replaySafe = false): boolean {
   if (error?.code === "quota_exceeded") return false;
   const work = error?.body?.recovery?.work;
@@ -2350,6 +2428,8 @@ function isRetryable(status: number, error?: ArkerError, replaySafe = false): bo
     if (work !== "not_started") return false;
     replaySafe = true;
   }
+  // A 409 is worth repeating only when the server says when to try again.
+  if (status === 409 && retryAfterHint(error) !== undefined) return replaySafe;
   return replaySafe && (RETRYABLE_HTTP.has(status) || Boolean(error && RETRYABLE_CODES.has(error.code)));
 }
 
@@ -2357,8 +2437,7 @@ function retryDelay(retry: RetryConfig, attempt: number, error?: ArkerError): nu
   // The server's hint beats backoff, bounded by an explicitly configured
   // maxDelayMs - the caller's latency budget outranks the server. The DEFAULT
   // max only shapes backoff; applying it here would neuter real capacity waits.
-  const hint = error?.body && "retry_after_seconds" in error.body
-    ? wireRetryAfter(error.body.retry_after_seconds) : undefined;
+  const hint = retryAfterHint(error);
   if (hint !== undefined) {
     return Math.min(hint * 1000, retry.hintCapMs ?? Number.POSITIVE_INFINITY) + jitter(retry.jitterMs);
   }
@@ -2486,6 +2565,46 @@ function shellQuoteSingle(value: string): string {
   return "'" + value.replace(/'/g, "'\\''") + "'";
 }
 
+/** Whether a remote path names a Windows drive (`C:\...` or `C:/...`) or a UNC
+ *  share (`\\server\share`). The VM record has no OS field, so syncDir reads a
+ *  Windows guest from the path's shape. */
+function isWindowsPath(path: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
+}
+
+/** The permission bits syncDir compares for a file. A Windows VM keeps no POSIX
+ *  permission bits after tar.exe extracts, so on Windows only file content is
+ *  compared. */
+function syncMode(mode: number | undefined, windows: boolean): number | undefined {
+  if (mode === undefined || windows) return undefined;
+  return mode & 0o7777;
+}
+
+/** The command that extracts `remoteTar` into `remoteRoot` in a Windows guest.
+ *
+ *  A Windows VM runs commands through cmd.exe, so the work is a PowerShell
+ *  script handed over as base64 (`-EncodedCommand`, UTF-16LE) and cmd.exe
+ *  interprets nothing inside it. `tar.exe` is the archive tool that ships with
+ *  Windows and reads both .tar and .tar.gz. The script keeps a native
+ *  command's stderr warning from failing a good extract: a global
+ *  `$ErrorActionPreference='Stop'` lets Windows PowerShell 5.1 turn
+ *  redirected stderr into a terminating NativeCommandError. */
+function windowsExtractCommand(remoteTar: string, remoteRoot: string): string {
+  // PowerShell also treats the typographic single quotes as string delimiters,
+  // so double each of them along with the ASCII apostrophe.
+  const quote = (value: string) => "'" + value.replace(/['\u2018\u2019\u201a\u201b]/g, (c) => c + c) + "'";
+  const script = [
+    "$ProgressPreference='SilentlyContinue'",
+    `try { [void][IO.Directory]::CreateDirectory(${quote(remoteRoot)}) } ` +
+      "catch { [Console]::Error.WriteLine($_); exit 1 }",
+    `tar.exe -xpf ${quote(remoteTar)} -C ${quote(remoteRoot)}`,
+    "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+    `Remove-Item -LiteralPath ${quote(remoteTar)} -Force -ErrorAction Stop`,
+  ].join("; ");
+  const encoded = Buffer.from(script, "utf16le").toString("base64");
+  return `powershell.exe -NoProfile -NonInteractive -EncodedCommand ${encoded}`;
+}
+
 function base64ToBytes(text: string): Uint8Array {
   const buffer = bufferConstructor();
   if (buffer) {
@@ -2526,9 +2645,11 @@ function loadHttp2(): Promise<Http2Module | null> {
   })());
 }
 
-// Must exceed the server's 120s sync window, or the request is torn down just
-// as the background ack arrives and run() never gets to poll.
-const HTTP2_REQUEST_TIMEOUT_MS = 300_000;
+// The contract's longest sync window (`time_to_background`). A request must
+// outlive it, or it is torn down just as the background ack arrives and run()
+// never gets to poll.
+const MAX_TIME_TO_BACKGROUND_MS = 300_000;
+const HTTP2_REQUEST_TIMEOUT_MS = MAX_TIME_TO_BACKGROUND_MS + RUN_POLL_MARGIN_MS;
 const BUN_RUNTIME = Boolean((globalThis as unknown as {
   process?: { versions?: { bun?: string } };
 }).process?.versions?.bun);
@@ -2554,7 +2675,10 @@ class Http2Connection {
     this.session.on("error", () => {});
     // Node has no connect option for the session window and rejects the call before
     // the socket connects. Every request waits for "connect", so none starts before it.
-    this.session.once("connect", () => this.session.setLocalWindowSize(HTTP2_RECEIVE_WINDOW_BYTES));
+    // Bun stops delivering a body past 64 KiB once the session window is raised.
+    if (!BUN_RUNTIME) {
+      this.session.once("connect", () => this.session.setLocalWindowSize(HTTP2_RECEIVE_WINDOW_BYTES));
+    }
     this.ready = new Promise<void>((resolve, reject) => {
       const cleanup = () => {
         clearTimeout(timeout);

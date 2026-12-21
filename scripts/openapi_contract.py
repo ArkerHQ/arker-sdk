@@ -51,6 +51,24 @@ def validate_contract(content: bytes) -> None:
         raise ContractError("source contract is not an OpenAPI document")
 
 
+def without_exclusive_fields(contract: bytes) -> bytes:
+    """The contract without each ``oneOf`` that only says which one of a
+    schema's fields to set. It adds no field, and the Python generator would
+    turn the schema's class into a union of numbered copies."""
+
+    def strip(node: object) -> object:
+        if isinstance(node, list):
+            return [strip(item) for item in node]
+        if not isinstance(node, dict):
+            return node
+        exclusive = "properties" in node and all(
+            isinstance(branch, dict) and branch.keys() == {"required"} for branch in node.get("oneOf", [None])
+        )
+        return {key: strip(value) for key, value in node.items() if not (exclusive and key == "oneOf")}
+
+    return json.dumps(strip(json.loads(contract))).encode()
+
+
 def generate(contract: Path, output_root: Path) -> None:
     contract = contract.resolve()
     validate_contract(contract.read_bytes())
@@ -77,6 +95,9 @@ def generate(contract: Path, output_root: Path) -> None:
             str(typescript_output),
         ],
     )
+    stripped = tempfile.TemporaryDirectory(prefix="arker-openapi-python-")
+    python_input = Path(stripped.name) / contract.name
+    python_input.write_bytes(without_exclusive_fields(contract.read_bytes()))
     run(
         [
             "uv",
@@ -85,7 +106,7 @@ def generate(contract: Path, output_root: Path) -> None:
             str(REPO_ROOT / "python"),
             "datamodel-codegen",
             "--input",
-            str(contract),
+            str(python_input),
             "--input-file-type",
             "openapi",
             "--output",
@@ -114,6 +135,7 @@ def generate(contract: Path, output_root: Path) -> None:
             "--include-path-parameters",
         ],
     )
+    stripped.cleanup()
 
 
 def stage_contract(output_root: Path, contract: bytes) -> None:

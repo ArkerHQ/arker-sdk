@@ -17,6 +17,8 @@ type Error struct {
 	StatusCode int
 	Retryable  *bool
 	RetryAfter *float64
+	// work is the error's recovery.work: whether the server may have acted.
+	work string
 }
 
 func (e *Error) Error() string {

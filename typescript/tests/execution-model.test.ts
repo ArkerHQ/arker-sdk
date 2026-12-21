@@ -92,13 +92,13 @@ test('update sends rules and removals verbatim', async () => {
   assert.deepEqual(calls[0]!.body, {policies});
 });
 
-test('a policy read back updates without its read-only fields', async () => {
+test('a policy read back updates without its read-only fields or masked secrets', async () => {
   const calls: Call[] = [];
-  const read = {...vm('idle'), policies: {rules, secrets: {KEY: '***'}, mitm_domains: ['a'], warnings: ['w']}};
+  const read = {...vm('idle'), policies: {rules, secrets: {KEY: '***', NEW: 'v'}, mitm_domains: ['a'], warnings: ['w']}};
   const a = client(200, read, calls);
   const handle = await a.vm('vm_1').refresh();
   await handle.update({policies: handle.policies!});
-  assert.deepEqual(calls[1]!.body, {policies: {rules, secrets: {KEY: '***'}}});
+  assert.deepEqual(calls[1]!.body, {policies: {rules, secrets: {NEW: 'v'}}});
 });
 
 const notRunningCases: Array<[string, string, (a: Arker) => Promise<unknown>]> = [

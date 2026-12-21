@@ -217,7 +217,8 @@ type PolicyDoc struct {
 // PolicyUpdate changes a VM's network policy on PATCH /v1/vms/{id}, fork and
 // run: a rule or secret replaces the one with its name, a nil one removes it,
 // and those not named are kept, so an empty update changes nothing. Policies is
-// the deprecated ordered list, which replaces the whole policy; not with Rules.
+// the deprecated ordered list, which replaces the network rules and keeps
+// schedule rules; not with Rules.
 type PolicyUpdate struct {
 	Rules    map[string]*PolicyRule `json:"rules,omitempty"`
 	Secrets  map[string]*string     `json:"secrets,omitempty"`
@@ -231,8 +232,10 @@ func (v *VM) GetPolicies(ctx context.Context) (*PolicyDoc, error) {
 	return &doc, err
 }
 
-// SetPolicies replaces this VM's network policy wholesale and returns what was
-// stored. An empty doc clears the policy to allow-all.
+// SetPolicies replaces this VM's network rules with the ordered list in doc and
+// returns what was stored. Schedule rules are kept, and so are secrets doc does
+// not name. An empty doc removes every network rule, which allows all traffic.
+// To change rules by id, use Update with a PolicyUpdate.
 func (v *VM) SetPolicies(ctx context.Context, doc PolicyDoc) (*PolicyDoc, error) {
 	var out PolicyDoc
 	_, err := v.do(ctx, http.MethodPut, v.path("/policies"), doc, &out)

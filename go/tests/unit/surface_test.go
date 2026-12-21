@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -168,9 +169,16 @@ func TestListedVMsCarryTheirOwnEndpoint(t *testing.T) {
 	// ListVMs aggregates across regions, so a returned handle must address the
 	// VM's OWN region. Reusing the client's endpoint would send every call for
 	// a remote VM to the wrong worker.
-	c := twoPlane(t, reject(t, "regional"), func(w http.ResponseWriter, r *http.Request) {
+	cs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"vms":[{"vm_id":"vm_far","provider":"gcp","region":"us-central1"}]}`)
+	}))
+	t.Cleanup(cs.Close)
+	c, err := arker.New(arker.Options{
+		APIKey: "k", Provider: "aws", Region: "us-west-2", ControlBaseURL: cs.URL, Retry: fastRetry,
 	})
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
 	list, err := c.ListVMs(context.Background(), arker.ListVMsOptions{})
 	if err != nil {
 		t.Fatalf("list: %v", err)
@@ -956,4 +964,93 @@ func syncDirectoryServer(t *testing.T, manifest string, archive func([]byte)) *a
 		data = append(data, chunk...)
 		fmt.Fprintf(w, `{"ok":true,"op":"write","results":[{"complete":%t,"written":%t}]}`, entry.End == entry.Size, entry.End == entry.Size)
 	}, reject(t, "control"))
+}
+
+type vmEndpointCase struct {
+	Name   string `json:"name"`
+	Client struct {
+		BaseURL  string `json:"base_url"`
+		Provider string `json:"provider"`
+		Region   string `json:"region"`
+	} `json:"client"`
+	VM *struct {
+		Provider string `json:"provider"`
+		Region   string `json:"region"`
+	} `json:"vm"`
+	Expected string `json:"expected"`
+}
+
+func TestVMEndpointCasesSharedByEverySDK(t *testing.T) {
+	raw, err := os.ReadFile("../../../tests/vm-endpoint-cases.json")
+	if err != nil {
+		t.Fatalf("read cases: %v", err)
+	}
+	var file struct {
+		Cases []vmEndpointCase `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &file); err != nil {
+		t.Fatalf("parse cases: %v", err)
+	}
+	for _, tc := range file.Cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			vm := map[string]string{"vm_id": "vm_1"}
+			if tc.VM != nil {
+				vm["provider"], vm["region"] = tc.VM.Provider, tc.VM.Region
+			}
+			cs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_ = json.NewEncoder(w).Encode(map[string]any{"vms": []any{vm}})
+			}))
+			t.Cleanup(cs.Close)
+			c, err := arker.New(arker.Options{
+				APIKey: "k", BaseURL: tc.Client.BaseURL, Provider: tc.Client.Provider, Region: tc.Client.Region,
+				ControlBaseURL: cs.URL, Retry: fastRetry,
+			})
+			if err != nil {
+				t.Fatalf("new client: %v", err)
+			}
+			list, err := c.ListVMs(context.Background(), arker.ListVMsOptions{})
+			if err != nil {
+				t.Fatalf("list: %v", err)
+			}
+			if got := list.VMs[0].BaseURL(); got != tc.Expected {
+				t.Fatalf("got %q, want %q", got, tc.Expected)
+			}
+		})
+	}
+}
+
+func TestMetadataIsFilteredByKeyChangedByKeyAndReadBack(t *testing.T) {
+	var body map[string]any
+	var query url.Values
+	c := twoPlane(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		fmt.Fprint(w, `{"vm_id":"vm_1","metadata":{"team":"a&b"}}`)
+	}, func(w http.ResponseWriter, r *http.Request) {
+		query = r.URL.Query()
+		fmt.Fprint(w, `{"vms":[{"vm_id":"vm_1","metadata":{"team":"a&b"}}]}`)
+	})
+
+	info, err := c.VM("vm_1").Update(context.Background(), arker.UpdateRequest{
+		Metadata: map[string]*string{"team": arker.Ptr("a&b"), "stage": nil},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]any{"metadata": map[string]any{"team": "a&b", "stage": nil}}; !reflect.DeepEqual(body, want) {
+		t.Fatalf("body = %v, want %v", body, want)
+	}
+	list, err := c.ListVMs(context.Background(), arker.ListVMsOptions{
+		Metadata: map[string]string{"team": "a&b", "env": "prod"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (url.Values{"metadata[team]": {"a&b"}, "metadata[env]": {"prod"}}); !reflect.DeepEqual(query, want) {
+		t.Fatalf("query = %v, want %v", query, want)
+	}
+	for _, got := range []map[string]string{info.Metadata, list.VMs[0].Info.Metadata} {
+		if got["team"] != "a&b" {
+			t.Fatalf("metadata = %v", got)
+		}
+	}
 }

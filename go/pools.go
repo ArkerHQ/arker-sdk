@@ -79,6 +79,10 @@ type CreatePoolRequest struct {
 	Commitments []PoolCommitment `json:"commitments,omitempty"`
 	Isolation   []string         `json:"isolation,omitempty"`
 	BYOC        *CreatePoolBYOC  `json:"byoc,omitempty"`
+	// ResourcesAutoscaling and ResourcesOvercommitFactor are for BYOC pools.
+	// A new pool's rules cannot be nil.
+	ResourcesAutoscaling      AutoscalingUpdate  `json:"resources_autoscaling,omitempty"`
+	ResourcesOvercommitFactor map[string]float64 `json:"resources_overcommit_factor,omitempty"`
 }
 
 // UpdatePoolRequest changes supplied fields. RenamePool can clear a name.
@@ -87,6 +91,11 @@ type UpdatePoolRequest struct {
 	Name        *string           `json:"name,omitempty"`
 	Resources   *PoolResources    `json:"resources,omitempty"`
 	Commitments *[]PoolCommitment `json:"commitments,omitempty"`
+	// ResourcesAutoscaling replaces the rules it names; see AutoscalingUpdate.
+	ResourcesAutoscaling AutoscalingUpdate `json:"resources_autoscaling,omitempty"`
+	// ResourcesOvercommitFactor replaces the pool's factors by resource; a
+	// pointer to an empty map removes them.
+	ResourcesOvercommitFactor *map[string]float64 `json:"resources_overcommit_factor,omitempty"`
 }
 
 type PoolWorker struct {

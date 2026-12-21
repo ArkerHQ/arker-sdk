@@ -45,10 +45,13 @@ type Client struct {
 	apiKey     string
 	baseURL    string
 	controlURL string
-	provider   string
-	region     string
-	http       *http.Client
-	retry      Retry
+	// pinned is a base URL other than the public control plane: VMs are never
+	// readdressed away from it.
+	pinned   bool
+	provider string
+	region   string
+	http     *http.Client
+	retry    Retry
 }
 
 // New builds a Client.
@@ -58,6 +61,7 @@ func New(opts Options) (*Client, error) {
 		return nil, errors.New("arker: APIKey is required; pass APIKey or set ARKER_API_KEY")
 	}
 	base := firstNonEmpty(opts.BaseURL, os.Getenv("ARKER_BASE_URL"))
+	pinned := base != "" && trimURL(base) != trimURL(DefaultControlBaseURL)
 	provider, region := opts.Provider, opts.Region
 	if base != "" {
 		provider, region = "", ""
@@ -84,6 +88,7 @@ func New(opts Options) (*Client, error) {
 		apiKey:     key,
 		baseURL:    trimURL(base),
 		controlURL: trimURL(firstNonEmpty(opts.ControlBaseURL, os.Getenv("ARKER_CONTROL_BASE_URL"), DefaultControlBaseURL)),
+		pinned:     pinned,
 		provider:   provider,
 		region:     region,
 		http:       httpClient,
@@ -188,7 +193,10 @@ func (c *Client) do(ctx context.Context, cl call) (int, error) {
 		}
 
 		apiErr := decodeError(status, raw)
-		if !retryable(apiErr) || attempt == c.retry.Attempts-1 || !c.backoff(ctx, attempt, apiErr) {
+		// A mutation is sent again only when it cannot act twice: it carries
+		// an idempotency key, or the server says no work started.
+		replaySafe := isRead || cl.key != "" || apiErr.work == "not_started"
+		if !replaySafe || !retryable(apiErr) || attempt == c.retry.Attempts-1 || !c.backoff(ctx, attempt, apiErr) {
 			return status, apiErr
 		}
 		lastErr = apiErr
@@ -237,7 +245,7 @@ func drain(resp *http.Response) (int, []byte, error) {
 // retryable resolves the server's intent; the status is only the fallback,
 // because `retryable` is frequently absent.
 func retryable(err *Error) bool {
-	if err.Code == "quota_exceeded" {
+	if err.Code == "quota_exceeded" || (err.work != "" && err.work != "not_started") {
 		return false
 	}
 	switch {
@@ -246,6 +254,9 @@ func retryable(err *Error) bool {
 	case retryableStatus[err.StatusCode]:
 		return true
 	case retryableCodes[err.Code]:
+		return true
+	// A 409 is worth repeating only when the server says when to try again.
+	case err.StatusCode == http.StatusConflict && err.RetryAfter != nil:
 		return true
 	case err.Code != "internal":
 		return false
@@ -287,6 +298,9 @@ func decodeError(status int, raw []byte) *Error {
 			Message    string          `json:"message"`
 			Retryable  *bool           `json:"retryable"`
 			RetryAfter *float64        `json:"retry_after_seconds"`
+			Recovery   *struct {
+				Work string `json:"work"`
+			} `json:"recovery"`
 		} `json:"error"`
 	}
 	if json.Unmarshal(raw, &envelope) == nil && envelope.Error.Code != "" {
@@ -295,6 +309,9 @@ func decodeError(status int, raw []byte) *Error {
 		out.Message = envelope.Error.Message
 		out.Retryable = envelope.Error.Retryable
 		out.RetryAfter = envelope.Error.RetryAfter
+		if envelope.Error.Recovery != nil {
+			out.work = envelope.Error.Recovery.Work
+		}
 	}
 	if out.Message == "" {
 		out.Message = strings.TrimSpace(string(raw))

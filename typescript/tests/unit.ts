@@ -43,6 +43,10 @@ class FakeFetch {
     });
   }
 
+  addEmpty(predicate: FetchScript["predicate"], status: number): void {
+    this.script.push({ predicate, response: new Response(null, { status }) });
+  }
+
   addNetworkError(predicate: FetchScript["predicate"], message = "response lost"): void {
     this.script.push({ predicate, response: new TypeError(message) });
   }
@@ -143,6 +147,63 @@ const UNKNOWN_OUTCOME_ERROR_BODY = {
 
 function decode(bytes: Uint8Array): string {
   return new TextDecoder().decode(bytes);
+}
+
+type VmEndpointCase = {
+  name: string;
+  client: { base_url?: string; provider?: string; region?: string };
+  vm: { provider: string; region: string } | null;
+  expected: string;
+};
+
+function testVmEndpointCasesSharedByEverySdk(): void {
+  const { cases } = JSON.parse(
+    fs.readFileSync(new URL("../../tests/vm-endpoint-cases.json", import.meta.url), "utf8"),
+  ) as { cases: VmEndpointCase[] };
+  for (const c of cases) {
+    const arker = new Arker({
+      apiKey: "ark_live_test",
+      baseUrl: c.client.base_url,
+      provider: c.client.provider,
+      region: c.client.region,
+      fetch: new FakeFetch().fetch,
+    });
+    assert.equal(arker.vm("vm_1", c.vm ?? undefined).baseUrl, c.expected, c.name);
+  }
+}
+
+async function testForkThroughTheControlPlaneAddressesTheVmRegion(): Promise<void> {
+  const fetch = new FakeFetch();
+  fetch.addJson((method, url) => method === "POST" && url === "https://arker.ai/api/v1/fork", 200, {
+    vm_id: "vm_child",
+    owner_org_id: "owner",
+    created_at: "now",
+    public: false,
+    state: "idle",
+    sessions: [],
+    provider: "aws",
+    region: "us-west-2",
+  });
+  const arker = new Arker({ apiKey: "ark_live_test", baseUrl: "https://arker.ai/api", fetch: fetch.fetch, retry: false });
+
+  const vm = await arker.fork({ source_vm_name: "ubuntu" });
+
+  assert.equal(vm.baseUrl, "https://aws-us-west-2.arker.ai/api");
+}
+
+async function testRequestsNameTheSdkAndItsPackageVersion(): Promise<void> {
+  const fetch = new FakeFetch();
+  fetch.addJson((method, url) => method === "GET" && url.endsWith("/v1/whoami"), 200, {
+    org_id: "org_01",
+    org_name: "ArkerHQ",
+  });
+
+  await client(fetch).whoami();
+
+  const { version } = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
+    version: string;
+  };
+  assert.equal(fetch.calls[0]!.headers["user-agent"], `arker-ts/${version}`);
 }
 
 async function testForkPostsDirectlyToSourceVm(): Promise<void> {
@@ -443,6 +504,28 @@ async function testUpdateSendsPolicies(): Promise<void> {
   assert.deepEqual(JSON.parse(fetch.calls[6]!.body!), { immutable: true });
   assert.equal(frozen.immutable, true);
   assert.equal("immutable" in JSON.parse(fetch.calls[5]!.body!), false);
+
+  // An autoscaling rule set to null turns that resource's autoscaling off.
+  fetch.addJson(isPatch, 200, vm);
+  await client(fetch).vm("vm_1").update({
+    resources_autoscaling: { vcpu: { min: 1, max: 3, target_utilization: 0.6 }, memory_mib: null },
+  });
+  assert.deepEqual(JSON.parse(fetch.calls[7]!.body!), {
+    resources_autoscaling: { vcpu: { min: 1, max: 3, target_utilization: 0.6 }, memory_mib: null },
+  });
+
+  // A metadata key set to null is removed; a list filter is one parameter per key.
+  fetch.addJson(isPatch, 200, { ...vm, metadata: { team: "a&b" } });
+  const labelled = await client(fetch).vm("vm_1").update({ metadata: { team: "a&b", stage: null } });
+  assert.deepEqual(JSON.parse(fetch.calls[8]!.body!), { metadata: { team: "a&b", stage: null } });
+  assert.deepEqual(labelled.metadata, { team: "a&b" });
+  fetch.addJson((method) => method === "GET", 200, { vms: [labelled], next_cursor: null });
+  const { vms } = await client(fetch).listVms({ metadata: { team: "a&b", env: "prod" } });
+  assert.deepEqual(
+    [...new URL(fetch.calls[9]!.url).searchParams],
+    [["metadata[team]", "a&b"], ["metadata[env]", "prod"]],
+  );
+  assert.deepEqual(vms[0]!.metadata, { team: "a&b" });
 }
 
 async function testNestedErrorWithoutOkStillParses(): Promise<void> {
@@ -584,6 +667,36 @@ async function testRunSendsEndAfterAllSubprocessesOnlyWhenSet(): Promise<void> {
   }
 }
 
+async function testRunAppliesPoliciesWithUpdateBeforeTheCommand(): Promise<void> {
+  const fetch = new FakeFetch();
+  fetch.addJson(
+    (method, url) => method === "PATCH" && url === "https://test.invalid/api/v1/vms/vm_1",
+    200,
+    {
+      vm_id: "vm_1",
+      owner_org_id: "owner",
+      created_at: "now",
+      public: false,
+      state: "idle",
+      sessions: [],
+      resources: {},
+      network: {},
+    },
+  );
+  fetch.addJson(
+    (method, url) => method === "POST" && url === "https://test.invalid/api/v1/vms/vm_1/runs",
+    200,
+    { stdout: "", stdout_encoding: "utf-8", stderr: "", stderr_encoding: "utf-8", exit_code: 0 },
+  );
+  const policies = { secrets: { TOKEN: "value" } };
+
+  await client(fetch).vm("vm_1").run("true", { policies });
+
+  assert.deepEqual(fetch.calls.map((call) => call.method), ["PATCH", "POST"]);
+  assert.deepEqual(JSON.parse(fetch.calls[0]!.body!), { policies });
+  assert.deepEqual(JSON.parse(fetch.calls[1]!.body!), { command: "true" });
+}
+
 async function testConfiguredPlacementRoutesNamedSourcesToMainEndpoint(): Promise<void> {
   const fetch = new FakeFetch();
   fetch.addJson(
@@ -683,7 +796,7 @@ async function testWhoamiUsesControlPlane(): Promise<void> {
 // ── Pools ──────────────────────────────────────────────────────────────
 
 const POOL_REQUEST = { type: "managed" as const, platform: "icelake", resources: { vcpu: 8, memory_mib: 32768, disk_mib: 0 } };
-const POOL = { ...POOL_REQUEST, pool_id: "pool-1", name: null, region: "aws-us-west-2", provider: "aws", state: "active", reason: null, created_at: "2026-10-15T00:00:00Z", resources_reserved: POOL_REQUEST.resources, resources_provisioned: { vcpu: 0, memory_mib: 0, disk_mib: 0 }, commitments: [{ starts_at: "2026-10-01T00:00:00Z", ends_at: "2026-10-02T00:00:00Z" }] };
+const POOL = { ...POOL_REQUEST, pool_id: "pool-1", name: null, region: "aws-us-west-2", provider: "aws", state: "running", reason: null, created_at: "2026-10-15T00:00:00Z", resources_reserved: POOL_REQUEST.resources, resources_provisioned: { vcpu: 0, memory_mib: 0, disk_mib: 0 }, commitments: [{ starts_at: "2026-10-01T00:00:00Z", ends_at: "2026-10-02T00:00:00Z" }] };
 function poolClient(fetch: FakeFetch, attempts = 1): Arker {
   return new Arker({ apiKey: "k", baseUrl: "https://test.invalid/api", controlBaseUrl: "https://control.invalid/api", fetch: fetch.fetch, retry: { attempts, baseDelayMs: 1, maxDelayMs: 1, jitterMs: 0 } });
 }
@@ -789,7 +902,8 @@ async function testListedVmUsesItsPlacementEndpoint(): Promise<void> {
 
   const arker = new Arker({
     apiKey: "ark_live_test",
-    baseUrl: "https://fallback.invalid/api",
+    provider: "provider-one",
+    region: "region-one",
     fetch: fetch.fetch,
     retry: false,
   });
@@ -798,14 +912,13 @@ async function testListedVmUsesItsPlacementEndpoint(): Promise<void> {
   await vms[0]!.run("printf ok");
 }
 
-function testExplicitVmHandleUsesPlacementEndpoint(): void {
-  const arker = new Arker({
-    apiKey: "ark_live_test",
-    baseUrl: "https://fallback.invalid/api",
-    retry: false,
-  });
-  const vm = arker.vm("vm_placed", { provider: "provider-two", region: "region-two" });
-  assert.equal(vm.baseUrl, "https://provider-two-region-two.arker.ai/api");
+function testExplicitVmHandleUsesPlacementEndpointUnlessPinned(): void {
+  const placement = { provider: "provider-two", region: "region-two" };
+  const unpinned = new Arker({ apiKey: "ark_live_test", provider: "provider-one", region: "region-one", retry: false });
+  assert.equal(unpinned.vm("vm_placed", placement).baseUrl, "https://provider-two-region-two.arker.ai/api");
+
+  const pinned = new Arker({ apiKey: "ark_live_test", baseUrl: "https://fallback.invalid/api", retry: false });
+  assert.equal(pinned.vm("vm_placed", placement).baseUrl, "https://fallback.invalid/api");
 }
 
 async function testListRunsUsesControlPlaneAndFilters(): Promise<void> {
@@ -1106,6 +1219,34 @@ async function testSyncWriteDoesNotRetryAmbiguousNetworkFailure(): Promise<void>
   assert.equal(fetch.calls.length, 1);
 }
 
+async function testSyncSecretWriteSetsWireFlag(): Promise<void> {
+  const fetch = new FakeFetch();
+  const match = (method: string, url: string) => method === "POST" && url.endsWith("/sync");
+  for (const path of ["/home/user/secret", "/home/user/regular"]) {
+    fetch.addJson(match, 200, {
+      ok: true, op: "write", results: [{ path, complete: true, written: true }],
+    });
+  }
+
+  const vm = client(fetch).vm("vm_1");
+  await vm.sync("/home/user/secret", "token", { isSecret: true });
+  await vm.sync("/home/user/regular", "content");
+
+  const writes = fetch.calls.map((call) => JSON.parse(call.body!) as { writes: Array<{ is_secret: boolean }> });
+  assert.equal(writes[0]?.writes[0]?.is_secret, true);
+  assert.equal(writes[1]?.writes[0]?.is_secret, false);
+}
+
+async function testRestart(): Promise<void> {
+  const fetch = new FakeFetch();
+  fetch.addEmpty(
+    (method, url) => method === "POST" && url === "https://test.invalid/api/v1/vms/vm_1/restart",
+    204,
+  );
+  assert.equal(await client(fetch).vm("vm_1").restart(), undefined);
+  assert.deepEqual(fetch.calls.map((c) => c.method), ["POST"]);
+}
+
 async function testGetAndSetPolicies(): Promise<void> {
   const fetch = new FakeFetch();
   fetch.addJson(
@@ -1316,6 +1457,7 @@ await testSyncRunPollsBackgroundedRunToCompletion();
 await testRunPollBudgetIsUnboundedWithoutACallerTimeout();
 await testExplicitZeroReturnsAckWithoutPolling();
 await testRunSendsEndAfterAllSubprocessesOnlyWhenSet();
+await testRunAppliesPoliciesWithUpdateBeforeTheCommand();
 await testConfiguredPlacementRoutesNamedSourcesToMainEndpoint();
 testArbitraryProviderBuildsEndpoint();
 testPlacementRequiresSeparateProviderAndRegion();
@@ -1327,55 +1469,12 @@ await testPoolRefusals();
 await testPoolQuotaIsNotRetried();
 await testDiscoverRegionsRequiresNoConfiguredClient();
 await testListedVmUsesItsPlacementEndpoint();
-testExplicitVmHandleUsesPlacementEndpoint();
+testExplicitVmHandleUsesPlacementEndpointUnlessPinned();
 await testListRunsUsesControlPlaneAndFilters();
 await testListVmsPreservesForkLimitFields();
 await testForkSendsDurableFlag();
 await testRunSendsIdempotencyKeyHeader();
 await testRunStatusReturnsRetryCount();
-async function testConnectPtyPassesCancelTtlSecs(): Promise<void> {
-  // cancelTtlSecs must surface as the `cancel_ttl_secs` query param so
-  // the server auto-cancels (destroys) the PTY run after that idle window.
-  const fetch = new FakeFetch();
-  fetch.addJson(
-    (method, url) => method === "POST" && url === "https://test.invalid/api/v1/vms/vm_1/sessions",
-    200,
-    { session_id: "sess_1", vm_id: "vm_1", state: "idle", cwd: "/home/user", env: {} },
-  );
-  let openedUrl = "";
-  const factory: PtyWebSocketFactory = (url) => {
-    openedUrl = url;
-    return new FakeWebSocket();
-  };
-  await client(fetch).vm("vm_1").connectPty({
-    cols: 80,
-    rows: 24,
-    cancelTtlSecs: 600,
-    useTicket: false,
-    webSocketFactory: factory,
-  });
-  assert.ok(
-    openedUrl.includes("cancel_ttl_secs=600"),
-    `expected cancel_ttl_secs=600 in PTY url, got: ${openedUrl}`,
-  );
-  // A zero/negative ttl must be omitted (no auto-cancel), not sent as 0.
-  let openedUrl2 = "";
-  const factory2: PtyWebSocketFactory = (url) => {
-    openedUrl2 = url;
-    return new FakeWebSocket();
-  };
-  await client(fetch).vm("vm_1").connectPty({
-    sessionId: "sess_1",
-    cancelTtlSecs: 0,
-    useTicket: false,
-    webSocketFactory: factory2,
-  });
-  assert.ok(
-    !openedUrl2.includes("cancel_ttl_secs"),
-    `cancel_ttl_secs must be omitted when <= 0, got: ${openedUrl2}`,
-  );
-}
-
 async function testConnectPtyDeliversDataAndCloseEvents(): Promise<void> {
   // The PtyConnection must surface server→client bytes via onData and the
   // socket close (code/reason) via onClose.
@@ -1598,7 +1697,6 @@ async function testUtf8WireStillYieldsBothForms(): Promise<void> {
 
 await testConnectPtyCreatesSessionAndUsesBearerHeader();
 await testConnectPtyUsesTicketForBrowserWebSocket();
-await testConnectPtyPassesCancelTtlSecs();
 await testConnectPtyDeliversDataAndCloseEvents();
 testSurfaceStubClassificationUsesStructuredErrorCodes();
 await testRetryOnRetryableStatusThenSucceeds();
@@ -1608,6 +1706,8 @@ await testGetRetriesNetworkFailure();
 await testKeyedRunDoesNotRetryAmbiguousNetworkFailure();
 await testMutationDoesNotRetryServerUnknownOutcome();
 await testSyncWriteDoesNotRetryAmbiguousNetworkFailure();
+await testSyncSecretWriteSetsWireFlag();
+await testRestart();
 await testGetAndSetPolicies();
 await testCreateFilesystem();
 await testCancelRun();
@@ -1720,6 +1820,34 @@ async function testQueueingWindowDrainsThenSurfacesUnavailable(): Promise<void> 
   assert.deepEqual(sent, [3, 2, 1]);
   assert.ok(elapsed >= 2_000 && elapsed < 5_000, `waited ${elapsed}ms`);
 }
+
+async function test409IsRetriedOnlyWithAHintAndNoStartedWork(): Promise<void> {
+  const runs = (m: string, u: string) => m === "POST" && u.includes("/runs");
+  for (const [hint, work, sent] of [[0, "not_started", 2], [0, undefined, 1], [undefined, "not_started", 1]] as const) {
+    const error = {
+      ...unavailableBody(0).error,
+      code: "resource_busy",
+      details: { resource: "vm" },
+      retry_after_seconds: hint,
+      recovery: work && { work },
+    };
+    const fetchImpl = new FakeFetch();
+    for (let i = 0; i < sent; i++) fetchImpl.addJson(runs, 409, { error });
+    const client = new Arker({
+      apiKey: "k",
+      baseUrl: "http://x",
+      fetch: fetchImpl.fetch,
+      retry: { attempts: 2, baseDelayMs: 1, jitterMs: 0 },
+    });
+    await assert.rejects(
+      client.vm("vm-1").run("true"),
+      (e: unknown) => e instanceof ArkerError && e.status === 409 && e.code === "resource_busy",
+    );
+    assert.equal(fetchImpl.calls.length, sent);
+  }
+}
+
+await test409IsRetriedOnlyWithAHintAndNoStartedWork();
 
 async function testQueueingTimeoutRespectsRetryFalse(): Promise<void> {
   // retry: false = exactly one request, window or not.
@@ -1862,6 +1990,142 @@ async function testSyncDirUploadErrorsStopExtraction(): Promise<void> {
 
 await testSyncDirUploadsThenExtracts();
 await testSyncDirUploadErrorsStopExtraction();
+
+// ── syncDir on Windows VMs ───────────────────────────────────────────
+// A Windows-absolute remote path keeps its shape, stages in the guest's own
+// Temp directory, and extracts with the guest's tar.exe through PowerShell,
+// which cmd.exe passes through untouched because the script is base64.
+
+/** The exact PowerShell script a Windows extract must run. */
+function expectedWindowsExtractScript(quotedTar: string, quotedRoot: string): string {
+  return [
+    "$ProgressPreference='SilentlyContinue'",
+    `try { [void][IO.Directory]::CreateDirectory(${quotedRoot}) } ` +
+      "catch { [Console]::Error.WriteLine($_); exit 1 }",
+    `tar.exe -xpf ${quotedTar} -C ${quotedRoot}`,
+    "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+    `Remove-Item -LiteralPath ${quotedTar} -Force -ErrorAction Stop`,
+  ].join("; ");
+}
+
+async function checkSyncDirWindowsExtract(
+  remoteDir: string,
+  remoteRoot: string,
+  quotedRoot: string,
+): Promise<void> {
+  const { dir, fetch, cleanup } = await syncDirFixture(1);
+  try {
+    acceptSyncArchive(fetch);
+    await client(fetch).vm("vm_1").syncDir(dir, remoteDir);
+
+    assert.equal(JSON.parse(fetch.calls[0]!.body!).path, remoteRoot, "manifest path keeps its Windows shape");
+    const write = JSON.parse(fetch.calls[1]!.body!);
+    const remoteTar: string = write.writes[0].path;
+    assert.ok(remoteTar.startsWith("C:\\Windows\\Temp\\.arker-sync-"), "must stage in Windows Temp");
+
+    const command = JSON.parse(fetch.calls[2]!.body!).command;
+    const prefix = "powershell.exe -NoProfile -NonInteractive -EncodedCommand ";
+    assert.ok(command.startsWith(prefix), "must run through PowerShell -EncodedCommand");
+    const script = Buffer.from(command.slice(prefix.length), "base64").toString("utf16le");
+    assert.equal(script, expectedWindowsExtractScript("'" + remoteTar + "'", quotedRoot));
+  } finally { cleanup(); }
+}
+
+async function testSyncDirWindowsStagesAndExtractsWithTarExe(): Promise<void> {
+  await checkSyncDirWindowsExtract(
+    "C:\\Windows\\Temp\\app\\",
+    "C:\\Windows\\Temp\\app",
+    "'C:\\Windows\\Temp\\app'",
+  );
+}
+
+async function testSyncDirWindowsExtractsIntoAPathWithAnApostrophe(): Promise<void> {
+  await checkSyncDirWindowsExtract(
+    "C:\\Windows\\Temp\\it's\\",
+    "C:\\Windows\\Temp\\it's",
+    "'C:\\Windows\\Temp\\it''s'",
+  );
+}
+
+async function testSyncDirWindowsExtractsIntoAPathWithATypographicApostrophe(): Promise<void> {
+  await checkSyncDirWindowsExtract(
+    "C:\\Windows\\Temp\\Bob\u2019s\\",
+    "C:\\Windows\\Temp\\Bob\u2019s",
+    "'C:\\Windows\\Temp\\Bob\u2019\u2019s'",
+  );
+}
+
+async function testSyncDirWindowsKeepsADriveRootsSeparator(): Promise<void> {
+  await checkSyncDirWindowsExtract("C:\\", "C:\\", "'C:\\'");
+  await checkSyncDirWindowsExtract("D:/", "D:\\", "'D:\\'");
+}
+
+async function testSyncDirWindowsComparesOnlyContent(): Promise<void> {
+  await withCacheDir(async () => {
+    const dir = fs.mkdtempSync(nodePath.join(os.tmpdir(), "syncdir-winmode-"));
+    const executable = nodePath.join(dir, "run.sh");
+    fs.writeFileSync(executable, "#!/bin/sh\n");
+    fs.chmodSync(executable, 0o755);
+    const readonly = nodePath.join(dir, "notes.txt");
+    fs.writeFileSync(readonly, "notes\n");
+    fs.chmodSync(readonly, 0o444);
+    fs.writeFileSync(nodePath.join(dir, "data.txt"), "new\n");
+    const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+    const fetch = new FakeFetch();
+    fetch.addJson((m, url) => m === "POST" && url.endsWith("/sync"), 200, {
+      ok: true, op: "manifest",
+      entries: [
+        { path: "data.txt", hash: hash("old\n"), mode: 0o644 },
+        { path: "notes.txt", hash: hash("notes\n"), mode: 0o644 },
+        { path: "run.sh", hash: hash("#!/bin/sh\n"), mode: 0o644 },
+      ],
+      truncated: false,
+    });
+    acceptSyncArchive(fetch);
+    try {
+      // A Windows guest keeps no POSIX permission bits, so only content is
+      // compared: the 0o755 and 0o444 files match their 0o644 entries and are
+      // skipped, while the changed hash is sent.
+      const result = await client(fetch).vm("vm_1").syncDir(dir, "C:\\app");
+      assert.equal(result.sent, 1);
+      assert.equal(result.skipped, 2);
+      const write = fetch.calls.find(
+        (c) => c.url.endsWith("/sync") && (c.body ?? "").includes('"op":"write"'),
+      );
+      assert.ok(write, "syncDir must upload the changed file");
+      const entry = JSON.parse(write!.body!).writes[0];
+      const tarball = (await import("node:zlib")).gunzipSync(Buffer.from(entry.content, "base64")).toString("latin1");
+      assert.ok(tarball.includes("data.txt"), "the changed file must be sent");
+      assert.ok(!tarball.includes("notes.txt") && !tarball.includes("run.sh"), "unchanged files must be skipped");
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+}
+
+async function testSyncDirLinuxCommandIsUnchanged(): Promise<void> {
+  const { dir, fetch, cleanup } = await syncDirFixture(1);
+  try {
+    acceptSyncArchive(fetch);
+    const vm = client(fetch).vm("vm_1");
+    (vm as unknown as { shouldCompress: () => Promise<boolean> }).shouldCompress = async () => false;
+    await vm.syncDir(dir, "/home/user/p/");
+
+    assert.equal(JSON.parse(fetch.calls[0]!.body!).path, "/home/user/p");
+    const write = JSON.parse(fetch.calls[1]!.body!);
+    const remoteTar: string = write.writes[0].path;
+    assert.match(remoteTar, /^\/tmp\/\.arker-sync-[0-9A-Z]{26}\.tar$/);
+    assert.equal(
+      JSON.parse(fetch.calls[2]!.body!).command,
+      `set -e; mkdir -p '/home/user/p'; tar -xpf '${remoteTar}' -C '/home/user/p'; rm -f '${remoteTar}'`,
+    );
+  } finally { cleanup(); }
+}
+
+await testSyncDirWindowsStagesAndExtractsWithTarExe();
+await testSyncDirWindowsExtractsIntoAPathWithAnApostrophe();
+await testSyncDirWindowsExtractsIntoAPathWithATypographicApostrophe();
+await testSyncDirWindowsKeepsADriveRootsSeparator();
+await testSyncDirWindowsComparesOnlyContent();
+await testSyncDirLinuxCommandIsUnchanged();
 
 // ── syncDir assumeEmpty ──────────────────────────────────────────────
 // A known-empty destination does not need a remote manifest request.
@@ -2935,6 +3199,43 @@ async function testAFailedDockerfileBuildDeletesTheVm(): Promise<void> {
   );
 }
 
+async function testAFailedBuildWarnsWithTheVmIdWhenCleanupNeverSucceeds(): Promise<void> {
+  const fetch = new FakeFetch();
+  fetch.addJson(
+    (method, url) => method === "POST" && url === "https://test.invalid/api/v1/fork",
+    200,
+    { vm_id: "vm_left", owner_org_id: "o", created_at: "now", public: false, state: "idle", sessions: [] },
+  );
+  fetch.addJson(
+    (method, url) => method === "POST" && url === "https://test.invalid/api/v1/vms/vm_left/runs",
+    200,
+    { stdout: "", stdout_encoding: "utf-8", stderr: "nope", stderr_encoding: "utf-8", exit_code: 1 },
+  );
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    fetch.addJson(
+      (method, url) => method === "DELETE" && url === "https://test.invalid/api/v1/vms/vm_left",
+      503,
+      { error: { code: "unavailable", message: "service temporarily unavailable" } },
+    );
+  }
+  const warnings: string[] = [];
+  const onWarning = (warning: Error) => warnings.push(warning.message);
+  process.on("warning", onWarning);
+  try {
+    await withFakeClock(() =>
+      assert.rejects(() => client(fetch).fork({ dockerfile: "FROM ubuntu\nRUN boom\n" }), BuildError),
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+  } finally {
+    process.off("warning", onWarning);
+  }
+
+  assert.ok(warnings.some((message) => message.includes("vm_left")), "a VM the build could not delete must be named");
+}
+
+testVmEndpointCasesSharedByEverySdk();
+await testForkThroughTheControlPlaneAddressesTheVmRegion();
+await testRequestsNameTheSdkAndItsPackageVersion();
 testDockerfileParsingBasics();
 testDockerfileRefusalsAreNamed();
 testDockerfileShell();
@@ -2947,3 +3248,74 @@ await testBuildStepsInheritTheForkQueueingWindow();
 await testBuildStepsOmitTheWindowWhenTheForkHadNone();
 await testForkDockerfileGivesBuildStepsTheQueueingWindow();
 await testAFailedDockerfileBuildDeletesTheVm();
+
+type RunResultFixture = {
+  name: string;
+  options: Record<string, unknown>;
+  responses: Array<{ method: string; path: string; body: unknown }>;
+  expect: Record<string, unknown>;
+};
+
+const RUN_RESULT_FIELDS: Record<string, string> = {
+  type: "type",
+  run_id: "runId",
+  session_id: "sessionId",
+  state: "state",
+  exit_code: "exitCode",
+  stdout: "stdout",
+  stderr: "stderr",
+  fail_reason: "failReason",
+};
+
+async function testRunResultsMatchTheSharedContractFixtures(): Promise<void> {
+  const fixtures = JSON.parse(
+    fs.readFileSync(new URL("../../tests/contract-fixtures/run-results.json", import.meta.url), "utf8"),
+  ) as { cases: RunResultFixture[] };
+  for (const fixture of fixtures.cases) {
+    const fetch = new FakeFetch();
+    for (const response of fixture.responses) {
+      fetch.addJson(
+        (method, url) => method === response.method && url.endsWith(response.path),
+        200,
+        response.body,
+      );
+    }
+    const result = (await client(fetch).vm("vm_1").run("true", fixture.options)) as unknown as Record<string, unknown>;
+    const actual = Object.fromEntries(
+      Object.keys(fixture.expect).map((field) => [field, result[RUN_RESULT_FIELDS[field]!]]),
+    );
+    assert.deepEqual(actual, fixture.expect, fixture.name);
+    assert.equal(fetch.calls.length, fixture.responses.length, `${fixture.name}: every recorded response is consumed`);
+  }
+}
+
+async function testRetryHintIsHonouredOnAnUnvalidatedErrorBody(): Promise<void> {
+  // A code this SDK's schema does not know yet still carries the hint.
+  const fetchImpl = new FakeFetch();
+  const getVm = (m: string, u: string) => m === "GET" && u.endsWith("/v1/vms/vm-1");
+  fetchImpl.addJson(getVm, 503, { error: { code: "unavailable", message: "busy", retry_after_seconds: 1 } });
+  fetchImpl.addJson(getVm, 200, { vm_id: "vm-1", state: "running" });
+  const arker = new Arker({
+    apiKey: "k",
+    baseUrl: "http://x",
+    fetch: fetchImpl.fetch,
+    retry: { attempts: 2, baseDelayMs: 1, jitterMs: 0 },
+  });
+  const started = Date.now();
+  await arker.getVm("vm-1");
+  assert.ok(Date.now() - started >= 950, "the one-second hint must drive the sleep");
+}
+
+async function testNonObjectSuccessBodyIsRejected(): Promise<void> {
+  const fetch = new FakeFetch();
+  fetch.addJson((m, u) => m === "GET" && u.endsWith("/v1/vms/vm-1"), 200, ["not", "an", "object"]);
+  await assert.rejects(
+    client(fetch).getVm("vm-1"),
+    (error: unknown) => error instanceof ArkerError && error.code === "internal" && error.status === 200,
+  );
+}
+
+await testRunResultsMatchTheSharedContractFixtures();
+await testRetryHintIsHonouredOnAnUnvalidatedErrorBody();
+await testNonObjectSuccessBodyIsRejected();
+await testAFailedBuildWarnsWithTheVmIdWhenCleanupNeverSucceeds();

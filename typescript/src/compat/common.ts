@@ -3,7 +3,6 @@ import type { CommandResult, RunCommandOptions, SandboxInterface } from "compute
 export type UniversalSandbox = SandboxInterface;
 
 export interface CreateOptions {
-  timeout?: number;
   timeoutMs?: number;
 }
 
@@ -85,13 +84,6 @@ export function assertSupportedObjectKeys(
         `${supportedKeys.length > 0 ? formatKeys([...supportedKeys]) : "(none)"}.`,
     );
   }
-}
-
-export function resolveTimeout(opts?: CreateOptions): number | undefined {
-  if (opts?.timeout !== undefined && opts.timeoutMs !== undefined && opts.timeout !== opts.timeoutMs) {
-    throw new Error("Received both 'timeout' and 'timeoutMs' with different values. Use one timeout value.");
-  }
-  return opts?.timeoutMs ?? opts?.timeout;
 }
 
 export function isStringRecord(value: unknown): value is Record<string, string> {

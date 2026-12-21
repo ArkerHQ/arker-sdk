@@ -160,6 +160,9 @@ async function testE2BSurface(): Promise<void> {
     assertArkerFirst(fake.captured(), "e2b");
     assert.deepEqual(fake.createCalls[0], { templateId: "catalog-template", timeout: 123 });
     assert.equal(sandbox.sandboxId, "e2b-box");
+    // Like E2B, no timeout means 300 seconds.
+    await E2BSandbox.create();
+    assert.deepEqual(fake.createCalls[1], { timeout: 300_000 });
 
     const command = await sandbox.commands.run("printf e2b");
     assert.deepEqual(command, {
@@ -311,11 +314,20 @@ async function testInternalArkerProvider(): Promise<void> {
     retry: false,
   });
 
-  const sandbox = await provider.sandbox.create({ templateId: "catalog-template", name: "created" });
+  await assert.rejects(
+    () => provider.sandbox.create({ templateId: "catalog-template", envs: { A: "B" } }),
+    /cannot apply create option\(s\): envs/,
+  );
+  assert.equal(fetch.calls.length, 0);
+
+  const sandbox = await provider.sandbox.create({ templateId: "catalog-template", name: "created", timeout: 60_500 });
   assert.equal(provider.name, "arker");
   assert.equal(sandbox.sandboxId, "vm_created");
-  assert.equal((JSON.parse(fetch.calls[0]!.body!) as Record<string, unknown>).source_vm_name, "catalog-template");
-  assert.equal((JSON.parse(fetch.calls[0]!.body!) as Record<string, unknown>).name, "created");
+  assert.deepEqual(JSON.parse(fetch.calls[0]!.body!), {
+    source_vm_name: "catalog-template",
+    name: "created",
+    policies: { rules: { "sandbox-timeout": { type: "schedule", after_created: 61, action: "delete" } } },
+  });
 
   const missing = await provider.sandbox.getById("missing");
   assert.equal(missing, null);
@@ -325,19 +337,58 @@ async function testInternalArkerProvider(): Promise<void> {
   assert.equal(runBody.timeout, 2);
 }
 
-async function testInternalArkerProviderRequiresSource(): Promise<void> {
+async function testInternalArkerProviderDefaultsToAwsUsEast1(): Promise<void> {
+  const names = ["ARKER_BASE_URL", "ARKER_PROVIDER", "ARKER_REGION"] as const;
+  const previous = names.map((name) => process.env[name]);
+  for (const name of names) delete process.env[name];
+  const fetch = new FakeFetch();
+  fetch.addJson((method, url) => method === "POST" && url === "https://aws-us-east-1.arker.ai/api/v1/fork", 200, {
+    vm_id: "vm_placed",
+    owner_org_id: "owner",
+    created_at: "2026-01-01T00:00:00Z",
+    public: false,
+    state: "idle",
+    sessions: [],
+    tunnels: [],
+  });
+  const provider = createArkerComputeProvider({ apiKey: "ark-key", retry: false, fetch: fetch.fetch });
+
+  try {
+    await provider.sandbox.create({ templateId: "ubuntu-small" });
+    assert.equal(fetch.calls[0]!.url, "https://aws-us-east-1.arker.ai/api/v1/fork");
+  } finally {
+    names.forEach((name, index) => {
+      if (previous[index] === undefined) delete process.env[name];
+      else process.env[name] = previous[index];
+    });
+  }
+}
+
+async function testInternalArkerProviderDefaultsToUbuntuSmall(): Promise<void> {
   const previousSource = process.env.ARKER_SOURCE;
   const previousSourceVm = process.env.ARKER_SOURCE_VM;
   delete process.env.ARKER_SOURCE;
   delete process.env.ARKER_SOURCE_VM;
+  const fetch = new FakeFetch();
+  fetch.addJson((method, url) => method === "POST" && url === "https://arker.invalid/api/v1/fork", 200, {
+    vm_id: "vm_default",
+    owner_org_id: "owner",
+    created_at: "2026-01-01T00:00:00Z",
+    public: false,
+    state: "idle",
+    sessions: [],
+    tunnels: [],
+  });
   const provider = createArkerComputeProvider({
     apiKey: "ark-key",
     baseUrl: "https://arker.invalid/api",
     retry: false,
+    fetch: fetch.fetch,
   });
 
   try {
-    await assert.rejects(() => provider.sandbox.create(), /Arker source is required/);
+    await provider.sandbox.create();
+    assert.equal(JSON.parse(fetch.calls[0]!.body!).source_vm_name, "ubuntu-small");
   } finally {
     if (previousSource === undefined) delete process.env.ARKER_SOURCE;
     else process.env.ARKER_SOURCE = previousSource;
@@ -351,6 +402,7 @@ await testDaytonaGetNotFound();
 await testE2BSurface();
 await testModalSurface();
 await testInternalArkerProvider();
-await testInternalArkerProviderRequiresSource();
+await testInternalArkerProviderDefaultsToUbuntuSmall();
+await testInternalArkerProviderDefaultsToAwsUsEast1();
 
 console.log("PASS compat");
