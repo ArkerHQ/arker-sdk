@@ -21,6 +21,8 @@ test('stays linear on a long run of slashes', () => {
   assert.equal(trimTrailingSlashes(evil), evil);
   assert.equal(trimSlashes(evil), 'x');
   assert.equal(trimTrailingSlashes('a' + '/'.repeat(200_000)), 'a');
+  assert.equal(trimTrailingSlashes('C:' + '\\/'.repeat(100_000) + 'x', true), 'C:' + '\\/'.repeat(100_000) + 'x');
+  assert.equal(trimTrailingSlashes('C:\\a' + '\\/'.repeat(100_000), true), 'C:\\a');
   assert.ok(performance.now() - start < 250, 'slash trimming took too long');
 });
 
