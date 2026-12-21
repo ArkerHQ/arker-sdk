@@ -201,6 +201,8 @@ func TestForkIsIdempotentUnderOneKey(t *testing.T) {
 func TestVMLifecycle(t *testing.T) {
 	h := setup(t)
 	ctx := budget(t, forkBudget)
+	// A listing's first page need not hold the newest VMs, so list only recent ones.
+	since := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
 	vm := h.fork(t, ctx)
 
 	if err := vm.Refresh(ctx); err != nil {
@@ -215,7 +217,7 @@ func TestVMLifecycle(t *testing.T) {
 		t.Fatalf("get: found=%v err=%v", found, err)
 	}
 
-	list, err := h.client.ListVMs(ctx, arker.ListVMsOptions{Limit: 50})
+	list, err := h.client.ListVMs(ctx, arker.ListVMsOptions{Limit: 50, CreatedAfter: since})
 	if err != nil {
 		t.Fatalf("list vms: %v", err)
 	}
@@ -516,6 +518,43 @@ func TestPolicies(t *testing.T) {
 }
 
 // ── File transfer ───────────────────────────────────────────────────────
+
+func TestMetadataAndRestart(t *testing.T) {
+	h := setup(t)
+	ctx := budget(t, forkBudget)
+	tag := unique("run")
+	keep, drop := "keep", "drop"
+	vm, err := h.client.Fork(ctx, arker.ForkRequest{
+		SourceVMName: h.golden,
+		Metadata:     map[string]*string{"run": &tag, "suite": &keep, "stage": &drop},
+	})
+	if err != nil {
+		t.Fatalf("fork with metadata: %v", err)
+	}
+	h.own(vm)
+	if got := vm.Info.Metadata; got["run"] != tag || got["suite"] != keep || got["stage"] != drop {
+		t.Fatalf("fork metadata is %v", got)
+	}
+
+	updated, err := vm.Update(ctx, arker.UpdateRequest{Metadata: map[string]*string{"stage": nil, "suite": &drop}})
+	if err != nil {
+		t.Fatalf("update metadata: %v", err)
+	}
+	if got := updated.Metadata; len(got) != 2 || got["run"] != tag || got["suite"] != drop {
+		t.Fatalf("metadata after update is %v, want run and suite=drop", got)
+	}
+
+	if err := vm.WriteFile(ctx, "/home/user/before-restart.txt", []byte("disk\n")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if err := vm.Restart(ctx); err != nil {
+		t.Fatalf("restart: %v", err)
+	}
+	got, err := vm.ReadFile(ctx, "/home/user/before-restart.txt")
+	if err != nil || string(got) != "disk\n" {
+		t.Fatalf("file after restart: %q, %v", got, err)
+	}
+}
 
 func TestFileReadWrite(t *testing.T) {
 	h := setup(t)
