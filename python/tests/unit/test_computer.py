@@ -3516,20 +3516,16 @@ def test_update_sets_and_clears_autoscaling_rules() -> None:
             "state": "idle",
             "sessions": [],
             "resources": {"vcpu": 2, "memory_mib": 4096},
-            "resources_autoscaling": {"vcpu": {"min": 1, "max": 3, "target_utilization": 0.6}},
+            "resources_autoscaling": {"vcpu": {"min": 1, "max": 3}},
             "network": {},
         },
     )
 
     with use_transport(t):
-        result = (
-            client()
-            .vm("vm_1")
-            .update(resources_autoscaling={"vcpu": {"min": 1, "max": 3, "target_utilization": 0.6}, "memory_mib": None})
-        )
+        result = client().vm("vm_1").update(resources_autoscaling={"vcpu": {"min": 1, "max": 3}, "memory_mib": None})
 
     assert json.loads(t.calls[0]["body"]) == {
-        "resources_autoscaling": {"vcpu": {"min": 1, "max": 3, "target_utilization": 0.6}, "memory_mib": None}
+        "resources_autoscaling": {"vcpu": {"min": 1, "max": 3}, "memory_mib": None}
     }
     assert result.resources_autoscaling.vcpu.max == 3
 

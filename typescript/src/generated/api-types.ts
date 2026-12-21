@@ -246,7 +246,7 @@ export interface paths {
         put?: never;
         /**
          * Run a command
-         * @description Run a command. Set `time_to_background` to `0` to return a pollable run immediately after successful dispatch. A positive value bounds the synchronous wait, and omission uses the default window. A run that is still executing when the response is sent returns **202 Accepted** with a `run_id`; only a run that finished returns 200. Control requests do not accept `time_to_background`. `timeout` is the separate execution and kill bound. The request body is limited to 4 MiB (4194304 bytes) and a larger one returns 413. Write files with `sync` instead of embedding their content in `command`.
+         * @description Run a command. Set `time_to_background` to `0` to return a pollable run immediately after successful dispatch. A positive value bounds the synchronous wait, and omission uses the default window. A run that is still executing when the response is sent returns **202 Accepted** with a `run_id`; only a run that finished returns 200. If the run is cancelled before the response is sent, by a cancel or because its session or VM is deleted or its VM is restarted, the request returns 409 `conflict` on the `run`, with its id in `recovery`. The request that cancelled it still succeeds. Control requests do not accept `time_to_background`. `timeout` is the separate execution and kill bound. The request body is limited to 4 MiB (4194304 bytes) and a larger one returns 413. Write files with `sync` instead of embedding their content in `command`.
          */
         post: operations["createRun"];
         delete?: never;
@@ -557,7 +557,7 @@ export interface paths {
         put?: never;
         /**
          * Create a pool
-         * @description Create a pool accessible through the regional endpoint used to invoke this operation. A `managed` pool starts `running`; a `byoc` or `self_hosted` pool starts `creating`. Requires an admin API key not limited to a VM or pool. Returns 404 when pools are not enabled for the organization. `self_hosted` pools may be unavailable, and creating one then returns 422 `unsupported_operation`. Returns 429 `quota_exceeded` when the organization already has as many pools in the region as its `pools` quota allows, or when a `managed` pool would take the organization's `managed` pools in the region past its `vcpus`, `ram_mib` or `disk_mib` quota.
+         * @description Create a pool accessible through the regional endpoint used to invoke this operation. A `managed` pool starts `running`; a `byoc` or `self_hosted` pool starts `creating`. Requires an admin API key not limited to a VM or pool. Returns 404 when pools are not enabled for the organization. `self_hosted` pools may be unavailable to the organization or in the region, and creating one then returns 422 `unsupported_operation`. Returns 429 `quota_exceeded` when the organization already has as many pools in the region as its `pools` quota allows, or when a `managed` pool would take the organization's `managed` pools in the region past its `vcpus`, `ram_mib` or `disk_mib` quota.
          */
         post: operations["createPool"];
         delete?: never;
@@ -638,10 +638,35 @@ export interface paths {
         get?: never;
         /**
          * Join a pool or heartbeat
-         * @description Join the pool, or keep the worker in it. The first worker of a `self_hosted` pool sets its platform; the heartbeat's `platform` must be the pool's and its `kind` one the pool takes; a worker id that has left the pool is refused with 410 `expired`, and the machine joins again under a new worker id. Authenticate with an API key limited to this pool. A worker id the pool has not seen gets 429 `quota_exceeded` while the pool has as many workers as its `pool_workers` quota allows; it joins once another leaves.
+         * @description Join the pool, or keep the worker in it. The first worker of a `self_hosted` pool sets its platform; the heartbeat's `platform` must be the pool's and its `kind` one the pool takes; a worker id that has left the pool is refused with 410 `expired`, and the machine rejoins with a new worker id and a new key. Use a distinct API key limited to this pool for each worker. When worker binding is enabled, the first enrollment permanently pairs the key id and worker id. A worker id the pool has not seen gets 429 `quota_exceeded` while the pool has as many workers as its `pool_workers` quota allows; it joins once another leaves. A `self_hosted` pool's worker in a region that does not offer self-hosted pools gets 422 `unsupported_operation`, and a `creating` pool's `reason` says why.
          */
         put: operations["heartbeatWorker"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pools/{pool_id}/workers/{worker_id}/retire": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Pool identifier returned as `pool_id`. */
+                pool_id: components["parameters"]["PoolId"];
+                /** @description Worker identifier: a ULID the worker generates once and keeps. */
+                worker_id: components["parameters"]["WorkerId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Retire a pool worker
+         * @description Requires an organization administrator with an unrestricted credential. For self-hosted pools, revoke_all_pool_keys must be true. This withdraws shared credentials for all workers in the pool and interrupts peers until they have new keys. For BYOC, set it to false to retire only this host. Previously issued storage grants can remain valid after the response.
+         */
+        post: operations["retirePoolWorker"];
         delete?: never;
         options?: never;
         head?: never;
@@ -963,7 +988,7 @@ export interface components {
          */
         SessionState: "idle" | "pending" | "running";
         /**
-         * @description Lifecycle state for a run. `pending` means the run was accepted but is not running: it has not started yet because an earlier run on the same session is still in flight, or its VM is suspended and it continues when the VM starts. It is not terminal, and a client should keep polling. `running` means the command is in progress. `completed` means the command finished; `exit_code` reports its result. `failed` means the service could not start or finish the command, with a client-safe explanation in `fail_reason`. `cancelled` means the client cancelled the run.
+         * @description Lifecycle state for a run. `pending` means the run was accepted but is not running: it has not started yet because an earlier run on the same session is still in flight, or its VM is suspended and it continues when the VM starts. It is not terminal, and a client should keep polling. `running` means the command is in progress. `completed` means the command finished; `exit_code` reports its result. `failed` means the service could not start or finish the command, with a client-safe explanation in `fail_reason`. `cancelled` means the run was cancelled before it finished. A cancel request does that, and so do other requests and events, such as a terminal attaching to its session, a delete of its session or VM, or a restart of its VM.
          * @enum {string}
          */
         RunState: "pending" | "running" | "completed" | "failed" | "cancelled";
@@ -1141,6 +1166,8 @@ export interface components {
             dockerfile?: string | null;
             /** @description Request nested virtualization for a VM forked from `image`, including access to `/dev/kvm` inside the guest. Omit this field or pass `false` to disable it. The request fails with 422 `unsupported_operation` (reason `feature_not_supported`, feature `nested_virtualization`) when the selected placement cannot provide nested virtualization, and always for a fork of a VM. */
             nestedvirt?: boolean | null;
+            /** @description Boot a VM forked from `image` with systemd as its init (PID 1), so the image's systemd units start as they would on a server. The image must be Debian or Ubuntu based: the fork installs the packages systemd needs that the image lacks, so it needs to reach the package mirrors, and it takes a second boot. It needs at least 2048 MiB of memory, which is its default when no memory is named. The fork fails with `operation_failed` (reason `image_conversion_failed`) when the image has no `apt-get` or its systemd is older than 254, and with 422 `unsupported_operation` (reason `feature_not_supported`, feature `systemd`) for a fork without a disk, with outbound `policies` (the install reaches the package mirrors before policies apply), on a placement that cannot boot it, and always for a fork of a VM. Omit it or pass `false` for the default init. */
+            systemd?: boolean | null;
             /**
              * @deprecated
              * @description Organization ID that owns `source_vm_name`. Supported for existing integrations and scheduled for removal in a later API version; use `source_org_name` for new integrations. Cannot be combined with `source_org_name`.
@@ -1301,7 +1328,7 @@ export interface components {
             min_vcpus?: number | null;
             /** @description Hard memory ceiling (MiB) a fork can hotplug up to. */
             max_memory_mib?: number | null;
-            /** @description Non-hotpluggable base memory (MiB). */
+            /** @description Smallest memory the VM accepts (MiB). For a fixed-shape VM this is its current memory. */
             min_memory_mib?: number | null;
             /** @description GPU sizing bounds for each GPU platform this VM can be forked onto; absent when it has no GPU platform. A base VM is GPU-agnostic and may be offered on several GPUs at once, so this is a list - clients pick the entry matching the platform they intend to request. */
             gpu_platforms?: components["schemas"]["GpuPlatformLimits"][] | null;
@@ -1409,7 +1436,7 @@ export interface components {
             session_id?: string | null;
             /** @description The run's own id. Present for executed runs; absent for operation acks (signal) with no run record. */
             run_id?: string | null;
-            /** @description Lifecycle state - "completed" when the command finished, or "cancelled" when the run was cancelled before it finished. A cancelled run reports the output recorded before the cancellation and a null `exit_code`. Read this (not the variant) for completion, uniformly with the run-status (`Run`) shape. */
+            /** @description Lifecycle state - "completed" when the command finished. A request whose run is cancelled before its response is sent, by a cancel, a delete of its session or VM, or a restart of its VM, is answered 409 `conflict` instead. Read this (not the variant) for completion, uniformly with the run-status (`Run`) shape. */
             state?: string;
             /** @description Standard output produced by the command. */
             stdout: string;
@@ -1419,7 +1446,7 @@ export interface components {
             stderr: string;
             /** @description Encoding used for stderr. Valid UTF-8 is returned directly; arbitrary bytes are base64 encoded. */
             stderr_encoding: components["schemas"]["OutputEncoding"];
-            /** @description The command's exit status. `null` when `state` is `cancelled`. Otherwise `null` means a prompt ended the run before a command completion marker was received, so no exit status is available. This is expected for `end_symbol` and REPL commands. If it is unexpected, `stdout` can show that an interpreter from an earlier run received the command. Exit the interpreter, pass `end_symbol: "none"`, or use another session. */
+            /** @description The command's exit status. `null` means a prompt ended the run before a command completion marker was received, so no exit status is available. This is expected for `end_symbol` and REPL commands. If it is unexpected, `stdout` can show that an interpreter from an earlier run received the command. Exit the interpreter, pass `end_symbol: "none"`, or use another session. */
             exit_code: number | null;
         };
         BackgroundRunResponse: {
@@ -1938,21 +1965,17 @@ export interface components {
             /** @description Authorized SSH keys with fingerprints. Returned by GET /v1/vms/{id}; omitted from list responses when empty. */
             ssh_public_keys?: components["schemas"]["SshPublicKeyInfo"][];
         };
-        /** @description Adjusts resource allocation to try to maintain the target utilization. */
+        /** @description Bounds for a resource. A VM with a vCPU rule runs with `max` vCPUs and is guaranteed `min` vCPUs' worth of host CPU on average when the host is busy. */
         AutoscalingRule: {
-            /** @description Smallest permitted allocation, in vCPUs or MiB for the selected resource. */
+            /** @description Smallest permitted allocation, in vCPUs or MiB for the selected resource. For vCPU, the host CPU, in vCPUs, that the VM is guaranteed on average when the host is busy. */
             min: number;
-            /** @description Largest permitted allocation, in vCPUs or MiB for the selected resource. */
+            /** @description Largest permitted allocation, in vCPUs or MiB for the selected resource. For vCPU, the vCPUs the guest sees: at most 8 times the minimum and at most the VM's `max_vcpus`. */
             max: number;
-            /** @description Desired fraction of the allocated resource in use, greater than zero and at most one. */
-            target_utilization: number;
         };
-        /** @description Adjusts resource allocation to try to maintain the target utilization. */
+        /** @description A disk rule can only grow the disk, up to its maximum. */
         DiskAutoscalingRule: {
             /** @description Largest permitted root disk size in MiB. */
             max: number;
-            /** @description Desired fraction of the allocated resource in use, greater than zero and at most one. */
-            target_utilization: number;
         };
         /** @description Autoscaling rules for CPU, memory and disk. A fork inherits the source VM’s rule for each resource omitted from the request. */
         ResourcesAutoscaling: {
@@ -1960,7 +1983,7 @@ export interface components {
             memory_mib?: components["schemas"]["AutoscalingRule"];
             disk_mib?: components["schemas"]["DiskAutoscalingRule"];
         };
-        /** @description Update named resource rules. Null removes a rule and omitted dimensions retain their settings. New bounds must fall within 50% of the allocation at the time of the request. Forks use their requested initial allocation. A patch with resources validates every supplied rule against both the existing and requested allocations before resizing. */
+        /** @description Update named resource rules. Null removes a rule and omitted dimensions retain their settings. Memory bounds must be within the VM's supported range. A disk maximum must be between the VM's current disk size and its `max_disk_mib`. A vCPU maximum can be at most 8 times its minimum. Forks use their requested initial allocation. A patch with resources validates every supplied rule against both the existing and requested allocations before resizing. */
         ResourcesAutoscalingUpdate: {
             /** @description Replacement vCPU rule. Set to null to disable it or omit it to keep the current rule. */
             vcpu?: components["schemas"]["AutoscalingRule"] | null;
@@ -1976,7 +1999,7 @@ export interface components {
             metadata?: components["schemas"]["VmMetadataUpdate"];
             /** @description Make the VM immutable. Only `true` is accepted, and it must be the only field in its request: an immutable VM cannot be made mutable again. An immutable VM can be viewed, listed, forked, and deleted, and every request that would change it or start it is refused. A running VM is refused with `resource_busy`; retry once it is idle. Repeating the request for an immutable VM changes nothing. */
             immutable?: boolean;
-            /** @description CPU, memory, and disk configuration. */
+            /** @description CPU, memory, and disk configuration. A requested memory_mib must be within the memory autoscaling rule's inclusive bounds unless this PATCH changes the rule to allow it or removes it. */
             resources?: components["schemas"]["ResourcesInput"] | null;
             /** @description A change to the VM's authorized SSH keys, by key id. Omit it to leave the keys unchanged. The deprecated list form replaces every key; an empty list removes them all. */
             ssh_public_keys?: components["schemas"]["SshKeysUpdate"] | string[];
@@ -2055,7 +2078,7 @@ export interface components {
          * @description Exact operationId values declared by this API. Refresh this enum when operations are added or removed.
          * @enum {string}
          */
-        OpenApiOperationId: "health" | "listRegions" | "whoami" | "fork" | "listVms" | "listOrgRuns" | "getVm" | "deleteVm" | "patchVm" | "restartVm" | "getVmMetrics" | "getVmPolicies" | "putVmPolicies" | "createRun" | "listRuns" | "getRun" | "cancelRun" | "listSessions" | "createSession" | "getSession" | "patchSession" | "deleteSession" | "attachSessionPty" | "mintSessionPtyTicket" | "createMount" | "listMounts" | "deleteMount" | "sync" | "listFilesystems" | "createFilesystem" | "getFilesystem" | "deleteFilesystem" | "listPools" | "createPool" | "getPool" | "updatePool" | "deletePool" | "listPoolWorkers" | "heartbeatWorker" | "openWorkerTunnel" | "reconcileWorkerVms" | "putWorkerVm" | "reserveWorkerVmSnapshot" | "commitWorkerVmSnapshot" | "renewWorkerVmSnapshot" | "deleteWorkerVm" | "putWorkerRun" | "listApiKeys" | "createApiKey" | "revokeApiKey" | "listEvents";
+        OpenApiOperationId: "health" | "listRegions" | "whoami" | "fork" | "listVms" | "listOrgRuns" | "getVm" | "deleteVm" | "patchVm" | "restartVm" | "getVmMetrics" | "getVmPolicies" | "putVmPolicies" | "createRun" | "listRuns" | "getRun" | "cancelRun" | "listSessions" | "createSession" | "getSession" | "patchSession" | "deleteSession" | "attachSessionPty" | "mintSessionPtyTicket" | "createMount" | "listMounts" | "deleteMount" | "sync" | "listFilesystems" | "createFilesystem" | "getFilesystem" | "deleteFilesystem" | "listPools" | "createPool" | "getPool" | "updatePool" | "deletePool" | "listPoolWorkers" | "retirePoolWorker" | "heartbeatWorker" | "openWorkerTunnel" | "reconcileWorkerVms" | "putWorkerVm" | "reserveWorkerVmSnapshot" | "commitWorkerVmSnapshot" | "renewWorkerVmSnapshot" | "deleteWorkerVm" | "putWorkerRun" | "listApiKeys" | "createApiKey" | "revokeApiKey" | "listEvents";
         /** @enum {string} */
         HttpMethod: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS" | "CONNECT" | "TRACE";
         /**
@@ -3490,7 +3513,7 @@ export interface components {
             isolation: components["schemas"]["PoolIsolation"][];
             byoc: components["schemas"]["PoolByoc"];
         };
-        /** @description A pool of BLAST workers you run. Workers join with an API key limited to the pool. */
+        /** @description A pool of BLAST workers you run. Each worker joins with its own API key limited to the pool. */
         SelfHostedPool: {
             /**
              * Format: uuid
@@ -3632,6 +3655,14 @@ export interface components {
         ListPoolWorkersResponse: {
             /** @description Workers in the pool. */
             workers: components["schemas"]["Worker"][];
+        };
+        RetirePoolWorkerRequest: {
+            revoke_all_pool_keys: boolean;
+        };
+        RetirePoolWorkerResponse: {
+            worker_id: string;
+            pool_keys_revoked: boolean;
+            containment_pending: boolean;
         };
         /** @description A worker joins the pool in the path with its first heartbeat and stays in it until it reports `left`; a stopped worker rejoins under the same id. Fields Arker does not know are ignored, so a newer worker heartbeats to an older Arker. */
         WorkerHeartbeat: {
@@ -3969,6 +4000,8 @@ export interface components {
         VmMetricsProvisionedAvg: {
             /** @description vCPUs. */
             vcpu: number;
+            /** @description vCPUs of CPU time the VM is guaranteed while its host is busy: the `min` of its vCPU autoscaling rule, or `vcpu` when it has none. It can use up to `vcpu` when its host has CPU to spare. */
+            vcpu_guaranteed: number;
             /** @description Memory, in MiB. */
             memory_mib: number;
             /** @description Disk, in MiB. */
@@ -3978,6 +4011,8 @@ export interface components {
         VmMetricsProvisioned: {
             /** @description vCPUs. */
             vcpu: number;
+            /** @description vCPUs of CPU time the VM is guaranteed while its host is busy: the `min` of its vCPU autoscaling rule, or `vcpu` when it has none. It can use up to `vcpu` when its host has CPU to spare. */
+            vcpu_guaranteed: number;
             /** @description Memory, in MiB. */
             memory_mib: number;
             /** @description Disk, in MiB. */
@@ -4012,7 +4047,7 @@ export interface components {
          * @description What happened, as `<resource>_<verb>`. `vm_running` is a stretch a VM ran, as metered by billing; `vm_terminal_session` an SSH connection or attached terminal.
          * @enum {string}
          */
-        EventAction: "vm_fork" | "vm_run" | "vm_sync" | "vm_update" | "vm_suspend" | "vm_delete" | "vm_running" | "vm_terminal_session" | "run_signal" | "run_cancel" | "session_create" | "session_update" | "session_delete" | "mount_create" | "mount_delete" | "filesystem_create" | "filesystem_delete" | "pool_create" | "pool_update" | "pool_delete" | "ssh_key_delete" | "api_key_create" | "api_key_revoke" | "member_add" | "member_invite" | "member_invite_revoke" | "member_update" | "member_remove" | "member_sign_in" | "member_sign_out" | "member_terms_accept" | "org_create" | "org_update" | "org_quota_update" | "org_delete" | "billing_checkout" | "billing_payment_method_update" | "billing_credit_grant";
+        EventAction: "vm_fork" | "vm_run" | "vm_sync" | "vm_update" | "vm_suspend" | "vm_delete" | "vm_running" | "vm_terminal_session" | "run_signal" | "run_cancel" | "session_create" | "session_update" | "session_delete" | "mount_create" | "mount_delete" | "filesystem_create" | "filesystem_delete" | "pool_create" | "pool_update" | "pool_delete" | "pool_worker_retire" | "ssh_key_delete" | "api_key_create" | "api_key_revoke" | "member_add" | "member_invite" | "member_invite_revoke" | "member_update" | "member_remove" | "member_sign_in" | "member_sign_out" | "member_terms_accept" | "org_create" | "org_update" | "org_quota_update" | "org_delete" | "billing_checkout" | "billing_payment_method_update" | "billing_credit_grant";
         /** @enum {string} */
         EventState: "running" | "completed" | "failed" | "cancelled";
         /** @enum {string} */
@@ -4505,7 +4540,7 @@ export interface components {
         };
     };
     parameters: {
-        /** @description Makes the request safely retryable. Reusing a key with the same request returns the original result - the same run, or the same VM for a fork - instead of doing the work twice; reusing it with a different request returns a conflict. A key runs its command at most once: once the run it started has failed, a retry with the key answers 409 conflict naming that run in `recovery`; a new key runs the command again. A fork retried while the original is still running may wait for it and returns the same VM; when it cannot wait, it answers 409 resource_busy with Retry-After and the VM id. */
+        /** @description Makes the request safely retryable. Reusing a key with the same request returns the original result - the same run, or the same VM for a fork - instead of doing the work twice; reusing it with a different request returns a conflict. A key runs its command at most once: once the run it started has failed, or been cancelled by a cancel or a restart of its VM, a retry with the key answers 409 conflict naming that run in `recovery`; a new key runs the command again. A fork retried while the original is still running may wait for it and returns the same VM; when it cannot wait, it answers 409 resource_busy with Retry-After and the VM id. */
         IdempotencyKey: string;
         /** @description VM identifier: a VM id, or a name. Names resolve in the public base-VM registry first (e.g. ubuntu-coding), then among the calling organization's own named VMs. Names never have the shape of a VM id. A name more than one of the organization's live VMs in a region carry is refused there with 409 `conflict`: address the VM by its id. */
         VmId: string;
@@ -4624,7 +4659,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Makes the request safely retryable. Reusing a key with the same request returns the original result - the same run, or the same VM for a fork - instead of doing the work twice; reusing it with a different request returns a conflict. A key runs its command at most once: once the run it started has failed, a retry with the key answers 409 conflict naming that run in `recovery`; a new key runs the command again. A fork retried while the original is still running may wait for it and returns the same VM; when it cannot wait, it answers 409 resource_busy with Retry-After and the VM id. */
+                /** @description Makes the request safely retryable. Reusing a key with the same request returns the original result - the same run, or the same VM for a fork - instead of doing the work twice; reusing it with a different request returns a conflict. A key runs its command at most once: once the run it started has failed, or been cancelled by a cancel or a restart of its VM, a retry with the key answers 409 conflict naming that run in `recovery`; a new key runs the command again. A fork retried while the original is still running may wait for it and returns the same VM; when it cannot wait, it answers 409 resource_busy with Retry-After and the VM id. */
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path?: never;
@@ -5071,7 +5106,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Makes the request safely retryable. Reusing a key with the same request returns the original result - the same run, or the same VM for a fork - instead of doing the work twice; reusing it with a different request returns a conflict. A key runs its command at most once: once the run it started has failed, a retry with the key answers 409 conflict naming that run in `recovery`; a new key runs the command again. A fork retried while the original is still running may wait for it and returns the same VM; when it cannot wait, it answers 409 resource_busy with Retry-After and the VM id. */
+                /** @description Makes the request safely retryable. Reusing a key with the same request returns the original result - the same run, or the same VM for a fork - instead of doing the work twice; reusing it with a different request returns a conflict. A key runs its command at most once: once the run it started has failed, or been cancelled by a cancel or a restart of its VM, a retry with the key answers 409 conflict naming that run in `recovery`; a new key runs the command again. A fork retried while the original is still running may wait for it and returns the same VM; when it cannot wait, it answers 409 resource_busy with Retry-After and the VM id. */
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
@@ -5995,6 +6030,46 @@ export interface operations {
             429: components["responses"]["QuotaExceededOrRateLimitedError"];
             500: components["responses"]["InternalError"];
             503: components["responses"]["UnavailableError"];
+        };
+    };
+    retirePoolWorker: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Pool identifier returned as `pool_id`. */
+                pool_id: components["parameters"]["PoolId"];
+                /** @description Worker identifier: a ULID the worker generates once and keeps. */
+                worker_id: components["parameters"]["WorkerId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RetirePoolWorkerRequest"];
+            };
+        };
+        responses: {
+            /** @description Retirement accepted. Existing grants may still be valid. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RetirePoolWorkerResponse"];
+                };
+            };
+            400: components["responses"]["BadRequestError"];
+            401: components["responses"]["UnauthorizedError"];
+            403: components["responses"]["ForbiddenError"];
+            404: components["responses"]["NotFoundError"];
+            409: components["responses"]["ConflictError"];
+            410: components["responses"]["ExpiredError"];
+            422: components["responses"]["UnsupportedOperationError"];
+            429: components["responses"]["QuotaExceededOrRateLimitedError"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["UnavailableError"];
+            504: components["responses"]["GatewayTimeoutError"];
         };
     };
     openWorkerTunnel: {

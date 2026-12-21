@@ -87,6 +87,7 @@ from .generated.api_models import (
     PtyTicketResponse,
     ResourcesAutoscalingUpdate,
     ResourcesInput,
+    RetirePoolWorkerResponse,
     Run,
     RunRequest,
     RunResponse,
@@ -660,6 +661,21 @@ class Arker:
             ),
         )
 
+    def retire_pool_worker(
+        self, pool_id: str, worker_id: str, *, revoke_all_pool_keys: bool
+    ) -> RetirePoolWorkerResponse:
+        """Retire one worker of a pool. A self-hosted pool needs
+        ``revoke_all_pool_keys=True``, which withdraws the shared credentials
+        of every worker in the pool. For BYOC, ``False`` retires only this host."""
+        return _decode_model(
+            RetirePoolWorkerResponse,
+            self._request(
+                "POST",
+                f"/v1/pools/{_segment(pool_id)}/workers/{_segment(worker_id)}/retire",
+                {"revoke_all_pool_keys": revoke_all_pool_keys},
+            ),
+        )
+
     # ── API keys (org-scoped, control-plane) ────────────────────────────
     def create_api_key(
         self,
@@ -992,7 +1008,7 @@ class VM:
         turns its autoscaling off::
 
             vm.update(resources_autoscaling={
-                "vcpu": {"min": 2, "max": 6, "target_utilization": 0.7},
+                "vcpu": {"min": 2, "max": 6},
                 "memory_mib": None,
             })
 

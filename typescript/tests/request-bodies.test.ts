@@ -23,6 +23,7 @@ const calls: Record<string, ((c: Arker) => Promise<unknown>)[]> = {
   })],
   patchSession: [(c) => c.vm('vm_1').updateSession('s1', { cols: 80, rows: 24, timeoutSecs: 60 })],
   createMount: [(c) => c.vm('vm_1').createMount({ filesystemId: 'f', path: '/mnt' })],
+  retirePoolWorker: [(c) => c.retirePoolWorker('p1', 'w1', { revokeAllPoolKeys: true })],
 };
 
 const withBody = [...specOperations()].filter(([, operation]) => operation.body.length > 0);

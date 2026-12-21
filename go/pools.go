@@ -109,6 +109,13 @@ type PoolWorkerList struct {
 	Workers []PoolWorker `json:"workers"`
 }
 
+// RetiredPoolWorker is the answer to RetirePoolWorker.
+type RetiredPoolWorker struct {
+	WorkerID           string `json:"worker_id"`
+	PoolKeysRevoked    bool   `json:"pool_keys_revoked"`
+	ContainmentPending bool   `json:"containment_pending"`
+}
+
 func (c *Client) ListPools(ctx context.Context, opts ListPoolsOptions) (*PoolList, error) {
 	q := newQuery()
 	q.str("cursor", opts.Cursor)
@@ -160,5 +167,15 @@ func (c *Client) AddPoolCommitment(ctx context.Context, poolID string, commitmen
 func (c *Client) ListPoolWorkers(ctx context.Context, poolID string) (*PoolWorkerList, error) {
 	var out PoolWorkerList
 	_, err := c.do(ctx, call{method: http.MethodGet, path: "/v1/pools/" + segment(poolID) + "/workers", out: &out})
+	return &out, err
+}
+
+// RetirePoolWorker retires one worker of a pool. A self-hosted pool needs
+// revokeAllPoolKeys true, which withdraws the shared credentials of every
+// worker in the pool. For BYOC, false retires only this host.
+func (c *Client) RetirePoolWorker(ctx context.Context, poolID, workerID string, revokeAllPoolKeys bool) (*RetiredPoolWorker, error) {
+	var out RetiredPoolWorker
+	body := map[string]bool{"revoke_all_pool_keys": revokeAllPoolKeys}
+	_, err := c.do(ctx, call{method: http.MethodPost, path: "/v1/pools/" + segment(poolID) + "/workers/" + segment(workerID) + "/retire", body: body, out: &out})
 	return &out, err
 }

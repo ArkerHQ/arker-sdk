@@ -26,6 +26,8 @@ func TestPoolsV2(t *testing.T) {
 		switch r.URL.Path {
 		case "/v1/pools/p/workers":
 			fmt.Fprint(w, `{"workers":[]}`)
+		case "/v1/pools/p/workers/w/retire":
+			fmt.Fprint(w, `{"worker_id":"w","pool_keys_revoked":false,"containment_pending":false}`)
 		default:
 			fmt.Fprint(w, `{"pool_id":"p","type":"managed","provider":"aws","platform":"icelake","state":"running","reason":null,"resources_reserved":{"vcpu":8,"memory_mib":0,"disk_mib":0},"resources_provisioned":{"vcpu":0,"memory_mib":0,"disk_mib":0},"commitments":[{"starts_at":"2026-01-01T00:00:00Z","ends_at":"2026-01-02T00:00:00Z"}]}`)
 		}
@@ -51,10 +53,13 @@ func TestPoolsV2(t *testing.T) {
 	if _, err = c.ListPoolWorkers(ctx, "p"); err != nil {
 		t.Fatal(err)
 	}
+	if retired, err := c.RetirePoolWorker(ctx, "p", "w", false); err != nil || retired.WorkerID != "w" {
+		t.Fatalf("%+v %v", retired, err)
+	}
 	if _, err = c.DeletePool(ctx, "p"); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"POST /v1/pools", "GET /v1/pools/p", "PATCH /v1/pools/p", "PATCH /v1/pools/p", "GET /v1/pools/p/workers", "DELETE /v1/pools/p"}
+	want := []string{"POST /v1/pools", "GET /v1/pools/p", "PATCH /v1/pools/p", "PATCH /v1/pools/p", "GET /v1/pools/p/workers", "POST /v1/pools/p/workers/w/retire", "DELETE /v1/pools/p"}
 	if !reflect.DeepEqual(paths, want) {
 		t.Fatal(paths)
 	}
@@ -66,6 +71,9 @@ func TestPoolsV2(t *testing.T) {
 	}
 	if name, ok := bodies[3]["name"]; !ok || name != nil {
 		t.Fatal(bodies[3])
+	}
+	if revoke, ok := bodies[5]["revoke_all_pool_keys"]; !ok || revoke != false {
+		t.Fatal(bodies[5])
 	}
 }
 

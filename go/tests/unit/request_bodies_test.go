@@ -42,6 +42,10 @@ var bodyCalls = map[string][]func(context.Context, *arker.Client) error{
 		_, err := c.CreateFilesystem(ctx, "n")
 		return err
 	}},
+	"retirePoolWorker": {func(ctx context.Context, c *arker.Client) error {
+		_, err := c.RetirePoolWorker(ctx, "p1", "w1", true)
+		return err
+	}},
 }
 
 // SetPolicies sends PolicyDoc, which is also the shape the API returns and
