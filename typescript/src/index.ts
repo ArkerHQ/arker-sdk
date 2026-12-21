@@ -1304,6 +1304,9 @@ export class VM {
    * never cause a stale or missing upload - worst case it re-hashes a file it
    * didn't need to.
    *
+   * A Windows VM takes a Windows path such as `C:\Users\me\project`, and its
+   * files are extracted with the guest's own `tar.exe`.
+   *
    *     const cache = new Map();
    *     await vm.syncDir("./project", "/home/user/project", { cache }); // full
    *     await vm.syncDir("./project", "/home/user/project", { cache }); // delta
@@ -1319,7 +1322,9 @@ export class VM {
     const fsp = fs.promises;
 
     const localRoot = nodePath.resolve(localDir);
-    const remoteRoot = "/" + trimSlashes(remoteDir);
+    const windows = isWindowsPath(remoteDir);
+    let remoteRoot = windows ? trimTrailingSlashes(remoteDir, true) : "/" + trimSlashes(remoteDir);
+    if (windows && remoteRoot.length === 2) remoteRoot += "\\"; // a drive root such as C:\ keeps its separator
 
     // 1. Authoritative remote manifest: relative path -> content hash and mode. A directory that
     //    doesn't exist yet (or an empty VM) yields {} -> everything is sent.
@@ -1435,7 +1440,7 @@ export class VM {
     for (let index = 0; index < localFiles.length; index++) {
       const file = localFiles[index]!;
       const entry = remote.get(file.rel);
-      if (entry?.hash === hashes[index] && entry.mode === (file.sig.mode & 0o7777)) {
+      if (entry?.hash === hashes[index] && syncMode(entry?.mode, windows) === syncMode(file.sig.mode, windows)) {
         result.skipped += 1;
         continue;
       }
@@ -1552,13 +1557,17 @@ export class VM {
     const compress = await this.shouldCompress(changed, fsp);
     const mode = compress ? "tar.gz" : "tar";
     const localTar = nodePath.join(os.tmpdir(), `arker-sync-${ulid()}.${mode}`);
+    const windows = isWindowsPath(remoteRoot);
     try {
       await tar.create(
         { file: localTar, cwd: localRoot, gzip: compress },
         changed.map((entry) => entry.rel),
       );
 
-      const remoteTar = `/tmp/.arker-sync-${ulid()}.${mode}`;
+      // A Windows guest has no /tmp; stage in its system temp directory.
+      const remoteTar = windows
+        ? `C:\\Windows\\Temp\\.arker-sync-${ulid()}.${mode}`
+        : `/tmp/.arker-sync-${ulid()}.${mode}`;
       const handle = await fsp.open(localTar, "r");
       try {
         const { size } = await handle.stat();
@@ -1576,12 +1585,18 @@ export class VM {
         await handle.close();
       }
 
-      // `set -e` + explicit rm: any extract failure exits non-zero; the tarball
-      // is removed on success. Missing parent dirs are created by mkdir/tar.
-      const q = shellQuoteSingle;
-      const cmd =
-        `set -e; mkdir -p ${q(remoteRoot)}; ` +
-        `tar -xpf ${q(remoteTar)} -C ${q(remoteRoot)}; rm -f ${q(remoteTar)}`;
+      let cmd: string;
+      if (windows) {
+        cmd = windowsExtractCommand(remoteTar, remoteRoot);
+      } else {
+        // `set -e` + explicit rm: any extract failure exits non-zero; the
+        // tarball is removed on success. Missing parent dirs are created by
+        // mkdir/tar.
+        const q = shellQuoteSingle;
+        cmd =
+          `set -e; mkdir -p ${q(remoteRoot)}; ` +
+          `tar -xpf ${q(remoteTar)} -C ${q(remoteRoot)}; rm -f ${q(remoteTar)}`;
+      }
       const res = await this.run(cmd);
       if (res.state === "failed" || res.exitCode !== 0) {
         const stderr = (res.stderr ?? "").slice(0, 300);
@@ -2550,6 +2565,46 @@ function shellQuoteSingle(value: string): string {
   return "'" + value.replace(/'/g, "'\\''") + "'";
 }
 
+/** Whether a remote path names a Windows drive (`C:\...` or `C:/...`) or a UNC
+ *  share (`\\server\share`). The VM record has no OS field, so syncDir reads a
+ *  Windows guest from the path's shape. */
+function isWindowsPath(path: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
+}
+
+/** The permission bits syncDir compares for a file. A Windows VM keeps no POSIX
+ *  permission bits after tar.exe extracts, so on Windows only file content is
+ *  compared. */
+function syncMode(mode: number | undefined, windows: boolean): number | undefined {
+  if (mode === undefined || windows) return undefined;
+  return mode & 0o7777;
+}
+
+/** The command that extracts `remoteTar` into `remoteRoot` in a Windows guest.
+ *
+ *  A Windows VM runs commands through cmd.exe, so the work is a PowerShell
+ *  script handed over as base64 (`-EncodedCommand`, UTF-16LE) and cmd.exe
+ *  interprets nothing inside it. `tar.exe` is the archive tool that ships with
+ *  Windows and reads both .tar and .tar.gz. The script keeps a native
+ *  command's stderr warning from failing a good extract: a global
+ *  `$ErrorActionPreference='Stop'` lets Windows PowerShell 5.1 turn
+ *  redirected stderr into a terminating NativeCommandError. */
+function windowsExtractCommand(remoteTar: string, remoteRoot: string): string {
+  // PowerShell also treats the typographic single quotes as string delimiters,
+  // so double each of them along with the ASCII apostrophe.
+  const quote = (value: string) => "'" + value.replace(/['\u2018\u2019\u201a\u201b]/g, (c) => c + c) + "'";
+  const script = [
+    "$ProgressPreference='SilentlyContinue'",
+    `try { [void][IO.Directory]::CreateDirectory(${quote(remoteRoot)}) } ` +
+      "catch { [Console]::Error.WriteLine($_); exit 1 }",
+    `tar.exe -xpf ${quote(remoteTar)} -C ${quote(remoteRoot)}`,
+    "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+    `Remove-Item -LiteralPath ${quote(remoteTar)} -Force -ErrorAction Stop`,
+  ].join("; ");
+  const encoded = Buffer.from(script, "utf16le").toString("base64");
+  return `powershell.exe -NoProfile -NonInteractive -EncodedCommand ${encoded}`;
+}
+
 function base64ToBytes(text: string): Uint8Array {
   const buffer = bufferConstructor();
   if (buffer) {
@@ -2620,7 +2675,10 @@ class Http2Connection {
     this.session.on("error", () => {});
     // Node has no connect option for the session window and rejects the call before
     // the socket connects. Every request waits for "connect", so none starts before it.
-    this.session.once("connect", () => this.session.setLocalWindowSize(HTTP2_RECEIVE_WINDOW_BYTES));
+    // Bun stops delivering a body past 64 KiB once the session window is raised.
+    if (!BUN_RUNTIME) {
+      this.session.once("connect", () => this.session.setLocalWindowSize(HTTP2_RECEIVE_WINDOW_BYTES));
+    }
     this.ready = new Promise<void>((resolve, reject) => {
       const cleanup = () => {
         clearTimeout(timeout);

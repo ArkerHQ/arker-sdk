@@ -3296,6 +3296,212 @@ def test_sync_dir_resends_a_file_whose_permissions_changed(tmp_path, monkeypatch
     assert uploaded == [["run.sh"]]
 
 
+SYNC_RUN_OK = {
+    "stdout": "",
+    "stdout_encoding": "utf-8",
+    "stderr": "",
+    "stderr_encoding": "utf-8",
+    "exit_code": 0,
+}
+
+
+def _sync_write_ok(path: str) -> dict[str, Any]:
+    return {
+        "ok": True,
+        "op": "write",
+        "results": [
+            {
+                "path": path,
+                "size": 1,
+                "received_bytes": 1,
+                "ranges": [{"start": 0, "end": 1}],
+                "complete": True,
+                "written": True,
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("remote_dir", "remote_root", "expected_script"),
+    [
+        (
+            "C:\\Windows\\Temp\\app\\",
+            "C:\\Windows\\Temp\\app",
+            "$ProgressPreference='SilentlyContinue'; "
+            "try { [void][IO.Directory]::CreateDirectory('C:\\Windows\\Temp\\app') } "
+            "catch { [Console]::Error.WriteLine($_); exit 1 }; "
+            "tar.exe -xpf 'C:\\Windows\\Temp\\.arker-sync-01TESTSYNCULID0000000000AA.tar' "
+            "-C 'C:\\Windows\\Temp\\app'; "
+            "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; "
+            "Remove-Item -LiteralPath 'C:\\Windows\\Temp\\.arker-sync-01TESTSYNCULID0000000000AA.tar' "
+            "-Force -ErrorAction Stop",
+        ),
+        (
+            "C:\\Windows\\Temp\\it's\\",
+            "C:\\Windows\\Temp\\it's",
+            "$ProgressPreference='SilentlyContinue'; "
+            "try { [void][IO.Directory]::CreateDirectory('C:\\Windows\\Temp\\it''s') } "
+            "catch { [Console]::Error.WriteLine($_); exit 1 }; "
+            "tar.exe -xpf 'C:\\Windows\\Temp\\.arker-sync-01TESTSYNCULID0000000000AA.tar' "
+            "-C 'C:\\Windows\\Temp\\it''s'; "
+            "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; "
+            "Remove-Item -LiteralPath 'C:\\Windows\\Temp\\.arker-sync-01TESTSYNCULID0000000000AA.tar' "
+            "-Force -ErrorAction Stop",
+        ),
+        (
+            "C:\\Windows\\Temp\\Bob\u2019s\\",
+            "C:\\Windows\\Temp\\Bob\u2019s",
+            "$ProgressPreference='SilentlyContinue'; "
+            "try { [void][IO.Directory]::CreateDirectory('C:\\Windows\\Temp\\Bob\u2019\u2019s') } "
+            "catch { [Console]::Error.WriteLine($_); exit 1 }; "
+            "tar.exe -xpf 'C:\\Windows\\Temp\\.arker-sync-01TESTSYNCULID0000000000AA.tar' "
+            "-C 'C:\\Windows\\Temp\\Bob\u2019\u2019s'; "
+            "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; "
+            "Remove-Item -LiteralPath 'C:\\Windows\\Temp\\.arker-sync-01TESTSYNCULID0000000000AA.tar' "
+            "-Force -ErrorAction Stop",
+        ),
+        (
+            "C:\\",
+            "C:\\",
+            "$ProgressPreference='SilentlyContinue'; "
+            "try { [void][IO.Directory]::CreateDirectory('C:\\') } "
+            "catch { [Console]::Error.WriteLine($_); exit 1 }; "
+            "tar.exe -xpf 'C:\\Windows\\Temp\\.arker-sync-01TESTSYNCULID0000000000AA.tar' "
+            "-C 'C:\\'; "
+            "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; "
+            "Remove-Item -LiteralPath 'C:\\Windows\\Temp\\.arker-sync-01TESTSYNCULID0000000000AA.tar' "
+            "-Force -ErrorAction Stop",
+        ),
+        (
+            "D:/",
+            "D:\\",
+            "$ProgressPreference='SilentlyContinue'; "
+            "try { [void][IO.Directory]::CreateDirectory('D:\\') } "
+            "catch { [Console]::Error.WriteLine($_); exit 1 }; "
+            "tar.exe -xpf 'C:\\Windows\\Temp\\.arker-sync-01TESTSYNCULID0000000000AA.tar' "
+            "-C 'D:\\'; "
+            "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; "
+            "Remove-Item -LiteralPath 'C:\\Windows\\Temp\\.arker-sync-01TESTSYNCULID0000000000AA.tar' "
+            "-Force -ErrorAction Stop",
+        ),
+    ],
+)
+def test_sync_dir_windows_stages_and_extracts_with_tar_exe(
+    tmp_path, monkeypatch, remote_dir: str, remote_root: str, expected_script: str
+) -> None:
+    """A Windows-absolute remote path is kept as-is (no leading slash), staged
+    on the guest's own drive, and extracted by a cmd.exe-safe PowerShell
+    command, with apostrophes in the path doubled."""
+    (tmp_path / "app.txt").write_bytes(b"hello\n")
+    fixed = "01TESTSYNCULID0000000000AA"
+    monkeypatch.setattr(sdk, "_ulid", lambda: fixed)
+    monkeypatch.setattr(sdk.VM, "_should_compress", staticmethod(lambda _changed: False))
+    remote_tar = f"C:\\Windows\\Temp\\.arker-sync-{fixed}.tar"
+
+    t = FakeTransport()
+    sync = lambda method, url: method == "POST" and url.endswith("/sync")
+    t.add_json(sync, 200, {"root": remote_root, "hash_algo": "sha256", "entries": [], "truncated": False})
+    t.add_json(sync, 200, _sync_write_ok(remote_tar))
+    t.add_json(lambda method, url: method == "POST" and url.endswith("/runs"), 200, SYNC_RUN_OK)
+
+    with use_transport(t):
+        client().vm("vm_1").sync_dir(str(tmp_path), remote_dir)
+
+    assert json.loads(t.calls[0]["body"])["path"] == remote_root
+    (write,) = json.loads(t.calls[1]["body"])["writes"]
+    assert write["path"].startswith("C:\\Windows\\Temp\\.arker-sync-")
+    assert write["path"] == remote_tar
+
+    command = json.loads(t.calls[2]["body"])["command"]
+    prefix = "powershell.exe -NoProfile -NonInteractive -EncodedCommand "
+    assert command.startswith(prefix)
+    script = base64.b64decode(command[len(prefix) :]).decode("utf-16-le")
+    assert script == expected_script
+
+
+def test_sync_dir_windows_compares_only_content(tmp_path, monkeypatch) -> None:
+    """A Windows VM keeps no POSIX permission bits, so sync_dir compares only
+    file content: local 0o755 and 0o444 files whose hashes match the guest's
+    0o644 entries are both skipped, and only a changed hash is sent."""
+    executable = tmp_path / "run.sh"
+    executable.write_bytes(b"#!/bin/sh\n")
+    executable.chmod(0o755)
+    readonly = tmp_path / "notes.txt"
+    readonly.write_bytes(b"notes\n")
+    readonly.chmod(0o444)
+    (tmp_path / "data.txt").write_bytes(b"new\n")
+
+    def entry(path: str, data: bytes) -> dict[str, Any]:
+        return {"path": path, "size": len(data), "mode": 0o100644, "hash": hashlib.sha256(data).hexdigest()}
+
+    manifest = {
+        "root": "C:\\app",
+        "hash_algo": "sha256",
+        "entries": [
+            entry("data.txt", b"old\n"),
+            entry("notes.txt", b"notes\n"),
+            entry("run.sh", b"#!/bin/sh\n"),
+        ],
+        "truncated": False,
+    }
+
+    uploaded: list[list[str]] = []
+    vm = client().vm("vm_1")
+    monkeypatch.setattr(
+        vm, "_upload_and_extract_tarball", lambda changed, _root: uploaded.append([r for r, _ in changed])
+    )
+    t = FakeTransport()
+    sync = lambda method, url: method == "POST" and url.endswith("/sync")
+    t.add_json(sync, 200, manifest)
+
+    with use_transport(t):
+        result = vm.sync_dir(str(tmp_path), "C:\\app")
+
+    assert (result.sent, result.skipped) == (1, 2)
+    assert uploaded == [["data.txt"]]
+
+
+def test_sync_dir_linux_command_is_unchanged(tmp_path, monkeypatch) -> None:
+    (tmp_path / "app.txt").write_bytes(b"hello\n")
+    fixed = "01TESTSYNCULID0000000000AA"
+    monkeypatch.setattr(sdk, "_ulid", lambda: fixed)
+    monkeypatch.setattr(sdk.VM, "_should_compress", staticmethod(lambda _changed: False))
+    remote_tar = f"/tmp/.arker-sync-{fixed}.tar"
+
+    t = FakeTransport()
+    sync = lambda method, url: method == "POST" and url.endswith("/sync")
+    t.add_json(sync, 200, {"root": "/app", "hash_algo": "sha256", "entries": [], "truncated": False})
+    t.add_json(sync, 200, _sync_write_ok(remote_tar))
+    t.add_json(lambda method, url: method == "POST" and url.endswith("/runs"), 200, SYNC_RUN_OK)
+
+    with use_transport(t):
+        client().vm("vm_1").sync_dir(str(tmp_path), "/app/")
+
+    assert json.loads(t.calls[0]["body"])["path"] == "/app"
+    (write,) = json.loads(t.calls[1]["body"])["writes"]
+    assert write["path"] == remote_tar
+    assert json.loads(t.calls[2]["body"])["command"] == (
+        f"set -e; mkdir -p /app; tar -xpf {remote_tar} -C /app; rm -f {remote_tar}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("C:\\x", True),
+        ("c:/x", True),
+        ("\\\\server\\share", True),
+        ("/x", False),
+        ("C:", False),
+        ("C:x", False),
+        ("relative\\x", False),
+    ],
+)
+def test_is_windows_path(path: str, expected: bool) -> None:
+    assert sdk._is_windows_path(path) is expected
+
+
 def test_update_sets_and_clears_autoscaling_rules() -> None:
     t = FakeTransport()
     t.add_json(
