@@ -1323,7 +1323,8 @@ export class VM {
 
     const localRoot = nodePath.resolve(localDir);
     const windows = isWindowsPath(remoteDir);
-    const remoteRoot = windows ? trimTrailingSlashes(remoteDir, true) : "/" + trimSlashes(remoteDir);
+    let remoteRoot = windows ? trimTrailingSlashes(remoteDir, true) : "/" + trimSlashes(remoteDir);
+    if (windows && remoteRoot.length === 2) remoteRoot += "\\"; // a drive root such as C:\ keeps its separator
 
     // 1. Authoritative remote manifest: relative path -> content hash and mode. A directory that
     //    doesn't exist yet (or an empty VM) yields {} -> everything is sent.

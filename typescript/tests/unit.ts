@@ -2055,6 +2055,11 @@ async function testSyncDirWindowsExtractsIntoAPathWithATypographicApostrophe(): 
   );
 }
 
+async function testSyncDirWindowsKeepsADriveRootsSeparator(): Promise<void> {
+  await checkSyncDirWindowsExtract("C:\\", "C:\\", "'C:\\'");
+  await checkSyncDirWindowsExtract("D:/", "D:\\", "'D:\\'");
+}
+
 async function testSyncDirWindowsComparesOnlyContent(): Promise<void> {
   await withCacheDir(async () => {
     const dir = fs.mkdtempSync(nodePath.join(os.tmpdir(), "syncdir-winmode-"));
@@ -2118,6 +2123,7 @@ async function testSyncDirLinuxCommandIsUnchanged(): Promise<void> {
 await testSyncDirWindowsStagesAndExtractsWithTarExe();
 await testSyncDirWindowsExtractsIntoAPathWithAnApostrophe();
 await testSyncDirWindowsExtractsIntoAPathWithATypographicApostrophe();
+await testSyncDirWindowsKeepsADriveRootsSeparator();
 await testSyncDirWindowsComparesOnlyContent();
 await testSyncDirLinuxCommandIsUnchanged();
 

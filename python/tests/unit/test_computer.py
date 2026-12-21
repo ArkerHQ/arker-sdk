@@ -3361,6 +3361,30 @@ def _sync_write_ok(path: str) -> dict[str, Any]:
             "Remove-Item -LiteralPath 'C:\\Windows\\Temp\\.arker-sync-01TESTSYNCULID0000000000AA.tar' "
             "-Force -ErrorAction Stop",
         ),
+        (
+            "C:\\",
+            "C:\\",
+            "$ProgressPreference='SilentlyContinue'; "
+            "try { [void][IO.Directory]::CreateDirectory('C:\\') } "
+            "catch { [Console]::Error.WriteLine($_); exit 1 }; "
+            "tar.exe -xpf 'C:\\Windows\\Temp\\.arker-sync-01TESTSYNCULID0000000000AA.tar' "
+            "-C 'C:\\'; "
+            "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; "
+            "Remove-Item -LiteralPath 'C:\\Windows\\Temp\\.arker-sync-01TESTSYNCULID0000000000AA.tar' "
+            "-Force -ErrorAction Stop",
+        ),
+        (
+            "D:/",
+            "D:\\",
+            "$ProgressPreference='SilentlyContinue'; "
+            "try { [void][IO.Directory]::CreateDirectory('D:\\') } "
+            "catch { [Console]::Error.WriteLine($_); exit 1 }; "
+            "tar.exe -xpf 'C:\\Windows\\Temp\\.arker-sync-01TESTSYNCULID0000000000AA.tar' "
+            "-C 'D:\\'; "
+            "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; "
+            "Remove-Item -LiteralPath 'C:\\Windows\\Temp\\.arker-sync-01TESTSYNCULID0000000000AA.tar' "
+            "-Force -ErrorAction Stop",
+        ),
     ],
 )
 def test_sync_dir_windows_stages_and_extracts_with_tar_exe(

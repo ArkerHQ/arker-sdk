@@ -1194,6 +1194,8 @@ class VM:
         local_root = os.path.abspath(local_dir)
         windows = _is_windows_path(remote_dir)
         remote_root = remote_dir.rstrip("\\/") if windows else "/" + remote_dir.strip("/")
+        if windows and len(remote_root) == 2:
+            remote_root += "\\"  # a drive root such as C:\ keeps its separator
 
         # 1. Authoritative remote manifest: rel_path -> sha256. A directory that
         #    doesn't exist yet (or an empty VM) yields {} -> everything is sent.
@@ -1253,7 +1255,8 @@ class VM:
 
     def _remote_manifest(self, path: str) -> tuple[dict[str, tuple[str, int | None]], bool]:
         """Fetch the VM's file manifest under ``path`` → ({rel_path: (sha256,
-        permission bits)}, truncated). A path that doesn't exist yet yields an
+        permission bits)}, truncated). Permission bits are None on a Windows VM,
+        where only content is compared. A path that doesn't exist yet yields an
         empty manifest.
 
         The server caps the walk (50,000 entries) and reports ``truncated``.
@@ -1303,7 +1306,8 @@ class VM:
         """Pack the changed files (arcname = path relative to ``remote_root``)
         into ONE tar, upload it in a single write, and extract it in the guest
         with `tar -x` (which preserves mode/exec bits and creates missing parent
-        dirs). The extract's exit is checked so any failure surfaces."""
+        dirs; a Windows guest runs its own tar.exe through PowerShell and keeps
+        no mode bits). The extract's exit is checked so any failure surfaces."""
         # Sample first to avoid recompressing data that is already compact.
         compress = self._should_compress(changed)
         mode = "tar.gz" if compress else "tar"
