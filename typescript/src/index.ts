@@ -2660,6 +2660,11 @@ const BUN_RUNTIME = Boolean((globalThis as unknown as {
 // changes how fast a body arrives, not how much of it is held.
 const HTTP2_RECEIVE_WINDOW_BYTES = 16 * 1024 * 1024;
 
+// Node drops responses once a session has queued more than 10 MB. A request body is
+// written in pieces of this size as its stream drains, so that many parallel uploads
+// stay under that limit.
+const HTTP2_WRITE_BYTES = 16 * 1024;
+
 // One HTTP/2 session per origin; concurrent requests multiplex over it as streams.
 // Protocol negotiation completes before any application request is sent. A TLS
 // handshake that selected h2 via ALPN is proof enough, a round trip before the
@@ -2711,10 +2716,11 @@ class Http2Connection {
     // the process alive but an idle connection still lets it exit.
     if (this.streams === 0) this.session.ref();
     this.streams++;
+    const bytes = Buffer.from(body ?? "");
     return new Promise<TransportResponse>((resolve, reject) => {
       const stream = this.session.request({
         ...headers,
-        ...(body === undefined ? {} : { "content-length": String(Buffer.byteLength(body)) }),
+        ...(body === undefined ? {} : { "content-length": String(bytes.length) }),
         ":method": method,
         ":path": path,
       });
@@ -2756,7 +2762,17 @@ class Http2Connection {
         }
         reject(error);
       });
-      stream.end(body);
+      let sent = 0;
+      const send = () => {
+        while (bytes.length - sent > HTTP2_WRITE_BYTES) {
+          if (!stream.write(bytes.subarray(sent, (sent += HTTP2_WRITE_BYTES)))) {
+            stream.once("drain", send);
+            return;
+          }
+        }
+        stream.end(bytes.length === 0 ? undefined : bytes.subarray(sent));
+      };
+      send();
     }).finally(() => {
       if (--this.streams === 0) this.session.unref();
     });

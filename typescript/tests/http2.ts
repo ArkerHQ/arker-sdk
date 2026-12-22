@@ -179,6 +179,29 @@ async function testHttp2ReceivesABodyLargerThanTheDefaultWindow(): Promise<void>
   }
 }
 
+// Parallel uploads share one session. Every one must get its answer, however much
+// is waiting to be sent.
+async function testHttp2AnswersParallelLargeRequests(): Promise<void> {
+  const server = http2.createServer({ maxSessionMemory: 1000 });
+  const sessions = trackSessions(server);
+  server.on("stream", (stream: http2.ServerHttp2Stream) => {
+    stream.resume();
+    stream.on("end", () => {
+      stream.respond({ ":status": 200, "content-type": "application/json" });
+      stream.end(RUN_BODY);
+    });
+  });
+  const port = await listen(server);
+  try {
+    const vm = h2client(port).vm("vm_1");
+    const command = "x".repeat(128 * 1024);
+    const results = await Promise.allSettled(Array.from({ length: 200 }, () => vm.run(command)));
+    assert.deepEqual(results.map((result) => result.status), Array(200).fill("fulfilled"));
+  } finally {
+    await shutdown(server, sessions);
+  }
+}
+
 async function testAbortedRequestSettlesWithoutHanging(): Promise<void> {
   let streamCount = 0;
   const server = http2.createServer();
@@ -266,6 +289,7 @@ await testHttp2DeclaresContentLength();
 await testHttp2MultiplexesConcurrentRequests();
 await testHttp2GrantsALargeReceiveWindow();
 await testHttp2ReceivesABodyLargerThanTheDefaultWindow();
+await testHttp2AnswersParallelLargeRequests();
 await testAbortedRequestSettlesWithoutHanging();
 await testFirstHttp2MutationFailureDoesNotReplayOrDisableHttp2();
 await testHttp1MutationWorksWithoutAnEarlierRead();
