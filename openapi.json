@@ -1139,7 +1139,7 @@
             "$ref": "#/components/responses/GatewayTimeoutError"
           }
         },
-        "description": "Run a command. Set `time_to_background` to `0` to return a pollable run immediately after successful dispatch. A positive value bounds the synchronous wait, and omission uses the default window. A run that is still executing when the response is sent returns **202 Accepted** with a `run_id`; only a run that finished returns 200. If the run is cancelled before the response is sent, by a cancel or because its session or VM is deleted or its VM is restarted, the request returns 409 `conflict` on the `run`, with its id in `recovery`. The request that cancelled it still succeeds. Control requests do not accept `time_to_background`. `timeout` is the separate execution and kill bound. The request body is limited to 4 MiB (4194304 bytes) and a larger one returns 413. Write files with `sync` instead of embedding their content in `command`."
+        "description": "Run a command. Set `time_to_background` to `0` to return a pollable run immediately after successful dispatch. A positive value bounds the synchronous wait, and omission uses the default window. A run that is still executing when the response is sent returns **202 Accepted** with a `run_id`; only a run that finished returns 200. If the run is cancelled before the response is sent, by a cancel or because its session or VM is deleted or its VM is restarted, the request returns 409 `conflict` on the `run`, with its id in `recovery`. The request that cancelled it still succeeds. Control requests do not accept `time_to_background`. `timeout` is the separate execution and kill bound. The request body is limited to 4 MiB (4194304 bytes) and a larger one returns 413. Each open session keeps a shell until it is deleted. When a run needs a new shell and the VM already holds as many as it can, the command does not run. A request still waiting returns 429 `quota_exceeded` on the VM's `pty_sessions` limit, and a run already answered 202 ends `failed` with the same message. Delete sessions you no longer use, then retry. Write files with `sync` instead of embedding their content in `command`."
       },
       "get": {
         "operationId": "listRuns",
@@ -2357,6 +2357,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFoundError"
+          },
+          "409": {
+            "$ref": "#/components/responses/ConflictError"
           },
           "422": {
             "$ref": "#/components/responses/UnsupportedOperationError"
@@ -5797,7 +5800,7 @@
       "Rewrite": {
         "type": "object",
         "additionalProperties": false,
-        "description": "Mutate-and-forward. Host/path/header/body values support request-time `$`-token interpolation: `$domain`, `$path`, `$method`, `$vm_id`, `$body` (the request body as received, also `${\u2026}`-braced), `${header:NAME}` (the request's header NAME, on inbound rules), and `$$` for a literal `$`. Unknown/unresolved tokens pass through unchanged.",
+        "description": "Mutate-and-forward. Host/path/header/body values support request-time `$`-token interpolation: `$domain`, `$path`, `$method`, `$vm_id`, `$body` (the request body as received, also `${\u2026}`-braced), `${header:NAME}` (the request's header NAME, on inbound rules), and `$$` for a literal `$`. An outbound rule's `host` may use only `$domain`, `$vm_id` and `${secret:NAME}`, so the guest's request cannot choose where it is sent. Unknown/unresolved tokens pass through unchanged.",
         "properties": {
           "host": {
             "description": "Replacement request host.",
@@ -7487,7 +7490,7 @@
             ]
           },
           "state": {
-            "description": "Mount state. Creating a mount returns `attaching`; poll this resource for the outcome.\n\n`attaching` - the mount is pending. A stopped VM remains in this state until it resumes.\n\n`mounted` - the filesystem is available in the VM.\n\n`failed` - the VM cannot mount the filesystem. `state_detail` explains the cause. Transient errors remain in `attaching` while the service retries them.",
+            "description": "Mount state. Creating a mount of an `s3` filesystem returns `attaching`; poll this resource for the outcome. A `cache` filesystem's mount is `mounted` when created.\n\n`attaching` - the mount is pending. A stopped VM remains in this state until it resumes.\n\n`mounted` - the filesystem is available in the VM.\n\n`failed` - the VM cannot mount the filesystem. `state_detail` explains the cause. Transient errors remain in `attaching` while the service retries them.",
             "type": [
               "string",
               "null"
@@ -8258,6 +8261,18 @@
               "null"
             ]
           },
+          "type": {
+            "description": "How the filesystem keeps its files: `s3` or `cache` (see creating a filesystem).",
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "s3",
+              "cache",
+              null
+            ]
+          },
           "provider": {
             "description": "Public provider containing the filesystem.",
             "anyOf": [
@@ -8318,6 +8333,15 @@
             "description": "Customer-defined resource name.",
             "type": "string",
             "minLength": 1
+          },
+          "type": {
+            "description": "How the filesystem keeps its files. `s3` (the default): every mount reads and writes the same files in object storage. `cache`: for build caches that many VMs write at once. Each mount is a private copy of the filesystem as it was when mounted, as fast as a local disk; when the mount is deleted, or its VM is, the files it created or changed are copied back, the last copy of a file winning, and files it deleted stay. Another mount sees them from its next mount. A VM with a `cache` filesystem mounted cannot be forked or made immutable. Not available in every region.",
+            "type": "string",
+            "enum": [
+              "s3",
+              "cache"
+            ],
+            "default": "s3"
           }
         }
       },
@@ -8594,7 +8618,7 @@
           },
           "immutable": {
             "type": "boolean",
-            "description": "Make the VM immutable. Only `true` is accepted, and it must be the only field in its request: an immutable VM cannot be made mutable again. An immutable VM can be viewed, listed, forked, and deleted, and every request that would change it or start it is refused. A running VM is refused with `resource_busy`; retry once it is idle. Repeating the request for an immutable VM changes nothing."
+            "description": "Make the VM immutable. Only `true` is accepted, and it must be the only field in its request: an immutable VM cannot be made mutable again. An immutable VM can be viewed, listed, forked, and deleted, and every request that would change it or start it is refused. A running VM is refused with `resource_busy`; retry once it is idle. A VM with a `cache` filesystem mounted is refused with `conflict`; delete the mount first. Repeating the request for an immutable VM changes nothing."
           },
           "resources": {
             "description": "CPU, memory, and disk configuration. A requested memory_mib must be within the memory autoscaling rule's inclusive bounds unless this PATCH changes the rule to allow it or removes it.",

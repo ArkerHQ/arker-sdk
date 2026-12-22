@@ -1992,7 +1992,7 @@ def test_create_filesystem() -> None:
     assert fs.filesystem_id == "fs_1"
     assert fs.name == "my-fs"
     assert t.calls[0]["method"] == "POST"
-    assert b"my-fs" in t.calls[0]["body"]
+    assert json.loads(t.calls[0]["body"]) == {"name": "my-fs"}
 
 
 def test_cancel_run() -> None:

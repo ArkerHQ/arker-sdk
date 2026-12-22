@@ -9,11 +9,13 @@ import (
 type Filesystem struct {
 	FilesystemID string `json:"filesystem_id"`
 	Name         string `json:"name"`
-	OwnerOrgID   string `json:"owner_org_id,omitempty"`
-	CreatedAt    string `json:"created_at,omitempty"`
-	SizeBytes    *int64 `json:"size_bytes,omitempty"`
-	Region       string `json:"region,omitempty"`
-	Provider     string `json:"provider,omitempty"`
+	// Type is how the filesystem keeps its files: "s3" or "cache".
+	Type       string `json:"type,omitempty"`
+	OwnerOrgID string `json:"owner_org_id,omitempty"`
+	CreatedAt  string `json:"created_at,omitempty"`
+	SizeBytes  *int64 `json:"size_bytes,omitempty"`
+	Region     string `json:"region,omitempty"`
+	Provider   string `json:"provider,omitempty"`
 }
 
 // FilesystemList is one page of filesystems.
@@ -43,12 +45,20 @@ func (c *Client) ListFilesystems(ctx context.Context, opts ListFilesystemsOption
 	return &out, err
 }
 
+// CreateFilesystemRequest names a new filesystem.
+type CreateFilesystemRequest struct {
+	Name string `json:"name"`
+	// Type is "s3" (the default), whose files every mount shares, or "cache",
+	// whose mounts are private copies that are saved back when they end.
+	Type string `json:"type,omitempty"`
+}
+
 // CreateFilesystem creates a filesystem.
-func (c *Client) CreateFilesystem(ctx context.Context, name string) (*Filesystem, error) {
+func (c *Client) CreateFilesystem(ctx context.Context, req CreateFilesystemRequest) (*Filesystem, error) {
 	var out Filesystem
 	_, err := c.do(ctx, call{
 		method: http.MethodPost, path: "/v1/filesystems",
-		body: map[string]string{"name": name}, out: &out,
+		body: req, out: &out,
 	})
 	return &out, err
 }

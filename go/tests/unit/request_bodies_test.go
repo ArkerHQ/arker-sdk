@@ -39,7 +39,7 @@ var bodyCalls = map[string][]func(context.Context, *arker.Client) error{
 		return err
 	}},
 	"createFilesystem": {func(ctx context.Context, c *arker.Client) error {
-		_, err := c.CreateFilesystem(ctx, "n")
+		_, err := c.CreateFilesystem(ctx, arker.CreateFilesystemRequest{Name: "n", Type: "cache"})
 		return err
 	}},
 	"retirePoolWorker": {func(ctx context.Context, c *arker.Client) error {

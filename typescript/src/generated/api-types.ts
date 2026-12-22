@@ -246,7 +246,7 @@ export interface paths {
         put?: never;
         /**
          * Run a command
-         * @description Run a command. Set `time_to_background` to `0` to return a pollable run immediately after successful dispatch. A positive value bounds the synchronous wait, and omission uses the default window. A run that is still executing when the response is sent returns **202 Accepted** with a `run_id`; only a run that finished returns 200. If the run is cancelled before the response is sent, by a cancel or because its session or VM is deleted or its VM is restarted, the request returns 409 `conflict` on the `run`, with its id in `recovery`. The request that cancelled it still succeeds. Control requests do not accept `time_to_background`. `timeout` is the separate execution and kill bound. The request body is limited to 4 MiB (4194304 bytes) and a larger one returns 413. Write files with `sync` instead of embedding their content in `command`.
+         * @description Run a command. Set `time_to_background` to `0` to return a pollable run immediately after successful dispatch. A positive value bounds the synchronous wait, and omission uses the default window. A run that is still executing when the response is sent returns **202 Accepted** with a `run_id`; only a run that finished returns 200. If the run is cancelled before the response is sent, by a cancel or because its session or VM is deleted or its VM is restarted, the request returns 409 `conflict` on the `run`, with its id in `recovery`. The request that cancelled it still succeeds. Control requests do not accept `time_to_background`. `timeout` is the separate execution and kill bound. The request body is limited to 4 MiB (4194304 bytes) and a larger one returns 413. Each open session keeps a shell until it is deleted. When a run needs a new shell and the VM already holds as many as it can, the command does not run. A request still waiting returns 429 `quota_exceeded` on the VM's `pty_sessions` limit, and a run already answered 202 ends `failed` with the same message. Delete sessions you no longer use, then retry. Write files with `sync` instead of embedding their content in `command`.
          */
         post: operations["createRun"];
         delete?: never;
@@ -1108,7 +1108,7 @@ export interface components {
              */
             wake?: boolean;
         };
-        /** @description Mutate-and-forward. Host/path/header/body values support request-time `$`-token interpolation: `$domain`, `$path`, `$method`, `$vm_id`, `$body` (the request body as received, also `${…}`-braced), `${header:NAME}` (the request's header NAME, on inbound rules), and `$$` for a literal `$`. Unknown/unresolved tokens pass through unchanged. */
+        /** @description Mutate-and-forward. Host/path/header/body values support request-time `$`-token interpolation: `$domain`, `$path`, `$method`, `$vm_id`, `$body` (the request body as received, also `${…}`-braced), `${header:NAME}` (the request's header NAME, on inbound rules), and `$$` for a literal `$`. An outbound rule's `host` may use only `$domain`, `$vm_id` and `${secret:NAME}`, so the guest's request cannot choose where it is sent. Unknown/unresolved tokens pass through unchanged. */
         Rewrite: {
             /** @description Replacement request host. */
             host?: string;
@@ -1650,7 +1650,7 @@ export interface components {
             /** @description Region containing the resource or activity. */
             region?: string | null;
             /**
-             * @description Mount state. Creating a mount returns `attaching`; poll this resource for the outcome.
+             * @description Mount state. Creating a mount of an `s3` filesystem returns `attaching`; poll this resource for the outcome. A `cache` filesystem's mount is `mounted` when created.
              *
              *     `attaching` - the mount is pending. A stopped VM remains in this state until it resumes.
              *
@@ -1897,6 +1897,11 @@ export interface components {
             size_bytes?: number | null;
             /** @description Region containing the resource or activity. */
             region?: string | null;
+            /**
+             * @description How the filesystem keeps its files: `s3` or `cache` (see creating a filesystem).
+             * @enum {string|null}
+             */
+            type?: "s3" | "cache" | null;
             /** @description Public provider containing the filesystem. */
             provider?: components["schemas"]["Provider"] | null;
         };
@@ -1913,6 +1918,12 @@ export interface components {
         FilesystemCreateRequest: {
             /** @description Customer-defined resource name. */
             name: string;
+            /**
+             * @description How the filesystem keeps its files. `s3` (the default): every mount reads and writes the same files in object storage. `cache`: for build caches that many VMs write at once. Each mount is a private copy of the filesystem as it was when mounted, as fast as a local disk; when the mount is deleted, or its VM is, the files it created or changed are copied back, the last copy of a file winning, and files it deleted stay. Another mount sees them from its next mount. A VM with a `cache` filesystem mounted cannot be forked or made immutable. Not available in every region.
+             * @default s3
+             * @enum {string}
+             */
+            type?: "s3" | "cache";
         };
         /** @description Resources a VM actually holds. GPU values are per-GPU; see `gpu_count` for the VM's total. */
         VmResources: {
@@ -1997,7 +2008,7 @@ export interface components {
             description?: string | null;
             /** @description A change to the VM's metadata. Keys named are written or removed; the rest are kept, so concurrent changes to different keys do not overwrite each other. Omit it to leave the metadata unchanged. The metadata is stored before the response. Not supported for a VM in a self-hosted pool. */
             metadata?: components["schemas"]["VmMetadataUpdate"];
-            /** @description Make the VM immutable. Only `true` is accepted, and it must be the only field in its request: an immutable VM cannot be made mutable again. An immutable VM can be viewed, listed, forked, and deleted, and every request that would change it or start it is refused. A running VM is refused with `resource_busy`; retry once it is idle. Repeating the request for an immutable VM changes nothing. */
+            /** @description Make the VM immutable. Only `true` is accepted, and it must be the only field in its request: an immutable VM cannot be made mutable again. An immutable VM can be viewed, listed, forked, and deleted, and every request that would change it or start it is refused. A running VM is refused with `resource_busy`; retry once it is idle. A VM with a `cache` filesystem mounted is refused with `conflict`; delete the mount first. Repeating the request for an immutable VM changes nothing. */
             immutable?: boolean;
             /** @description CPU, memory, and disk configuration. A requested memory_mib must be within the memory autoscaling rule's inclusive bounds unless this PATCH changes the rule to allow it or removes it. */
             resources?: components["schemas"]["ResourcesInput"] | null;
@@ -5787,6 +5798,7 @@ export interface operations {
             401: components["responses"]["UnauthorizedError"];
             403: components["responses"]["ForbiddenError"];
             404: components["responses"]["NotFoundError"];
+            409: components["responses"]["ConflictError"];
             422: components["responses"]["UnsupportedOperationError"];
             429: components["responses"]["RateLimitedError"];
             500: components["responses"]["InternalError"];

@@ -397,6 +397,7 @@ class Filesystem:
     created_at: str
     size_bytes: int | None = None
     region: str | None = None
+    type: Literal['s3', 'cache'] | None = None
     provider: Provider | None = None
 
 
@@ -414,6 +415,7 @@ class DeleteFilesystemResponse:
 @dataclass(frozen=True)
 class FilesystemCreateRequest:
     name: str
+    type: Literal['s3', 'cache'] | None = 's3'
 
 
 @dataclass(frozen=True)

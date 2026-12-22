@@ -592,8 +592,11 @@ class Arker:
         payload = self._request("GET", path, base_url=self.base_url)
         return _decode_model(ListFilesystemsResponse, payload)
 
-    def create_filesystem(self, *, name: str) -> Filesystem:
-        request = FilesystemCreateRequest(name=name)
+    def create_filesystem(self, *, name: str, type: Literal["s3", "cache"] | None = None) -> Filesystem:
+        """Create a filesystem. Every mount of an ``s3`` filesystem, the default,
+        shares the same files. Each mount of a ``cache`` filesystem is a private
+        copy whose changes are saved back when the mount or its VM is deleted."""
+        request = FilesystemCreateRequest(name=name, type=type)
         return _filesystem(self._request("POST", "/v1/filesystems", request, base_url=self.base_url))
 
     def get_filesystem(self, filesystem_id: str) -> Filesystem:
