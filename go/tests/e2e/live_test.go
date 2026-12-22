@@ -666,7 +666,7 @@ func TestFilesystemsAndMounts(t *testing.T) {
 	h := setup(t)
 	ctx := budget(t, forkBudget)
 
-	fs, err := h.client.CreateFilesystem(ctx, unique("sdk-live-fs"))
+	fs, err := h.client.CreateFilesystem(ctx, arker.CreateFilesystemRequest{Name: unique("sdk-live-fs")})
 	if err != nil {
 		t.Fatalf("create filesystem: %v", err)
 	}

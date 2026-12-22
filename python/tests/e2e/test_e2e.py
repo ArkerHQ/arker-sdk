@@ -207,6 +207,34 @@ def test_an_immutable_vm_refuses_changes_and_forks_mutable(vm: VM) -> None:
         frozen.delete()
 
 
+def test_a_cache_mount_is_saved_back_for_the_next_mount(arker: Arker, vm: VM) -> None:
+    try:
+        filesystem = arker.create_filesystem(name=f"python-sdk-e2e-{secrets.token_hex(4)}", type="cache")
+    except ArkerError as error:
+        if error.code != "unsupported_operation":
+            raise
+        pytest.skip("this region has no cache filesystems")
+    try:
+        assert arker.get_filesystem(filesystem.filesystem_id).type == "cache"
+
+        def run_with_mount(command: str) -> str:
+            child = vm.fork(name="python-sdk-e2e-cache")
+            try:
+                assert child.create_mount(filesystem_id=filesystem.filesystem_id, path="/mnt/cache").state == "mounted"
+                return child.run(command).stdout
+            finally:
+                child.delete()
+
+        assert run_with_mount("echo built > /mnt/cache/out && sync && echo ok") == "ok\n"
+        # The save happens some time after the VM is deleted.
+        deadline = time.monotonic() + 240
+        while run_with_mount("cat /mnt/cache/out") != "built\n":
+            assert time.monotonic() < deadline
+            time.sleep(5)
+    finally:
+        arker.delete_filesystem(filesystem.filesystem_id)
+
+
 def test_control_plane_works_without_placement(monkeypatch) -> None:
     """No placement still reaches the control plane, and says so for compute."""
     for name in ("ARKER_BASE_URL", "ARKER_PROVIDER", "ARKER_REGION"):

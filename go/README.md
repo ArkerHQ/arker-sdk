@@ -33,7 +33,7 @@ calls do not require a placement. VM operations require a regional endpoint.
 | `ListRuns` `ListRegions` `Whoami` | `Run` `ListRuns` `GetRun` `CancelRun` |
 | `ListFilesystems` `CreateFilesystem` | `ListSessions` `CreateSession` `GetSession` |
 | `GetFilesystem` `DeleteFilesystem` | `UpdateSession` `DeleteSession` |
-| `ListPools` `GetPool` `ListPoolWorkers` | |
+| `ListPools` `GetPool` `ListPoolWorkers` `RetirePoolWorker` | |
 | `CreatePool` `UpdatePool` `RenamePool` `DeletePool` `AddPoolCommitment` | |
 | `BaseURL` `ControlBaseURL` `Provider` `Region` | `GetPolicies` `SetPolicies` |
 | package-level `DiscoverRegions` | `ReadFile` `WriteFile` `SyncDir` |

@@ -51,7 +51,8 @@ CALLS: dict[str, list[Callable[[sdk.Arker], object]]] = {
     ],
     "patchSession": [lambda c: c.vm("vm_1").update_session("s1", cols=80, rows=24, timeout_secs=60)],
     "createMount": [lambda c: c.vm("vm_1").create_mount(filesystem_id="f", path="/mnt")],
-    "createFilesystem": [lambda c: c.create_filesystem(name="n")],
+    "createFilesystem": [lambda c: c.create_filesystem(name="n", type="cache")],
+    "retirePoolWorker": [lambda c: c.retire_pool_worker("p1", "w1", revoke_all_pool_keys=True)],
     "createApiKey": [lambda c: c.create_api_key(name="n", scopes=[{"vm_id": "vm_1"}])],
 }
 

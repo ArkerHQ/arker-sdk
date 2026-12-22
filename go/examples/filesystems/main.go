@@ -27,7 +27,7 @@ func main() {
 	}
 	fmt.Printf("org %s (%s)\n", who.OrgID, who.OrgName)
 
-	fs, err := client.CreateFilesystem(ctx, fmt.Sprintf("shared-%d", time.Now().Unix()))
+	fs, err := client.CreateFilesystem(ctx, arker.CreateFilesystemRequest{Name: fmt.Sprintf("shared-%d", time.Now().Unix())})
 	if err != nil {
 		log.Fatalf("create filesystem: %v", err)
 	}

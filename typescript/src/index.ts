@@ -346,6 +346,7 @@ export type CreateSelfHostedPoolRequest = ApiSchema<"CreateSelfHostedPoolRequest
 export type UpdatePoolRequest = ApiSchema<"UpdatePoolRequest">;
 export type ListPoolsResponse = ApiSchema<"ListPoolsResponse">;
 export type ListPoolWorkersResponse = ApiSchema<"ListPoolWorkersResponse">;
+export type RetirePoolWorkerResponse = ApiSchema<"RetirePoolWorkerResponse">;
 export type Worker = ApiSchema<"Worker">;
 export type CreatePoolOptions = CreatePoolRequest;
 
@@ -918,6 +919,21 @@ export class Arker {
 
   async listPoolWorkers(poolId: string): Promise<ListPoolWorkersResponse> {
     return this._request("GET", `/v1/pools/${pathSegment(poolId)}/workers`);
+  }
+
+  /**
+   * Retire one worker of a pool. A self-hosted pool needs `revokeAllPoolKeys: true`,
+   * which withdraws the shared credentials of every worker in the pool. For BYOC,
+   * `false` retires only this host.
+   */
+  async retirePoolWorker(
+    poolId: string,
+    workerId: string,
+    options: { revokeAllPoolKeys: boolean },
+  ): Promise<RetirePoolWorkerResponse> {
+    return this._request("POST", `/v1/pools/${pathSegment(poolId)}/workers/${pathSegment(workerId)}/retire`, {
+      revoke_all_pool_keys: options.revokeAllPoolKeys,
+    });
   }
 
   // ── API keys (org-scoped, control plane) ──────────────────────────

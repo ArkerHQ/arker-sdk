@@ -17,12 +17,10 @@ type Resources struct {
 	VGPU      *float64 `json:"vgpu,omitempty"`
 }
 
-// AutoscalingRule bounds one resource. A VM's rules set TargetUtilization and
-// its disk rule leaves Min out; a pool's rules set only Min and Max.
+// AutoscalingRule bounds one resource. A VM's disk rule leaves Min out.
 type AutoscalingRule struct {
-	Min               int     `json:"min,omitempty"`
-	Max               int     `json:"max"`
-	TargetUtilization float64 `json:"target_utilization,omitempty"`
+	Min int `json:"min,omitempty"`
+	Max int `json:"max"`
 }
 
 // AutoscalingUpdate replaces rules by resource: "vcpu", "memory_mib" or
@@ -126,10 +124,12 @@ type ForkRequest struct {
 	Platforms     []string           `json:"platforms,omitempty"`
 	// Layers is the state inherited from the source. Omit it, or pass
 	// ["disk","memory"], for a warm fork that resumes where the source left off.
-	Layers          []string      `json:"layers,omitempty"`
-	Disk            *bool         `json:"disk,omitempty"`
-	Durable         *bool         `json:"durable,omitempty"`
-	NestedVirt      *bool         `json:"nestedvirt,omitempty"`
+	Layers     []string `json:"layers,omitempty"`
+	Disk       *bool    `json:"disk,omitempty"`
+	Durable    *bool    `json:"durable,omitempty"`
+	NestedVirt *bool    `json:"nestedvirt,omitempty"`
+	// Systemd boots an image fork with systemd as PID 1.
+	Systemd         *bool         `json:"systemd,omitempty"`
 	QueueingTimeout *int          `json:"queueing_timeout,omitempty"`
 	Policies        *PolicyUpdate `json:"policies,omitempty"`
 	RegistryAuth    *RegistryAuth `json:"registry_auth,omitempty"`

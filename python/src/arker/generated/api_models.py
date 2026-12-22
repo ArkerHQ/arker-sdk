@@ -397,6 +397,7 @@ class Filesystem:
     created_at: str
     size_bytes: int | None = None
     region: str | None = None
+    type: Literal['s3', 'cache'] | None = None
     provider: Provider | None = None
 
 
@@ -414,6 +415,7 @@ class DeleteFilesystemResponse:
 @dataclass(frozen=True)
 class FilesystemCreateRequest:
     name: str
+    type: Literal['s3', 'cache'] | None = 's3'
 
 
 @dataclass(frozen=True)
@@ -467,13 +469,11 @@ class VmNetwork:
 class AutoscalingRule:
     min: int
     max: int
-    target_utilization: float
 
 
 @dataclass(frozen=True)
 class DiskAutoscalingRule:
     max: int
-    target_utilization: float
 
 
 @dataclass(frozen=True)
@@ -557,6 +557,7 @@ OpenApiOperationId: TypeAlias = Literal[
     'updatePool',
     'deletePool',
     'listPoolWorkers',
+    'retirePoolWorker',
     'heartbeatWorker',
     'openWorkerTunnel',
     'reconcileWorkerVms',
@@ -1731,6 +1732,18 @@ class ListPoolWorkersResponse:
 
 
 @dataclass(frozen=True)
+class RetirePoolWorkerRequest:
+    revoke_all_pool_keys: bool
+
+
+@dataclass(frozen=True)
+class RetirePoolWorkerResponse:
+    worker_id: str
+    pool_keys_revoked: bool
+    containment_pending: bool
+
+
+@dataclass(frozen=True)
 class WorkerVmActivity:
     forks: int
 
@@ -1847,6 +1860,7 @@ class ApiKeyPoolScope:
 @dataclass(frozen=True)
 class VmMetricsProvisionedAvg:
     vcpu: float
+    vcpu_guaranteed: float
     memory_mib: int
     disk_mib: int
 
@@ -1854,6 +1868,7 @@ class VmMetricsProvisionedAvg:
 @dataclass(frozen=True)
 class VmMetricsProvisioned:
     vcpu: int
+    vcpu_guaranteed: int
     memory_mib: int
     disk_mib: int
 
@@ -1899,6 +1914,7 @@ EventAction: TypeAlias = Literal[
     'pool_create',
     'pool_update',
     'pool_delete',
+    'pool_worker_retire',
     'ssh_key_delete',
     'api_key_create',
     'api_key_revoke',
@@ -2174,6 +2190,12 @@ class HeartbeatWorkerParameters:
     pool_id: str
     worker_id: str
     incarnation: str | None = None
+
+
+@dataclass(frozen=True)
+class RetirePoolWorkerParameters:
+    pool_id: str
+    worker_id: str
 
 
 @dataclass(frozen=True)
@@ -2633,6 +2655,7 @@ class ForkRequest1:
     image: None = None
     dockerfile: None = None
     nestedvirt: bool | None = None
+    systemd: bool | None = None
     source_org_id: None = None
     source_org_name: None = None
     name: str | None = None
@@ -2661,6 +2684,7 @@ class ForkRequest2:
     image: None = None
     dockerfile: None = None
     nestedvirt: bool | None = None
+    systemd: bool | None = None
     source_org_id: None = None
     source_org_name: None = None
     name: str | None = None
@@ -2690,6 +2714,7 @@ class ForkRequest3:
     image: None = None
     dockerfile: None = None
     nestedvirt: bool | None = None
+    systemd: bool | None = None
     source_org_name: None = None
     name: str | None = None
     description: str | None = None
@@ -2718,6 +2743,7 @@ class ForkRequest4:
     image: None = None
     dockerfile: None = None
     nestedvirt: bool | None = None
+    systemd: bool | None = None
     source_org_id: None = None
     name: str | None = None
     description: str | None = None
@@ -2745,6 +2771,7 @@ class ForkRequest5:
     source_vm_name: None = None
     dockerfile: None = None
     nestedvirt: bool | None = None
+    systemd: bool | None = None
     source_org_id: None = None
     source_org_name: None = None
     name: str | None = None
@@ -2773,6 +2800,7 @@ class ForkRequest6:
     source_vm_name: None = None
     image: None = None
     nestedvirt: bool | None = None
+    systemd: bool | None = None
     source_org_id: None = None
     source_org_name: None = None
     name: str | None = None

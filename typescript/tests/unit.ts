@@ -508,10 +508,10 @@ async function testUpdateSendsPolicies(): Promise<void> {
   // An autoscaling rule set to null turns that resource's autoscaling off.
   fetch.addJson(isPatch, 200, vm);
   await client(fetch).vm("vm_1").update({
-    resources_autoscaling: { vcpu: { min: 1, max: 3, target_utilization: 0.6 }, memory_mib: null },
+    resources_autoscaling: { vcpu: { min: 1, max: 3 }, memory_mib: null },
   });
   assert.deepEqual(JSON.parse(fetch.calls[7]!.body!), {
-    resources_autoscaling: { vcpu: { min: 1, max: 3, target_utilization: 0.6 }, memory_mib: null },
+    resources_autoscaling: { vcpu: { min: 1, max: 3 }, memory_mib: null },
   });
 
   // A metadata key set to null is removed; a list filter is one parameter per key.
@@ -808,6 +808,7 @@ async function testPoolsV2(): Promise<void> {
   fetch.addJson(route("PATCH", "/pool-1"), 200, POOL);
   fetch.addJson(route("PATCH", "/pool-1"), 200, POOL);
   fetch.addJson(route("GET", "/pool-1/workers"), 200, { workers: [] });
+  fetch.addJson(route("POST", "/pool-1/workers/w-1/retire"), 202, { worker_id: "w-1", pool_keys_revoked: false, containment_pending: false });
   fetch.addJson(route("DELETE", "/pool-1"), 202, { ...POOL, state: "deleting" });
   fetch.addJson((m,u) => m === "GET" && u === "https://control.invalid/api/v1/pools?cursor=next&limit=2", 200, { pools: [POOL], next_cursor: null });
   const client = poolClient(fetch);
@@ -816,11 +817,13 @@ async function testPoolsV2(): Promise<void> {
   await client.addPoolCommitment("pool-1", commitment);
   await client.renamePool("pool-1", null);
   await client.listPoolWorkers("pool-1");
+  assert.equal((await client.retirePoolWorker("pool-1", "w-1", { revokeAllPoolKeys: false })).worker_id, "w-1");
   assert.equal((await client.deletePool("pool-1")).state, "deleting");
   await client.listPools({ cursor: "next", limit: 2 });
   assert.deepEqual(JSON.parse(fetch.calls[0]!.body!), POOL_REQUEST);
   assert.deepEqual(JSON.parse(fetch.calls[2]!.body!), { commitments: [...POOL.commitments, commitment] });
   assert.deepEqual(JSON.parse(fetch.calls[3]!.body!), { name: null });
+  assert.deepEqual(JSON.parse(fetch.calls[5]!.body!), { revoke_all_pool_keys: false });
   assert.equal(fetch.calls[0]!.headers["idempotency-key"], undefined);
 }
 async function testPoolQuotaIsNotRetried(): Promise<void> {
