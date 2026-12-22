@@ -26,9 +26,11 @@ const (
 	// ArkerOrgID selects an Arker-owned public source in a ForkRequest.
 	ArkerOrgID = "ArkerHQ"
 
-	// Must exceed the server's sync window or the request is abandoned exactly
-	// as the background ack arrives, and Run never gets to poll.
-	defaultTimeout    = 300 * time.Second
+	// maxSyncWindow is the longest a run can hold its request open. The request
+	// must outlive it, or it is abandoned exactly as the background ack arrives,
+	// and Run never gets to poll.
+	maxSyncWindow     = 300 * time.Second
+	defaultTimeout    = maxSyncWindow + runPollMargin
 	defaultAttempts   = 4 // TOTAL wire attempts, not four on top of the first
 	defaultBaseDelay  = 200 * time.Millisecond
 	defaultMaxDelay   = 2 * time.Second
