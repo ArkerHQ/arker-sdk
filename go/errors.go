@@ -17,6 +17,9 @@ type Error struct {
 	StatusCode int
 	Retryable  *bool
 	RetryAfter *float64
+	// IdempotencyKey is the key the failed request carried, if any. A fork sent
+	// again with it returns the VM the first one made.
+	IdempotencyKey string
 	// work is the error's recovery.work: whether the server may have acted.
 	work string
 }
@@ -40,13 +43,14 @@ func IsNotFound(err error) bool { return statusIs(err, http.StatusNotFound) }
 func IsConflict(err error) bool { return statusIs(err, http.StatusConflict) }
 
 // UnknownOutcomeError means a MUTATION failed at the transport layer, so
-// whether the server acted is unknown. Not retryable: the work may be done,
-// and retrying blind is how one fork becomes two VMs. Retry only with the same
-// IdempotencyKey.
+// whether the server acted is unknown. Retrying blind is how one fork becomes
+// two VMs: retry only with the same IdempotencyKey, which is empty when the
+// request carried none.
 type UnknownOutcomeError struct {
-	Method string
-	Path   string
-	Err    error
+	Method         string
+	Path           string
+	IdempotencyKey string
+	Err            error
 }
 
 func (e *UnknownOutcomeError) Error() string {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -32,47 +33,7 @@ func testClient(t *testing.T, h http.HandlerFunc) (*arker.Client, func()) {
 
 // ── Idempotency ─────────────────────────────────────────────────────────
 
-func TestForkSendsNoKeyUnlessAsked(t *testing.T) {
-	// OFF is the default. An unkeyed fork is never deduplicated, which is the
-	// API's own behaviour -- a caller who says nothing must get exactly that,
-	// not a key the SDK decided to add.
-	var key string
-	var present bool
-	c, done := testClient(t, func(w http.ResponseWriter, r *http.Request) {
-		key = r.Header.Get("Idempotency-Key")
-		present = r.Header.Values("Idempotency-Key") != nil
-		fmt.Fprint(w, forkVM)
-	})
-	defer done()
-
-	if _, err := c.Fork(context.Background(), arker.ForkRequest{SourceVMName: "base"}); err != nil {
-		t.Fatalf("fork: %v", err)
-	}
-	if present {
-		t.Fatalf("an unrequested fork sent Idempotency-Key %q", key)
-	}
-}
-
-func TestAnExplicitKeyWinsOverTheFlag(t *testing.T) {
-	var key string
-	c, done := testClient(t, func(w http.ResponseWriter, r *http.Request) {
-		key = r.Header.Get("Idempotency-Key")
-		fmt.Fprint(w, forkVM)
-	})
-	defer done()
-
-	_, err := c.Fork(context.Background(), arker.ForkRequest{
-		SourceVMName: "base", Idempotency: true, IdempotencyKey: "caller-chosen",
-	})
-	if err != nil {
-		t.Fatalf("fork: %v", err)
-	}
-	if key != "caller-chosen" {
-		t.Fatalf("key was %q; the explicit key must win over the flag", key)
-	}
-}
-
-func TestForkGeneratesAKeyWhenIdempotencyIsRequested(t *testing.T) {
+func TestForkCarriesAGeneratedKey(t *testing.T) {
 	var key string
 	var body map[string]any
 	c, done := testClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -82,7 +43,7 @@ func TestForkGeneratesAKeyWhenIdempotencyIsRequested(t *testing.T) {
 	})
 	defer done()
 
-	if _, err := c.Fork(context.Background(), arker.ForkRequest{SourceVMName: "base", Idempotency: true}); err != nil {
+	if _, err := c.Fork(context.Background(), arker.ForkRequest{SourceVMName: "base"}); err != nil {
 		t.Fatalf("fork: %v", err)
 	}
 	if key == "" {
@@ -118,7 +79,7 @@ func TestForkRetryReusesTheSameIdempotencyKey(t *testing.T) {
 	})
 	defer done()
 
-	if _, err := c.Fork(context.Background(), arker.ForkRequest{SourceVMName: "base", Idempotency: true}); err != nil {
+	if _, err := c.Fork(context.Background(), arker.ForkRequest{SourceVMName: "base"}); err != nil {
 		t.Fatalf("fork: %v", err)
 	}
 	if len(keys) != 2 {
@@ -159,7 +120,7 @@ func TestTwoForksDoNotShareAGeneratedKey(t *testing.T) {
 	defer done()
 
 	for range 2 {
-		if _, err := c.Fork(context.Background(), arker.ForkRequest{SourceVMName: "base", Idempotency: true}); err != nil {
+		if _, err := c.Fork(context.Background(), arker.ForkRequest{SourceVMName: "base"}); err != nil {
 			t.Fatalf("fork: %v", err)
 		}
 	}
@@ -171,9 +132,8 @@ func TestTwoForksDoNotShareAGeneratedKey(t *testing.T) {
 // ── arker.Retry safety ────────────────────────────────────────────────────────
 
 func TestMutationIsNotRetriedOnTransportFailure(t *testing.T) {
-	// The 2026-07-31 shape: the server acts, the response is lost. Retrying
-	// blind is how one fork becomes two VMs. The caller must be told the
-	// outcome is unknown instead.
+	// The server acts, the response is lost. Retrying blind runs the command
+	// twice. The caller must be told the outcome is unknown instead.
 	var n int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&n, 1)
@@ -190,7 +150,7 @@ func TestMutationIsNotRetriedOnTransportFailure(t *testing.T) {
 	c, _ := arker.New(arker.Options{APIKey: "k", BaseURL: srv.URL,
 		Retry: &arker.Retry{Attempts: 4, BaseDelay: time.Millisecond, MaxDelay: time.Millisecond}})
 
-	_, err := c.Fork(context.Background(), arker.ForkRequest{SourceVMName: "base"})
+	_, err := c.VM("vm_1").Run(context.Background(), arker.RunRequest{Command: "true"})
 	if err == nil {
 		t.Fatal("a lost response reported success")
 	}
@@ -200,6 +160,107 @@ func TestMutationIsNotRetriedOnTransportFailure(t *testing.T) {
 	}
 	if got := atomic.LoadInt32(&n); got != 1 {
 		t.Fatalf("mutation was retried %d times; the outcome was unknown", got)
+	}
+}
+
+// forkServer makes one VM per idempotency key, as the API does. It answers the
+// first requests with failures, and the rest with the VM.
+func forkServer(t *testing.T, failures ...http.HandlerFunc) (*arker.Client, map[string]string) {
+	t.Helper()
+	vms := map[string]string{}
+	var n int
+	c, done := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		n++
+		key := r.Header.Get("Idempotency-Key")
+		if key == "" {
+			key = fmt.Sprintf("unkeyed-%d", n)
+		}
+		if vms[key] == "" {
+			vms[key] = fmt.Sprintf("vm_%d", len(vms)+1)
+		}
+		if n <= len(failures) {
+			failures[n-1](w, r)
+			return
+		}
+		fmt.Fprintf(w, `{"vm_id":%q}`, vms[key])
+	})
+	t.Cleanup(done)
+	return c, vms
+}
+
+func dropConnection(w http.ResponseWriter, _ *http.Request) {
+	conn, _, _ := w.(http.Hijacker).Hijack()
+	_ = conn.Close()
+}
+
+func cutAnswerShort(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Length", "100")
+	fmt.Fprint(w, `{"vm_id":`)
+}
+
+// The answer to a repeated key while the first fork is still running.
+func stillForking(w http.ResponseWriter, _ *http.Request) {
+	w.WriteHeader(http.StatusConflict)
+	fmt.Fprint(w, `{"error":{"code":"resource_busy","message":"x","retry_after_seconds":0,"recovery":{"work":"unknown","context":{"vm_id":"vm_1"}}}}`)
+}
+
+func TestAForkWhoseAnswerIsLostMakesOneVM(t *testing.T) {
+	for name, failures := range map[string][]http.HandlerFunc{
+		"connection dropped":        {dropConnection},
+		"answer cut short":          {cutAnswerShort},
+		"dropped and still forking": {dropConnection, stillForking},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, vms := forkServer(t, failures...)
+			vm, err := c.Fork(context.Background(), arker.ForkRequest{SourceVMName: "base"})
+			if err != nil {
+				t.Fatalf("fork: %v", err)
+			}
+			if len(vms) != 1 || vm.ID != "vm_1" {
+				t.Fatalf("one fork made %d VMs and returned %s", len(vms), vm.ID)
+			}
+		})
+	}
+}
+
+func TestAFailedForkReportsTheKeyThatRecoversItsVM(t *testing.T) {
+	expired := func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
+	for name, failure := range map[string]http.HandlerFunc{
+		"connection dropped": dropConnection,
+		"still forking":      stillForking,
+		"caller's deadline":  expired,
+	} {
+		t.Run(name, func(t *testing.T) {
+			failures := []http.HandlerFunc{failure, failure, failure, failure}
+			if name == "caller's deadline" {
+				failures = failures[:1]
+			}
+			c, vms := forkServer(t, failures...)
+			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			defer cancel()
+			_, err := c.Fork(ctx, arker.ForkRequest{SourceVMName: "base"})
+
+			var key string
+			var unknown *arker.UnknownOutcomeError
+			var apiErr *arker.Error
+			switch {
+			case errors.As(err, &unknown):
+				key = unknown.IdempotencyKey
+			case errors.As(err, &apiErr):
+				key = apiErr.IdempotencyKey
+			}
+			if name == "caller's deadline" && !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("the caller's deadline is hidden: %v", err)
+			}
+			vm, err := c.Fork(context.Background(), arker.ForkRequest{SourceVMName: "base", IdempotencyKey: key})
+			if err != nil {
+				t.Fatalf("fork again: %v", err)
+			}
+			if len(vms) != 1 || vm.ID != "vm_1" {
+				t.Fatalf("forking again with key %q made %d VMs", key, len(vms))
+			}
+		})
 	}
 }
 
