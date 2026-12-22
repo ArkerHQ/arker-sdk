@@ -75,8 +75,8 @@ arker.IsNotFound(err)   // 404
 arker.IsConflict(err)   // 409
 ```
 
-`UnknownOutcomeError` means a **mutation** failed at the transport layer, so
-whether the server acted is unknown. Except for a fork, whose key makes it safe
+`UnknownOutcomeError` means a **mutation** got no usable answer, so whether the
+server acted is unknown. Except for a fork, whose key makes it safe
 to send again, the SDK does not retry those: the work may be done. Reads are
 retried normally, as are responses the server marks retryable (and 429/502/503/504,
 and a 409 that says when to try again).

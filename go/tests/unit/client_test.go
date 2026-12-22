@@ -226,16 +226,15 @@ func TestAForkWhoseAnswerIsLostMakesOneVM(t *testing.T) {
 
 func TestAFailedForkReportsTheKeyThatRecoversItsVM(t *testing.T) {
 	expired := func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
-	for name, failure := range map[string]http.HandlerFunc{
-		"connection dropped": dropConnection,
-		"still forking":      stillForking,
-		"caller's deadline":  expired,
+	html := func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "<html>") }
+	for name, failures := range map[string][]http.HandlerFunc{
+		"connection dropped": {dropConnection, dropConnection, dropConnection, dropConnection},
+		"still forking":      {stillForking, stillForking, stillForking, stillForking},
+		"unreadable answer":  {html},
+		"no VM id":           {func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "{}") }},
+		"caller's deadline":  {expired},
 	} {
 		t.Run(name, func(t *testing.T) {
-			failures := []http.HandlerFunc{failure, failure, failure, failure}
-			if name == "caller's deadline" {
-				failures = failures[:1]
-			}
 			c, vms := forkServer(t, failures...)
 			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 			defer cancel()

@@ -159,18 +159,19 @@ func (c *Client) do(ctx context.Context, cl call) (int, error) {
 	for attempt := range max(1, c.retry.Attempts) {
 		status, raw, err := c.send(ctx, base, cl, payload)
 		if err != nil {
-			switch {
 			// Same last-attempt guard the API-error branch has below. Without
 			// it the final failure still sleeps a full backoff before giving
 			// up, adding up to MaxDelay of pure dead latency to every call
 			// that exhausts its attempts.
-			case repeatable && attempt < c.retry.Attempts-1 && c.backoff(ctx, attempt, nil):
+			if repeatable && attempt < c.retry.Attempts-1 && c.backoff(ctx, attempt, nil) {
 				lastErr = err
 				continue
-			case cl.key != "", !repeatable && ctx.Err() == nil:
-				return status, &UnknownOutcomeError{cl.method, cl.path, cl.key, err}
-			case ctx.Err() != nil:
+			}
+			if ctx.Err() != nil {
 				return status, ctx.Err()
+			}
+			if !repeatable {
+				return status, &UnknownOutcomeError{cl.method, cl.path, cl.key, err}
 			}
 			return status, err
 		}

@@ -246,13 +246,19 @@ func (c *Client) Fork(ctx context.Context, req ForkRequest) (*VM, error) {
 		return nil, err
 	}
 	var info VMInfo
-	if _, err := c.do(ctx, call{
+	_, err = c.do(ctx, call{
 		method: http.MethodPost, path: "/v1/fork", base: base, body: req, key: key, out: &info, repeatable: true,
-	}); err != nil {
-		return nil, err
+	})
+	if err == nil && strings.TrimSpace(info.VMID) == "" {
+		err = errors.New("arker: fork returned no vm_id")
 	}
-	if strings.TrimSpace(info.VMID) == "" {
-		return nil, errors.New("arker: fork returned no vm_id")
+	if err != nil {
+		var apiErr *Error
+		if !errors.As(err, &apiErr) {
+			// The VM may exist, whatever ended the call: report the key that finds it.
+			err = &UnknownOutcomeError{http.MethodPost, "/v1/fork", key, err}
+		}
+		return nil, err
 	}
 	return c.newVM(&info, base), nil
 }
