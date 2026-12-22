@@ -1,6 +1,6 @@
 {
   "name": "@arker-ai/sdk",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "TypeScript SDK for Arker virtual machines.",
   "type": "module",
   "main": "./dist/index.cjs",
