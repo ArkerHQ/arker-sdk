@@ -1,6 +1,8 @@
 """Shape the contract for go/generated.go: the operations the Go client
 generates, in the client's own names and types. OpenAPI Generator writes it out
-with scripts/go-client."""
+with scripts/go-client.
+
+A shape the client has no Go for yet is an error here, never a guess."""
 
 from __future__ import annotations
 
@@ -10,10 +12,12 @@ import textwrap
 TAGS = {"API keys", "Filesystems", "Pools"}
 
 # What the contract does not say.
-CONTROL_PLANE = {"createApiKey", "listApiKeys", "revokeApiKey", "listPools"}
+CONTROL_PLANE_TAGS = {"API keys"}
+CONTROL_PLANE = {"listPools"}
 ABSENT_OK = {"deleteFilesystem", "deleteMount"}  # deleting what is gone succeeds
 BODY_AS_ARGUMENTS = {"createMount": ["filesystem_id", "path"], "retirePoolWorker": ["revoke_all_pool_keys"]}
 EMBEDS = {"CreatedApiKey": "ApiKey"}
+OMITTED = {"ApiKey": {"role", "vm_id", "pool_id", "action"}}  # deprecated before Go had them
 RENAMED = {
     "FilesystemCreateRequest": "CreateFilesystemRequest",
     "RetirePoolWorkerResponse": "RetiredPoolWorker",
@@ -24,6 +28,7 @@ GO_TYPES = {
     "PoolResourcesAutoscalingUpdate": "AutoscalingUpdate",
     "PoolResourcesOvercommitFactor": "map[string]float64",
 }
+GO_SCALARS = {"string", "integer", "boolean", "array"}
 INITIALISMS = {
     "api": "API",
     "byoc": "BYOC",
@@ -34,6 +39,11 @@ INITIALISMS = {
     "vcpu": "VCPU",
     "vm": "VM",
 }
+
+
+def require(condition: object, problem: str) -> None:
+    if not condition:
+        raise ValueError(f"scripts/go_contract.py: {problem}")
 
 
 def go_name(name: str) -> str:
@@ -73,6 +83,7 @@ class GoContract:
     def variants(self, schema: dict) -> list[dict]:
         """The objects a schema can be, or [] when it is not an object."""
         schema = self.resolve(schema)
+        require("allOf" not in schema, "allOf is not supported")
         if "properties" in schema:
             return [schema]
         return [found for branch in schema.get("oneOf", []) for found in self.variants(branch)]
@@ -87,6 +98,7 @@ class GoContract:
         """What a field holds when it is not null, and whether it can be null."""
         branches = [branch for branch in schema.get("anyOf", []) if branch != {"type": "null"}]
         if branches:
+            require(len(branches) == 1, f"a field can be more than one type: {branches}")
             return self.value(branches[0])[0], True
         name = schema.get("$ref", "").rsplit("/", 1)[-1]
         if name in GO_TYPES:
@@ -95,6 +107,7 @@ class GoContract:
             return {"$ref": self.object(name)}, False
         schema = self.resolve(schema)
         types = schema["type"] if isinstance(schema["type"], list) else [schema["type"]]
+        require(types[0] in GO_SCALARS and set(types[1:]) <= {"null"}, f"no Go type for {name or types}")
         out = {"type": types[0]}
         if types[0] == "array":
             out["items"] = self.value(schema["items"])[0]
@@ -106,6 +119,7 @@ class GoContract:
         name = go_type(schema)
         reference = f"#/components/schemas/{name}"
         if name in self.shaped:
+            require(not patch, f"{name} is sent in a patch and elsewhere")
             return reference
         shaped = self.shaped[name] = {"type": "object", "x-type": name if exported else name[0].lower() + name[1:]}
         node = {"$ref": f"#/components/schemas/{schema}"}
@@ -123,16 +137,13 @@ class GoContract:
                 field, [v["properties"][field] for v in variants if field in v["properties"]], field in required, patch
             )
             for field in dict.fromkeys(field for variant in variants for field in variant["properties"])
-            if field not in inherited
+            if field not in inherited | OMITTED.get(schema, set())
         }
-        shaped["properties"] = {field: value for field, value in shaped["properties"].items() if value}
         shaped["required"] = sorted(required & shaped["properties"].keys())
         return reference
 
-    def field(self, name: str, declared: list[dict], required: bool, patch: bool) -> dict | None:
+    def field(self, name: str, declared: list[dict], required: bool, patch: bool) -> dict:
         """One field, from its declaration in each variant that has it."""
-        if all(self.resolve(schema).get("deprecated") for schema in declared):
-            return None
         values = [self.value(schema) for schema in declared]
         out = dict(values[0][0])
         # A string, list or map says "absent" by being empty, except in a patch,
@@ -142,6 +153,10 @@ class GoContract:
             out["x-pointer"] = any(nullable for _, nullable in values)
         else:
             out["x-pointer"] = out.get("x-type") != "AutoscalingUpdate" and (patch or not empty_is_absent)
+        nested = (out.get("$ref") or out.get("items", {}).get("$ref", "")).rsplit("/", 1)[-1]
+        if patch and nested:
+            optional = self.shaped[nested]["properties"].keys() - set(self.shaped[nested]["required"])
+            require(not optional, f"a patch could not clear {optional} in {nested}")
         out["x-name"] = go_name(name)
         documented = dict.fromkeys(self.description(schema) for schema in declared)
         if text := "\n\n".join(filter(None, documented)):
@@ -178,7 +193,10 @@ class GoContract:
                 if parameter["in"] == "query"
             ],
         }
-        if on_vm or op_id in CONTROL_PLANE:
+        for parameter in map(self.resolve, declared):
+            scalar = self.value(parameter["schema"])[0]["type"] in ("string", "integer")
+            require(scalar and parameter["in"] != "header", f"{op_id}: no Go for parameter {parameter['name']}")
+        if on_vm or op_id in CONTROL_PLANE or CONTROL_PLANE_TAGS & set(operation["tags"]):
             out["x-base"] = "v.baseURL" if on_vm else "c.controlURL"
         if op_id in ABSENT_OK:
             out["x-absent-ok"] = True
@@ -189,6 +207,7 @@ class GoContract:
                 self.object(body, patch=method == "patch", exported=not as_arguments).rsplit("/", 1)[1]
             ]
             if as_arguments:
+                require(set(BODY_AS_ARGUMENTS[op_id]) == request["properties"].keys(), f"{op_id}: its body changed")
                 fields = [(name, request["properties"][name]) for name in BODY_AS_ARGUMENTS[op_id]]
                 out["x-args"] += [
                     f"{go_argument(name)} {'bool' if field['type'] == 'boolean' else 'string'}"
