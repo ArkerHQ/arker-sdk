@@ -17,6 +17,8 @@ type ApiQuery<Name extends keyof operations> = NonNullable<
 >;
 
 export const CHUNK_SIZE = 4 * 1024 * 1024;
+/** Chunks of one file in flight at once. Each is in memory as bytes, as base64 and as a request body. */
+const UPLOAD_CONCURRENCY = 8;
 
 export const STREAM_MAX_BYTES = 64 * 1024 * 1024;
 
@@ -1651,16 +1653,33 @@ export class VM {
     path: string, size: number, read: (start: number, length: number) => Promise<Uint8Array>, isSecret = false,
   ): Promise<void> {
     const uploadId = ulid();
-    let result: SyncWriteResult | undefined;
-    for (let start = 0; start < Math.max(size, 1); start += CHUNK_SIZE) {
+    const sendChunk = async (start: number): Promise<SyncWriteResult> => {
       const end = Math.min(start + CHUNK_SIZE, size);
       const data = await read(start, end - start);
-      result = await this.sendOneWrite({
+      return this.sendOneWrite({
         path, size, upload_id: uploadId, content: bytesToBase64(data),
         start, end, is_secret: isSecret,
       });
+    };
+
+    // The first chunk creates the upload, so the others start once it is accepted.
+    let result = await sendChunk(0);
+    if (size > CHUNK_SIZE) {
+      const lastStart = (Math.ceil(size / CHUNK_SIZE) - 1) * CHUNK_SIZE;
+      let nextStart = CHUNK_SIZE;
+      const errors: unknown[] = [];
+      await Promise.all(Array.from({ length: UPLOAD_CONCURRENCY }, async () => {
+        while (nextStart < lastStart && errors.length === 0) {
+          const start = nextStart;
+          nextStart += CHUNK_SIZE;
+          await sendChunk(start).catch((error: unknown) => errors.push(error));
+        }
+      }));
+      if (errors.length > 0) throw errors[0];
+      // The last chunk completes the file, so it is sent only when every other chunk is stored.
+      result = await sendChunk(lastStart);
     }
-    assertWriteComplete(result!, "inline write");
+    assertWriteComplete(result, "inline write");
   }
 
   private async sendOneWrite(entry: SyncWriteEntry): Promise<SyncWriteResult> {

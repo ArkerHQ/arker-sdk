@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import {
   Arker,
   ArkerError,
+  CHUNK_SIZE,
   VM,
   discoverRegions,
   type CompletedRunResult,
@@ -1222,6 +1223,81 @@ async function testSyncWriteDoesNotRetryAmbiguousNetworkFailure(): Promise<void>
   assert.equal(fetch.calls.length, 1);
 }
 
+/** Holds every upload chunk until the test answers it. */
+class HeldUpload {
+  readonly chunks: Array<{ start: number; end: number; content: string; answer: (result: object) => void }> = [];
+  readonly vm = new Arker({
+    apiKey: "test",
+    baseUrl: "https://example.test",
+    retry: false,
+    fetch: async (_input, init) => {
+      const { writes: [write] } = JSON.parse(init?.body as string) as {
+        writes: [{ path: string; start: number; end: number; content: string }];
+      };
+      return new Promise<Response>((resolve) => {
+        this.chunks.push({
+          ...write,
+          answer: (result) => resolve(Response.json({
+            ok: true, op: "write", results: [{ path: write.path, complete: false, written: false, ...result }],
+          })),
+        });
+      });
+    },
+  }).vm("vm_1");
+
+  async arrived(count: number): Promise<void> {
+    const deadline = Date.now() + 5_000;
+    // Every wait is at least one turn, so a chunk that should not have been sent shows up.
+    do await new Promise((resolve) => setTimeout(resolve, 20));
+    while (this.chunks.length < count && Date.now() < deadline);
+    assert.equal(this.chunks.length, count);
+  }
+}
+
+async function testSyncWriteSendsMiddleChunksInParallel(): Promise<void> {
+  const upload = new HeldUpload();
+  const content = new Uint8Array(11 * CHUNK_SIZE + 5).map((_, index) => index % 251);
+  const done = upload.vm.sync("/home/user/x", content);
+
+  await upload.arrived(1);
+  upload.chunks[0]!.answer({});
+  await upload.arrived(9);
+  upload.chunks[8]!.answer({});
+  await upload.arrived(10);
+  for (const index of [9, 7, 6, 5, 4, 3, 2]) upload.chunks[index]!.answer({});
+  await upload.arrived(11);
+  upload.chunks[10]!.answer({});
+  // The last chunk waits for the one still unanswered.
+  await upload.arrived(11);
+  upload.chunks[1]!.answer({});
+  await upload.arrived(12);
+  assert.equal(upload.chunks[11]!.end, content.length);
+  upload.chunks[11]!.answer({ complete: true, written: true });
+  await done;
+
+  const received = new Uint8Array(content.length);
+  for (const chunk of upload.chunks) received.set(Buffer.from(chunk.content, "base64"), chunk.start);
+  assert.ok(Buffer.from(received).equals(content));
+}
+
+async function testSyncWriteStopsAfterAFailedChunk(): Promise<void> {
+  const upload = new HeldUpload();
+  let settled = false;
+  const done = upload.vm.sync("/home/user/x", new Uint8Array(12 * CHUNK_SIZE)).finally(() => { settled = true; });
+  const rejected = assert.rejects(done, /disk full/);
+
+  await upload.arrived(1);
+  upload.chunks[0]!.answer({});
+  await upload.arrived(9);
+  upload.chunks[2]!.answer({ error: { code: "internal", message: "disk full" } });
+  for (const index of [1, 3, 4, 5, 6, 7]) upload.chunks[index]!.answer({});
+  await upload.arrived(9);
+  assert.equal(settled, false);
+  upload.chunks[8]!.answer({});
+  await rejected;
+  await upload.arrived(9);
+}
+
 async function testSyncSecretWriteSetsWireFlag(): Promise<void> {
   const fetch = new FakeFetch();
   const match = (method: string, url: string) => method === "POST" && url.endsWith("/sync");
@@ -1709,6 +1785,8 @@ await testGetRetriesNetworkFailure();
 await testKeyedRunDoesNotRetryAmbiguousNetworkFailure();
 await testMutationDoesNotRetryServerUnknownOutcome();
 await testSyncWriteDoesNotRetryAmbiguousNetworkFailure();
+await testSyncWriteSendsMiddleChunksInParallel();
+await testSyncWriteStopsAfterAFailedChunk();
 await testSyncSecretWriteSetsWireFlag();
 await testRestart();
 await testGetAndSetPolicies();
