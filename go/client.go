@@ -16,6 +16,7 @@ import (
 )
 
 // Retry bounds the client. Attempts is the total wire attempts; 1 disables it.
+// MaxDelay, when set, also caps the wait the server asks for.
 type Retry struct {
 	Attempts  int
 	BaseDelay time.Duration
@@ -52,6 +53,7 @@ type Client struct {
 	region   string
 	http     *http.Client
 	retry    Retry
+	hintCap  time.Duration // an explicit Retry.MaxDelay
 }
 
 // New builds a Client.
@@ -79,10 +81,11 @@ func New(opts Options) (*Client, error) {
 	if httpClient == nil {
 		httpClient = defaultHTTPClient()
 	}
-	retry := Retry{defaultAttempts, defaultBaseDelay, defaultMaxDelay, defaultJitter}
+	retry, hintCap := Retry{defaultAttempts, defaultBaseDelay, defaultMaxDelay, defaultJitter}, time.Duration(0)
 	if opts.Retry != nil {
 		retry = *opts.Retry
 		retry.Attempts = max(retry.Attempts, 1)
+		hintCap = retry.MaxDelay
 	}
 	return &Client{
 		apiKey:     key,
@@ -93,6 +96,7 @@ func New(opts Options) (*Client, error) {
 		region:     region,
 		http:       httpClient,
 		retry:      retry,
+		hintCap:    hintCap,
 	}, nil
 }
 
@@ -124,6 +128,8 @@ type call struct {
 	// repeatable marks a POST that cannot act twice: a read (the sync `read`
 	// and `manifest` ops), or a fork, whose key names the VM it made.
 	repeatable bool
+	// queueing is the caller's QueueingTimeout: attempts go on until it ends.
+	queueing *int
 }
 
 func (c *Client) get(ctx context.Context, base, path string, out any) (int, error) {
@@ -151,51 +157,65 @@ func (c *Client) do(ctx context.Context, cl call) (int, error) {
 		}
 	}
 	repeatable := cl.repeatable || cl.method == http.MethodGet || cl.method == http.MethodHead
+	var window time.Time
+	if cl.queueing != nil && *cl.queueing > 0 && c.retry.Attempts > 1 {
+		window = time.Now().Add(time.Duration(*cl.queueing) * time.Second)
+	}
 
-	var lastErr error
-	// max(1): a Client built by hand rather than by New could carry a zero
-	// budget, and a loop that never runs would return (0, nil) with out
-	// untouched -- success, with no response.
-	for attempt := range max(1, c.retry.Attempts) {
+	for attempt := 0; ; attempt++ {
 		status, raw, err := c.send(ctx, base, cl, payload)
-		if err != nil {
-			// Same last-attempt guard the API-error branch has below. Without
-			// it the final failure still sleeps a full backoff before giving
-			// up, adding up to MaxDelay of pure dead latency to every call
-			// that exhausts its attempts.
-			if repeatable && attempt < c.retry.Attempts-1 && c.backoff(ctx, attempt, nil) {
-				lastErr = err
-				continue
+		var apiErr *Error
+		again := repeatable
+		if err == nil {
+			if status < http.StatusBadRequest {
+				if cl.out != nil && len(bytes.TrimSpace(raw)) > 0 {
+					if err := json.Unmarshal(raw, cl.out); err != nil {
+						return status, fmt.Errorf("arker: decode response: %w", err)
+					}
+				}
+				return status, nil
 			}
-			if ctx.Err() != nil {
+			apiErr = decodeError(status, raw)
+			apiErr.IdempotencyKey = cl.key
+			err = apiErr
+			// A mutation is sent again only when it cannot act twice: it is
+			// repeatable, the server did no work, or it carries an idempotency key
+			// and the server does not say work may have started. Every SDK follows
+			// this rule; tests/request-cases.json is the shared definition.
+			again = retryable(apiErr) && (repeatable || neverStarted(apiErr) || cl.key != "" && apiErr.work() == "")
+		}
+		if !again || !c.backoff(ctx, attempt, apiErr, window) {
+			switch {
+			case apiErr != nil:
+				return status, apiErr
+			case ctx.Err() != nil:
 				return status, ctx.Err()
-			}
-			if !repeatable {
+			case !repeatable:
 				return status, &UnknownOutcomeError{cl.method, cl.path, cl.key, err}
 			}
 			return status, err
 		}
-		if status < http.StatusBadRequest {
-			if cl.out != nil && len(bytes.TrimSpace(raw)) > 0 {
-				if err := json.Unmarshal(raw, cl.out); err != nil {
-					return status, fmt.Errorf("arker: decode response: %w", err)
-				}
+		if !window.IsZero() {
+			// The next attempt queues for what is left of the window. The API
+			// leaves this field out of what an idempotency key names.
+			left := max(1, int(math.Ceil(time.Until(window).Seconds())))
+			if payload, err = withField(payload, "queueing_timeout", left); err != nil {
+				return status, err
 			}
-			return status, nil
 		}
-
-		apiErr := decodeError(status, raw)
-		apiErr.IdempotencyKey = cl.key
-		// A mutation is sent again only when it cannot act twice: it is
-		// repeatable, the server says no work started, or it carries an
-		// idempotency key and the server does not say work may have started.
-		replaySafe := repeatable || apiErr.work == "not_started" || cl.key != "" && apiErr.work == ""
-		if !replaySafe || !retryable(apiErr) || attempt == c.retry.Attempts-1 || !c.backoff(ctx, attempt, apiErr) {
-			return status, apiErr
-		}
-		lastErr = apiErr
 	}
-	return 0, lastErr
+}
+
+// withField returns a JSON object with one field set.
+func withField(object []byte, name string, value any) ([]byte, error) {
+	var fields map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(object))
+	decoder.UseNumber()
+	if err := decoder.Decode(&fields); err != nil {
+		return nil, err
+	}
+	fields[name] = value
+	return json.Marshal(fields)
 }
 
 func (c *Client) send(ctx context.Context, base string, cl call, payload []byte) (int, []byte, error) {
@@ -212,7 +232,9 @@ func (c *Client) send(ctx context.Context, base string, cl call, payload []byte)
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if cl.key != "" {
-		req.Header.Set("Idempotency-Key", cl.key)
+		// Not in Go's own spelling of the name: with that, net/http itself sends
+		// a request again when the connection drops after it was sent.
+		req.Header["Idempotency-key"] = []string{cl.key}
 	}
 	for k, v := range cl.headers {
 		req.Header.Set(k, v)
@@ -240,44 +262,45 @@ func drain(resp *http.Response) (int, []byte, error) {
 	return resp.StatusCode, raw, err
 }
 
-// retryable resolves the server's intent; the status is only the fallback,
-// because `retryable` is frequently absent.
+// retryable reports whether the same request could succeed later.
 func retryable(err *Error) bool {
-	if err.Code == "quota_exceeded" {
-		return false
-	}
-	switch {
-	case err.Retryable != nil:
-		return *err.Retryable
-	case retryableStatus[err.StatusCode]:
+	switch err.StatusCode {
+	case http.StatusConflict:
+		return err.RetryAfter != nil
+	case http.StatusRequestTimeout:
 		return true
-	case retryableCodes[err.Code]:
-		return true
-	// A 409 is worth repeating only when the server says when to try again.
-	case err.StatusCode == http.StatusConflict && err.RetryAfter != nil:
-		return true
-	case err.Code != "internal":
-		return false
+	case http.StatusTooManyRequests:
+		return err.Code != "quota_exceeded"
 	}
-	// An `internal` can wrap a transient upstream fault; the message is the
-	// only signal the service gives for those.
-	for _, hint := range []string{"503", "Service Unavailable", "throttle", "SlowDown", "ThrottlingException"} {
-		if strings.Contains(err.Message, hint) {
-			return true
-		}
-	}
-	return false
+	return err.StatusCode >= http.StatusInternalServerError
 }
 
-// backoff waits, preferring the server's retry_after_seconds hint -- it knows about
-// capacity, the client does not. False if the context ended first.
-func (c *Client) backoff(ctx context.Context, attempt int, err *Error) bool {
-	delay := min(time.Duration(float64(c.retry.BaseDelay)*math.Pow(2, float64(attempt))), c.retry.MaxDelay)
+// neverStarted reports whether the API says the request did no work.
+func neverStarted(err *Error) bool {
+	var details struct {
+		Limiter string `json:"limiter"`
+	}
+	_ = json.Unmarshal(err.Details, &details)
+	return err.work() == "not_started" || err.Code == "request_timeout" || err.Code == "rate_limited" && details.Limiter == "arker"
+}
+
+// backoff waits before the next attempt, for as long as the server's
+// retry_after_seconds says if it does: it knows about capacity, the client does
+// not. An explicit Retry.MaxDelay caps that. False if there is no next attempt,
+// because the attempts or the queueing window ran out or the context ended.
+func (c *Client) backoff(ctx context.Context, attempt int, err *Error, window time.Time) bool {
+	delay := min(time.Duration(float64(c.retry.BaseDelay)*math.Pow(2, float64(min(attempt, 32)))), c.retry.MaxDelay)
 	if err != nil && err.RetryAfter != nil {
 		delay = time.Duration(*err.RetryAfter * float64(time.Second))
+		if c.hintCap > 0 {
+			delay = min(delay, c.hintCap)
+		}
 	}
 	if c.retry.Jitter > 0 {
 		delay += rand.N(c.retry.Jitter)
+	}
+	if window.IsZero() && attempt+1 >= c.retry.Attempts || !window.IsZero() && time.Now().Add(delay).After(window) {
+		return false
 	}
 	select {
 	case <-ctx.Done():
@@ -287,34 +310,35 @@ func (c *Client) backoff(ctx context.Context, attempt int, err *Error) bool {
 	}
 }
 
+// errorBody is an API error on the wire.
+type errorBody struct {
+	Details    json.RawMessage  `json:"details"`
+	Code       string           `json:"code"`
+	Message    string           `json:"message"`
+	Retryable  *bool            `json:"retryable"`
+	RetryAfter *float64         `json:"retry_after_seconds"`
+	RequestID  string           `json:"request_id"`
+	Recovery   *RecoveryContext `json:"recovery"`
+}
+
+func (b errorBody) decode(status int) *Error {
+	return &Error{
+		StatusCode: status, Code: b.Code, Message: b.Message, Details: b.Details,
+		Retryable: b.Retryable, RetryAfter: b.RetryAfter, RequestID: b.RequestID, Recovery: b.Recovery,
+	}
+}
+
 func decodeError(status int, raw []byte) *Error {
-	out := &Error{StatusCode: status, Code: "internal"}
 	var envelope struct {
-		Error struct {
-			Details    json.RawMessage `json:"details"`
-			Code       string          `json:"code"`
-			Message    string          `json:"message"`
-			Retryable  *bool           `json:"retryable"`
-			RetryAfter *float64        `json:"retry_after_seconds"`
-			Recovery   *struct {
-				Work string `json:"work"`
-			} `json:"recovery"`
-		} `json:"error"`
+		Error errorBody `json:"error"`
 	}
-	if json.Unmarshal(raw, &envelope) == nil && envelope.Error.Code != "" {
-		out.Details = envelope.Error.Details
-		out.Code = envelope.Error.Code
-		out.Message = envelope.Error.Message
-		out.Retryable = envelope.Error.Retryable
-		out.RetryAfter = envelope.Error.RetryAfter
-		if envelope.Error.Recovery != nil {
-			out.work = envelope.Error.Recovery.Work
-		}
+	if json.Unmarshal(raw, &envelope) != nil || envelope.Error.Code == "" {
+		envelope.Error = errorBody{Code: "internal"}
 	}
-	if out.Message == "" {
-		out.Message = strings.TrimSpace(string(raw))
+	if envelope.Error.Message == "" {
+		envelope.Error.Message = strings.TrimSpace(string(raw))
 	}
-	return out
+	return envelope.Error.decode(status)
 }
 
 func firstNonEmpty(values ...string) string {

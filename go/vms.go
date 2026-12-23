@@ -3,6 +3,7 @@ package arker
 import (
 	"context"
 	"errors"
+	"iter"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -28,16 +29,6 @@ type AutoscalingRule struct {
 // keeps its rule.
 type AutoscalingUpdate map[string]*AutoscalingRule
 
-// VMResources is the resource shape the API reports back.
-type VMResources struct {
-	VCPU       *int `json:"vcpu,omitempty"`
-	MemoryMiB  *int `json:"memory_mib,omitempty"`
-	DiskMiB    *int `json:"disk_mib,omitempty"`
-	GPUSMs     *int `json:"gpu_sms,omitempty"`
-	GPUVRAMMiB *int `json:"gpu_vram_mib,omitempty"`
-	GPUCount   *int `json:"gpu_count,omitempty"`
-}
-
 // RegistryAuth pulls Image from a private registry. Used for that one pull and
 // never stored.
 type RegistryAuth struct {
@@ -45,61 +36,8 @@ type RegistryAuth struct {
 	Password string `json:"password"`
 }
 
-// SSHPublicKeyInfo is one authorized key as the API reports it.
-type SSHPublicKeyInfo struct {
-	PublicKey   string `json:"public_key"`
-	Fingerprint string `json:"fingerprint"`
-}
-
-// GPUResourceBand is the allowed range for one GPU resource.
-type GPUResourceBand struct {
-	Min     int `json:"min"`
-	Max     int `json:"max"`
-	Default int `json:"default"`
-}
-
-// PlatformGPULimits is the GPU sizing offered on one compatible platform.
-type PlatformGPULimits struct {
-	Name    string           `json:"name,omitempty"`
-	VRAMMiB *GPUResourceBand `json:"vram_mib,omitempty"`
-	SMs     *GPUResourceBand `json:"sms,omitempty"`
-}
-
-// CompatiblePlatform is one platform a source can be forked onto, with the
-// limits that apply there. When an entry carries bounds they WIN over the flat
-// Min*/Max* fields on VMInfo, which are a single-platform projection of the
-// same data.
-type CompatiblePlatform struct {
-	ID               string             `json:"id"`
-	DisplayName      string             `json:"display_name"`
-	Architecture     string             `json:"architecture"`
-	MinVCPUs         *int               `json:"min_vcpus,omitempty"`
-	MaxVCPUs         *int               `json:"max_vcpus,omitempty"`
-	MinMemoryMiB     *int               `json:"min_memory_mib,omitempty"`
-	MaxMemoryMiB     *int               `json:"max_memory_mib,omitempty"`
-	MinDiskMiB       *int               `json:"min_disk_mib,omitempty"`
-	MaxDiskMiB       *int               `json:"max_disk_mib,omitempty"`
-	DefaultVCPUs     *int               `json:"default_vcpus,omitempty"`
-	DefaultMemoryMiB *int               `json:"default_memory_mib,omitempty"`
-	DefaultDiskMiB   *int               `json:"default_disk_mib,omitempty"`
-	GPU              *PlatformGPULimits `json:"gpu,omitempty"`
-}
-
-// GPUPlatformLimits is the GPU sizing for one platform this VM can fork onto.
-type GPUPlatformLimits struct {
-	Platform string           `json:"platform"`
-	GPU      string           `json:"gpu,omitempty"`
-	VRAMMiB  *GPUResourceBand `json:"vram_mib,omitempty"`
-	SMs      *GPUResourceBand `json:"sms,omitempty"`
-}
-
-// VMNetwork carries the VM's authorized SSH keys.
-type VMNetwork struct {
-	SSHPublicKeys []SSHPublicKeyInfo `json:"ssh_public_keys,omitempty"`
-}
-
 // ForkRequest creates a VM from exactly one source: SourceVMID, SourceVMName,
-// or Image.
+// Image, or Dockerfile.
 //
 // Arker hashes the whole canonicalised request into the idempotency identity,
 // so a field that varies between two otherwise identical retries turns a replay
@@ -137,54 +75,23 @@ type ForkRequest struct {
 	Command              string            `json:"command,omitempty"`
 	ResourcesAutoscaling AutoscalingUpdate `json:"resources_autoscaling,omitempty"`
 
-	// Dockerfile is rejected by the API by design -- the SDKs build it
-	// client-side. Go does not implement that build yet; see Client.Fork.
+	// Dockerfile is the path or the text of a single-stage Dockerfile. The SDK
+	// builds it: it forks the image FROM names, applies the other instructions
+	// to the new VM, and deletes that VM if one fails.
 	Dockerfile string `json:"-"`
+	// Context is the local directory COPY reads. The default is the
+	// Dockerfile's own directory, or the working directory for Dockerfile text.
+	Context string `json:"-"`
 
 	// IdempotencyKey names this fork: forking again with the same key returns
 	// the same VM. Fork generates one when it is empty and reports it on the
 	// error of a failed call. Set your own when the retry may come from another
 	// process. It is a header, never a body field -- unknown body fields are
-	// rejected.
+	// rejected. With a Dockerfile it is refused: a build is many requests, and
+	// one that fails deletes its VM.
 	IdempotencyKey string `json:"-"`
 	// Deprecated: every fork carries a key.
 	Idempotency bool `json:"-"`
-}
-
-// VMInfo is a virtual machine as the API reports it, mirroring the contract Vm.
-type VMInfo struct {
-	VMID                string               `json:"vm_id"`
-	PoolID              *string              `json:"pool_id,omitempty"`
-	Name                string               `json:"name,omitempty"`
-	Description         string               `json:"description,omitempty"`
-	Metadata            map[string]string    `json:"metadata,omitempty"`
-	OwnerOrgID          string               `json:"owner_org_id,omitempty"`
-	Hostname            string               `json:"hostname,omitempty"`
-	CreatedAt           string               `json:"created_at,omitempty"`
-	LastActiveAt        string               `json:"last_active_at,omitempty"`
-	Public              bool                 `json:"public,omitempty"`
-	Immutable           bool                 `json:"immutable,omitempty"`
-	Region              string               `json:"region,omitempty"`
-	Provider            string               `json:"provider,omitempty"`
-	Platform            string               `json:"platform,omitempty"`
-	RootSourceVMID      string               `json:"root_source_vm_id,omitempty"`
-	RootSourceVMName    string               `json:"root_source_vm_name,omitempty"`
-	CompatiblePlatforms []CompatiblePlatform `json:"compatible_platforms,omitempty"`
-	GPUPlatforms        []GPUPlatformLimits  `json:"gpu_platforms,omitempty"`
-	MaxVCPUs            *int                 `json:"max_vcpus,omitempty"`
-	MinVCPUs            *int                 `json:"min_vcpus,omitempty"`
-	MaxMemoryMiB        *int                 `json:"max_memory_mib,omitempty"`
-	MinMemoryMiB        *int                 `json:"min_memory_mib,omitempty"`
-	MaxDiskMiB          *int                 `json:"max_disk_mib,omitempty"`
-	MinDiskMiB          *int                 `json:"min_disk_mib,omitempty"`
-	// State is "running" while something uses the VM -- a run, an SSH
-	// connection, a terminal, an inbound request, a sync or a resize -- and
-	// "idle" otherwise, including while it is suspended.
-	State     string       `json:"state,omitempty"`
-	Network   *VMNetwork   `json:"network,omitempty"`
-	Resources *VMResources `json:"resources,omitempty"`
-	Sessions  []Session    `json:"sessions,omitempty"`
-	Policies  *PolicyDoc   `json:"policies,omitempty"`
 }
 
 // VM is a handle to one machine. Info is nil on a bare handle from Client.VM
@@ -234,8 +141,11 @@ func (c *Client) vmBaseURL(info *VMInfo, reachedThrough string) string {
 // makes one VM. Calling Fork again makes another, unless you pass the key the
 // error carries: see ForkRequest.IdempotencyKey.
 func (c *Client) Fork(ctx context.Context, req ForkRequest) (*VM, error) {
-	if strings.TrimSpace(req.Dockerfile) != "" {
-		return nil, errors.New("arker: Dockerfile forks are not implemented in the Go SDK; fork the base image and apply steps with VM.Run, or use the Python or TypeScript SDK")
+	if req.Dockerfile != "" {
+		return c.forkDockerfile(ctx, req)
+	}
+	if req.Context != "" {
+		return nil, errors.New("arker: Context is only valid with Dockerfile")
 	}
 	key := strings.TrimSpace(req.IdempotencyKey)
 	if key == "" {
@@ -248,6 +158,7 @@ func (c *Client) Fork(ctx context.Context, req ForkRequest) (*VM, error) {
 	var info VMInfo
 	_, err = c.do(ctx, call{
 		method: http.MethodPost, path: "/v1/fork", base: base, body: req, key: key, out: &info, repeatable: true,
+		queueing: req.QueueingTimeout,
 	})
 	if err == nil && strings.TrimSpace(info.VMID) == "" {
 		err = errors.New("arker: fork returned no vm_id")
@@ -275,24 +186,6 @@ func (c *Client) GetVM(ctx context.Context, vmID string) (*VM, bool, error) {
 	return vm, true, nil
 }
 
-// ListVMsOptions narrows a listing. OrgID and Public are admin filters.
-// CreatedAfter and CreatedBefore are RFC 3339 timestamps. Metadata keeps the VMs
-// whose metadata holds every given key with exactly that value.
-type ListVMsOptions struct {
-	Cursor        string
-	Limit         int
-	Region        string
-	Provider      string
-	OrgID         string
-	State         string
-	Public        *bool
-	Platform      string
-	CreatedAfter  string
-	CreatedBefore string
-	PoolID        string
-	Metadata      map[string]string
-}
-
 // VMList is one page of VMs.
 type VMList struct {
 	VMs        []*VM
@@ -302,43 +195,63 @@ type VMList struct {
 // ListVMs pages the org's VMs. It goes through the CONTROL PLANE so it can
 // aggregate across providers and regions, and so it works without placement.
 func (c *Client) ListVMs(ctx context.Context, opts ListVMsOptions) (*VMList, error) {
-	q := newQuery()
-	q.str("cursor", opts.Cursor)
-	q.num("limit", opts.Limit)
-	q.str("region", opts.Region)
-	q.str("provider", opts.Provider)
-	q.str("org_id", opts.OrgID)
-	q.str("state", opts.State)
-	q.boolPtr("public", opts.Public)
-	q.str("platform", opts.Platform)
-	q.str("created_after", opts.CreatedAfter)
-	q.str("created_before", opts.CreatedBefore)
-	q.str("pool_id", opts.PoolID)
-	for key, value := range opts.Metadata {
-		q.values.Set("metadata["+key+"]", value)
-	}
-	var out struct {
-		VMs        []VMInfo `json:"vms"`
-		NextCursor string   `json:"next_cursor"`
-	}
-	if _, err := c.control(ctx, q.on("/v1/vms"), &out); err != nil {
+	page, err := c.listVMs(ctx, opts)
+	if err != nil {
 		return nil, err
 	}
-	list := &VMList{VMs: make([]*VM, 0, len(out.VMs)), NextCursor: out.NextCursor}
-	for i := range out.VMs {
-		list.VMs = append(list.VMs, c.newVM(&out.VMs[i], c.baseURL))
+	list := &VMList{VMs: make([]*VM, 0, len(page.VMs)), NextCursor: page.NextCursor}
+	for i := range page.VMs {
+		list.VMs = append(list.VMs, c.newVM(&page.VMs[i], c.baseURL))
 	}
 	return list, nil
 }
 
+// AllVMs walks every page of ListVMs, from opts.Cursor on. It stops after the
+// first error.
+func (c *Client) AllVMs(ctx context.Context, opts ListVMsOptions) iter.Seq2[*VM, error] {
+	return pages(opts.Cursor, func(cursor string) ([]*VM, string, error) {
+		next := opts
+		next.Cursor = cursor
+		page, err := c.ListVMs(ctx, next)
+		if err != nil {
+			return nil, "", err
+		}
+		return page.VMs, page.NextCursor, nil
+	})
+}
+
+// pages yields the rows of every page that fetch returns, following its cursor.
+func pages[T any](cursor string, fetch func(cursor string) ([]T, string, error)) iter.Seq2[T, error] {
+	return func(yield func(T, error) bool) {
+		cursor := cursor // ranging again starts again
+		for {
+			rows, next, err := fetch(cursor)
+			if err != nil {
+				var none T
+				yield(none, err)
+				return
+			}
+			for _, row := range rows {
+				if !yield(row, nil) {
+					return
+				}
+			}
+			if next == "" || next == cursor {
+				return
+			}
+			cursor = next
+		}
+	}
+}
+
 // Refresh re-reads this VM into Info.
 func (v *VM) Refresh(ctx context.Context) error {
-	var info VMInfo
-	if _, err := v.do(ctx, http.MethodGet, v.path(""), nil, &info); err != nil {
+	info, err := v.getVM(ctx)
+	if err != nil {
 		return err
 	}
-	v.Info = &info
-	v.baseURL = v.client.vmBaseURL(&info, v.baseURL)
+	v.Info = info
+	v.baseURL = v.client.vmBaseURL(info, v.baseURL)
 	return nil
 }
 
@@ -383,29 +296,12 @@ type UpdateRequest struct {
 // Update changes this VM's description, metadata, resources, authorized SSH keys and/or
 // network policy, or makes it immutable, and returns the updated record.
 func (v *VM) Update(ctx context.Context, req UpdateRequest) (*VMInfo, error) {
-	var info VMInfo
-	if _, err := v.do(ctx, http.MethodPatch, v.path(""), req, &info); err != nil {
+	info, err := v.patchVM(ctx, req)
+	if err != nil {
 		return nil, err
 	}
-	v.Info = &info
-	return &info, nil
-}
-
-// Delete removes this VM. Retry-safe: an already-absent VM is success.
-func (v *VM) Delete(ctx context.Context) error {
-	status, err := v.do(ctx, http.MethodDelete, v.path(""), nil, nil)
-	if status == http.StatusNotFound {
-		return nil
-	}
-	return err
-}
-
-// Restart restarts this VM from its disk and returns once it is ready. Running
-// commands are cancelled, and anything held only in memory is lost. Sessions
-// keep their working directory and exported environment variables.
-func (v *VM) Restart(ctx context.Context) error {
-	_, err := v.do(ctx, http.MethodPost, v.path("/restart"), nil, nil)
-	return err
+	v.Info = info
+	return info, nil
 }
 
 // query builds a URL query from optional values, dropping the unset ones.
@@ -440,6 +336,18 @@ func (q *query) boolPtr(key string, value *bool) {
 func (q *query) csv(key string, values []string) {
 	if len(values) > 0 {
 		q.values.Set(key, strings.Join(values, ","))
+	}
+}
+
+func (q *query) each(key string, values []string) {
+	for _, value := range values {
+		q.values.Add(key, value)
+	}
+}
+
+func (q *query) fields(key string, values map[string]string) {
+	for name, value := range values {
+		q.values.Set(key+"["+name+"]", value)
 	}
 }
 

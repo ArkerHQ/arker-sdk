@@ -78,12 +78,6 @@ async function withCapturedServer(
   }, async (baseUrl) => fn(baseUrl, requests), options);
 }
 
-function assertNoForkKeys(requests: CapturedRequest[]): void {
-  for (const [index, { idempotencyKey }] of requests.entries()) {
-    assert.equal(idempotencyKey, undefined, `request ${index} sent an unrequested Idempotency-Key`);
-  }
-}
-
 /// The captured requests with the key field dropped, so the rest can be
 /// compared against a literal.
 function requestsWithoutKeys(requests: CapturedRequest[]): CapturedRequest[] {
@@ -389,7 +383,6 @@ async function testForkOmitsRetiredGpuResourceKeys(): Promise<void> {
       ]);
 
       assert.equal(result.code, 0, result.stderr);
-      assertNoForkKeys(requests);
       assert.deepEqual(requestsWithoutKeys(requests), [{
         method: "POST",
         url: "/api/v1/fork",
@@ -434,7 +427,6 @@ async function testForkForwardsImageOptionsAndRedactsSecrets(): Promise<void> {
           "--policies-file", policiesFile,
         ]);
         assert.equal(result.code, 0, result.stderr);
-        assertNoForkKeys(requests);
         assert.deepEqual(requestsWithoutKeys(requests), [{
           method: "POST",
           url: "/api/v1/fork",
@@ -477,18 +469,51 @@ async function testForkForwardsImageOptionsAndRedactsSecrets(): Promise<void> {
   }
 }
 
+async function testARunTheApiEndsPointsAtTheRun(): Promise<void> {
+  const { failed_runs } = JSON.parse(readFileSync(new URL("../../tests/request-cases.json", import.meta.url), "utf8")) as {
+    failed_runs: { cases: { answer: { status: number; body: { error: { code: string; message: string; request_id: string } } } }[] };
+  };
+  const dir = mkdtempSync(join(tmpdir(), "arker-cli-failed-run-"));
+  const policiesFile = join(dir, "policies.json");
+  try {
+    for (const { answer: { status, body } } of failed_runs.cases) {
+      const { code, message, request_id } = body.error;
+      for (const secret of ["policy-secret", request_id, "run_1", "ACT"]) {
+        writeFileSync(policiesFile, JSON.stringify({ policies: [], secrets: { API_TOKEN: secret } }));
+        const answer = { error: { ...body.error, message: `${message} policy-secret ACT` } };
+        await withCapturedServer(
+          (request, res) => request.method === "POST" ? jsonResponse(res, answer, status) : jsonResponse(res, { vm_id: "vm_1" }),
+          async (baseUrl, requests) => {
+            const result = await runCli(baseUrl, ["run", "vm_1", "--idempotency-key", "run-1", "--policies-file", policiesFile, "true"]);
+            assert.equal(result.code, 1);
+            assert.deepEqual(requests.map((r) => [r.method, r.url]), [["PATCH", "/api/v1/vms/vm_1"], ["POST", "/api/v1/vms/vm_1/runs"]]);
+            assert.equal(result.stderr, [
+              `arker: ${code}: ${message} policy-secret ACT`,
+              "arker: hint: read the run with: arker runs get vm_1 run_1",
+              `arker: request ${request_id}`,
+              "",
+            ].join("\n").replaceAll(secret, "[REDACTED]"));
+          },
+        );
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+}
+
 async function testForkUsesDockerfileAndContext(): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "arker-cli-dockerfile-"));
   const dockerfile = join(dir, "Dockerfile");
   writeFileSync(dockerfile, "FROM ubuntu:24.04\n");
   try {
     await withCapturedServer(
-      (_request, res) => jsonResponse(res, { vm_id: "vm_built" }),
+      (request, res) => jsonResponse(res, request.url?.endsWith("/runs") ? completedRun() : { vm_id: "vm_built" }),
       async (baseUrl, requests) => {
         const result = await runCli(baseUrl, ["fork", "--dockerfile", dockerfile, "--context", dir]);
         assert.equal(result.code, 0, result.stderr);
-        assertNoForkKeys(requests);
-        assert.deepEqual(requestsWithoutKeys(requests), [{
+        assert.equal(requests.length, 2, "the fork, and the command that finds where the build starts");
+        assert.deepEqual(requestsWithoutKeys(requests).slice(0, 1), [{
           method: "POST",
           url: "/api/v1/fork",
           body: { image: "ubuntu:24.04" },
@@ -966,6 +991,7 @@ async function testRunHumanWritesArbitraryBytes(): Promise<void> {
 
 async function testRunFailureReasonIsVisible(): Promise<void> {
   await withCapturedServer((_request, res) => jsonResponse(res, completedRun({
+    run_id: "run_1",
     state: "failed",
     exit_code: 1,
     fail_reason: "host disappeared",
@@ -973,7 +999,7 @@ async function testRunFailureReasonIsVisible(): Promise<void> {
     const result = await runCli(baseUrl, ["run", "vm_1", "false"]);
     assert.equal(result.code, 1);
     assert.equal(stdoutText(result), "");
-    assert.equal(result.stderr, "arker: host disappeared\n");
+    assert.equal(result.stderr, "arker: host disappeared\narker: hint: read the run with: arker runs get vm_1 run_1\n");
   });
 }
 
@@ -1026,9 +1052,9 @@ async function testPoliciesSetFileReadsPipesAndRejectsDirectories(): Promise<voi
 
 async function testPoliciesSetRejectsInvalidJson(): Promise<void> {
   await withCapturedServer((_request, res) => jsonResponse(res, { ok: true }), async (baseUrl) => {
-    const bad = await runCli(baseUrl, ["policies", "set", "vm_1"], { stdin: "{not json" });
+    const bad = await runCli(baseUrl, ["policies", "set", "vm_1"], { stdin: '{"secrets":{"API_TOKEN":hunter2}}' });
     assert.notEqual(bad.code, 0);
-    assert.match(bad.stderr, /not valid JSON/);
+    assert.equal(bad.stderr, "arker: policy document is not valid JSON\n");
 
     const arr = await runCli(baseUrl, ["policies", "set", "vm_1"], { stdin: "[1,2]" });
     assert.notEqual(arr.code, 0);
@@ -1315,6 +1341,14 @@ async function testRunShowsPartialOutputBeforeCompletion(): Promise<void> {
   });
 }
 
+async function testARunEndedByAPromptPrintsItsOutput(): Promise<void> {
+  await withCapturedServer((_request, res) => jsonResponse(res, completedRun({ stdout: ">>> ", exit_code: null })), async (baseUrl) => {
+    const result = await runCli(baseUrl, ["run", "vm_1", "python3"]);
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(stdoutText(result), ">>> ");
+  });
+}
+
 async function testStructuredErrorsDoNotRepeatCode(): Promise<void> {
   await withCapturedServer((_request, res) => jsonResponse(res, {
     error: {
@@ -1591,6 +1625,7 @@ await testInvalidNumbersFailBeforeRequest();
 await testForkOmitsRetiredGpuResourceKeys();
 await testForkForwardsVgpu();
 await testForkForwardsImageOptionsAndRedactsSecrets();
+await testARunTheApiEndsPointsAtTheRun();
 await testForkUsesDockerfileAndContext();
 await testOrgRunListForwardsFilters();
 await testGlobalOptionsBeforeCommand();
@@ -1626,6 +1661,7 @@ await testNoPipeReadsFileBytes();
 await testShellSetupUsesPackagedCli();
 await testShellRequiresVmOrSourceBeforeRequest();
 await testRunShowsPartialOutputBeforeCompletion();
+await testARunEndedByAPromptPrintsItsOutput();
 await testStructuredErrorsDoNotRepeatCode();
 await testFalseMutationResultsExitNonzero();
 await testRemainingHttpCommandSurface();

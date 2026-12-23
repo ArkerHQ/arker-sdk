@@ -14,8 +14,9 @@ import {
   type PtyWebSocketFactory,
 } from "../src/index.js";
 import { runPollBudgetMs } from "../src/internal/run-poll.js";
-import { parseDockerfile, DockerfileError } from "../src/buildSpec.js";
-import { applySteps, BuildError, type BuildTarget } from "../src/build.js";
+import { parseDockerfile, DockerfileError, type Step } from "../src/buildSpec.js";
+import { applySteps, BuildError, START, type BuildTarget } from "../src/build.js";
+import { loadDockerignore } from "../src/dockerignore.js";
 import { isExpectedSurfaceStub } from "./helpers/surface-errors.js";
 
 type FetchCall = {
@@ -135,15 +136,6 @@ function clientWithRetry(fetch: FakeFetch, attempts: number): Arker {
 
 const RETRYABLE_ERROR_BODY = {
   error: { code: "unavailable", message: "temporarily unavailable", timestamp: "2026-01-01T00:00:00.000Z" },
-};
-
-const UNKNOWN_OUTCOME_ERROR_BODY = {
-  error: {
-    code: "unavailable",
-    message: "operation outcome is unknown; reconcile resource state before retry",
-    timestamp: "2026-01-01T00:00:00.000Z",
-    retryable: false,
-  },
 };
 
 function decode(bytes: Uint8Array): string {
@@ -313,22 +305,18 @@ async function testForkFromDockerfileBuildsFromItsBaseImage(): Promise<void> {
     200,
     { vm_id: "vm_build", owner_org_id: "o", created_at: "now", public: false, state: "idle", sessions: [] },
   );
-  fetch.addJson(
-    (method, url) => method === "POST" && url === "https://test.invalid/api/v1/vms/vm_build/runs",
-    200,
-    {
-      stdout: "",
-      stdout_encoding: "utf-8",
-      stderr: "",
-      stderr_encoding: "utf-8",
-      exit_code: 0,
-    },
-  );
+  for (let run = 0; run < 2; run += 1) {
+    fetch.addJson(
+      (method, url) => method === "POST" && url === "https://test.invalid/api/v1/vms/vm_build/runs",
+      200,
+      { stdout: "", stdout_encoding: "utf-8", stderr: "", stderr_encoding: "utf-8", exit_code: 0 },
+    );
+  }
 
   await client(fetch).fork({ dockerfile: "FROM ubuntu:24.04\nRUN echo hi\n" });
 
   assert.deepEqual(JSON.parse(fetch.calls[0]!.body!), { image: "ubuntu:24.04" });
-  assert.equal(JSON.parse(fetch.calls[1]!.body!).command, "echo hi");
+  assert.equal(JSON.parse(fetch.calls[2]!.body!).command, "(\necho hi\n)");
 }
 
 async function testForkOmitsSourceOrgWhenNotExplicit(): Promise<void> {
@@ -827,13 +815,6 @@ async function testPoolsV2(): Promise<void> {
   assert.deepEqual(JSON.parse(fetch.calls[5]!.body!), { revoke_all_pool_keys: false });
   assert.equal(fetch.calls[0]!.headers["idempotency-key"], undefined);
 }
-async function testPoolQuotaIsNotRetried(): Promise<void> {
-  const fetch = new FakeFetch();
-  fetch.addJson(() => true, 429, { error: { code: "quota_exceeded", message: "pool quota reached" } });
-  await assert.rejects(poolClient(fetch, 3).createPool(POOL_REQUEST), (e: unknown) => e instanceof ArkerError && e.code === "quota_exceeded" && e.status === 429);
-  assert.equal(fetch.calls.length, 1);
-}
-
 async function testPoolRefusals(): Promise<void> {
   const fetch = new FakeFetch();
   const { commitments, resources, provider, ...base } = POOL;
@@ -1112,20 +1093,6 @@ async function testRunStatusReturnsRetryCount(): Promise<void> {
   assert.equal(status.retry_count, 2);
 }
 
-async function testRetryOnRetryableStatusThenSucceeds(): Promise<void> {
-  const fetch = new FakeFetch();
-  const matchListVms = (method: string, url: string) => method === "GET" && url === "https://arker.ai/api/v1/vms";
-  // Scripted responses are one-shot and consumed in order per matching
-  // predicate: first call gets the 503, the retry gets the 200.
-  fetch.addJson(matchListVms, 503, RETRYABLE_ERROR_BODY);
-  fetch.addJson(matchListVms, 200, { vms: [] });
-
-  const result = await clientWithRetry(fetch, 3).listVms();
-
-  assert.deepEqual(result.vms, []);
-  assert.equal(fetch.calls.length, 2, "should have retried exactly once after the 503");
-}
-
 async function testRetryGivesUpAfterExhaustingAttempts(): Promise<void> {
   const fetch = new FakeFetch();
   const matchListVms = (method: string, url: string) => method === "GET" && url === "https://arker.ai/api/v1/vms";
@@ -1142,73 +1109,6 @@ async function testRetryGivesUpAfterExhaustingAttempts(): Promise<void> {
     (error) => error instanceof ArkerError && error.code === "unavailable" && error.status === 503,
   );
   assert.equal(fetch.calls.length, 2, "should stop retrying once attempts are exhausted, not call again");
-}
-
-async function testNonRetryableStatusFailsImmediately(): Promise<void> {
-  const fetch = new FakeFetch();
-  // A 400 is not in RETRYABLE_HTTP - even with attempts=3 configured, the
-  // client must not burn through retries on a client error.
-  fetch.addJson(
-    (method, url) => method === "GET" && url === "https://arker.ai/api/v1/vms",
-    400,
-    { error: { code: "invalid_request", message: "bad query", timestamp: "2026-01-01T00:00:00.000Z" } },
-  );
-
-  await assert.rejects(
-    () => clientWithRetry(fetch, 3).listVms(),
-    (error) => error instanceof ArkerError && error.code === "invalid_request",
-  );
-  assert.equal(fetch.calls.length, 1, "a non-retryable status must not be retried");
-}
-
-async function testGetRetriesNetworkFailure(): Promise<void> {
-  const fetch = new FakeFetch();
-  const match = (method: string, url: string) => method === "GET" && url.endsWith("/v1/vms/vm_1");
-  fetch.addNetworkError(match);
-  fetch.addJson(match, 200, {
-    vm_id: "vm_1", owner_org_id: "owner", created_at: "now",
-    public: false, state: "idle", sessions: [], network: {}, resources: {},
-  });
-
-  const vm = await clientWithRetry(fetch, 2).getVm("vm_1");
-
-  assert.equal(vm.id, "vm_1");
-  assert.equal(fetch.calls.length, 2);
-}
-
-async function testKeyedRunDoesNotRetryAmbiguousNetworkFailure(): Promise<void> {
-  const fetch = new FakeFetch();
-  const match = (method: string, url: string) => method === "POST" && url.endsWith("/v1/vms/vm_1/runs");
-  fetch.addNetworkError(match);
-
-  await assert.rejects(
-    () => clientWithRetry(fetch, 2).vm("vm_1").run(
-      "touch /tmp/once",
-      { time_to_background: 0, idempotencyKey: "run-key" },
-    ),
-    (error: unknown) => error instanceof ArkerError
-      && error.code === "unavailable"
-      && error.message.includes("outcome is unknown")
-      && error.message.toLowerCase().includes("reconcile"),
-  );
-  assert.equal(fetch.calls.length, 1);
-  assert.equal(fetch.calls[0]?.headers["idempotency-key"], "run-key");
-}
-
-async function testMutationDoesNotRetryServerUnknownOutcome(): Promise<void> {
-  const fetch = new FakeFetch();
-  const match = (method: string, url: string) => method === "POST" && url.endsWith("/v1/vms/vm_1/runs");
-  fetch.addJson(match, 503, UNKNOWN_OUTCOME_ERROR_BODY);
-  fetch.addJson(match, 200, { run_id: "run_2", exit_code: 0 });
-
-  await assert.rejects(
-    () => clientWithRetry(fetch, 2).vm("vm_1").run("touch /tmp/once", { time_to_background: 0 }),
-    (error: unknown) => error instanceof ArkerError
-      && error.code === "unavailable"
-      && error.status === 503
-      && error.message.includes("outcome is unknown"),
-  );
-  assert.equal(fetch.calls.length, 1);
 }
 
 async function testSyncWriteDoesNotRetryAmbiguousNetworkFailure(): Promise<void> {
@@ -1569,7 +1469,6 @@ await testListRegionsUsesPublicControlPlaneCatalog();
 await testWhoamiUsesControlPlane();
 await testPoolsV2();
 await testPoolRefusals();
-await testPoolQuotaIsNotRetried();
 await testDiscoverRegionsRequiresNoConfiguredClient();
 await testListedVmUsesItsPlacementEndpoint();
 testExplicitVmHandleUsesPlacementEndpointUnlessPinned();
@@ -1802,12 +1701,7 @@ await testConnectPtyCreatesSessionAndUsesBearerHeader();
 await testConnectPtyUsesTicketForBrowserWebSocket();
 await testConnectPtyDeliversDataAndCloseEvents();
 testSurfaceStubClassificationUsesStructuredErrorCodes();
-await testRetryOnRetryableStatusThenSucceeds();
 await testRetryGivesUpAfterExhaustingAttempts();
-await testNonRetryableStatusFailsImmediately();
-await testGetRetriesNetworkFailure();
-await testKeyedRunDoesNotRetryAmbiguousNetworkFailure();
-await testMutationDoesNotRetryServerUnknownOutcome();
 await testSyncWriteDoesNotRetryAmbiguousNetworkFailure();
 await testSyncWriteSendsMiddleChunksInParallel();
 await testSyncWriteStopsAfterAFailedChunk();
@@ -1915,46 +1809,20 @@ async function testQueueingWindowDrainsThenSurfacesUnavailable(): Promise<void> 
     fetch: fetchImpl.fetch,
     retry: { attempts: 4, baseDelayMs: 1, jitterMs: 0 },
   });
-  const started = Date.now();
-  await assert.rejects(
-    client.vm("vm-1").run("true", { queueing_timeout: 3 }),
-    (error: unknown) => error instanceof ArkerError && error.code === "unavailable" && error.status === 503,
-  );
-  const elapsed = Date.now() - started;
+  const elapsed = await withFakeClock(async () => {
+    const started = Date.now();
+    await assert.rejects(
+      client.vm("vm-1").run("true", { queueing_timeout: 3 }),
+      (error: unknown) => error instanceof ArkerError && error.code === "unavailable" && error.status === 503,
+    );
+    return Date.now() - started;
+  });
   const sent = fetchImpl.calls.map(
     (call) => (JSON.parse(call.body ?? "{}") as { queueing_timeout?: number }).queueing_timeout,
   );
   assert.deepEqual(sent, [3, 2, 1]);
-  assert.ok(elapsed >= 2_000 && elapsed < 5_000, `waited ${elapsed}ms`);
+  assert.equal(elapsed, 2_000);
 }
-
-async function test409IsRetriedOnlyWithAHintAndNoStartedWork(): Promise<void> {
-  const runs = (m: string, u: string) => m === "POST" && u.includes("/runs");
-  for (const [hint, work, sent] of [[0, "not_started", 2], [0, undefined, 1], [undefined, "not_started", 1]] as const) {
-    const error = {
-      ...unavailableBody(0).error,
-      code: "resource_busy",
-      details: { resource: "vm" },
-      retry_after_seconds: hint,
-      recovery: work && { work },
-    };
-    const fetchImpl = new FakeFetch();
-    for (let i = 0; i < sent; i++) fetchImpl.addJson(runs, 409, { error });
-    const client = new Arker({
-      apiKey: "k",
-      baseUrl: "http://x",
-      fetch: fetchImpl.fetch,
-      retry: { attempts: 2, baseDelayMs: 1, jitterMs: 0 },
-    });
-    await assert.rejects(
-      client.vm("vm-1").run("true"),
-      (e: unknown) => e instanceof ArkerError && e.status === 409 && e.code === "resource_busy",
-    );
-    assert.equal(fetchImpl.calls.length, sent);
-  }
-}
-
-await test409IsRetriedOnlyWithAHintAndNoStartedWork();
 
 async function testQueueingTimeoutRespectsRetryFalse(): Promise<void> {
   // retry: false = exactly one request, window or not.
@@ -2264,133 +2132,35 @@ async function testAssumeEmptySkipsTheManifestRoundTrip(): Promise<void> {
 await testAssumeEmptySkipsTheManifestRoundTrip();
 
 // ── fork Idempotency-Key ────────────────────────────────────────────────
-//
-// A retryable gateway response may arrive after a fork succeeds. The
-// idempotency key prevents a retry from creating a second VM.
 
-const FORK_VM = {
-  vm_id: "vm_child",
-  owner_org_id: "owner",
-  created_at: "now",
-  description: null,
-  public: false,
-  state: "idle",
-  sessions: [],
-  network: {},
-  resources: {},
-};
-
-function forkFetch(...statuses: number[]): FakeFetch {
+async function testEveryForkCarriesAKey(): Promise<void> {
   const fetch = new FakeFetch();
-  for (const status of statuses) {
-    fetch.addJson(
-      (method, url) => method === "POST" && url.endsWith("/v1/fork"),
-      status,
-      status < 400 ? FORK_VM : { error: { code: "bad_gateway", message: "lost" } },
-    );
+  const forks: [string, (arker: Arker) => Promise<VM>][] = [
+    ["generated", (arker) => arker.fork({ source_vm_name: "base" })],
+    ["generated", (arker) => arker.fork({ source_vm_name: "base", idempotency: false })],
+    ["generated", (arker) => arker.vm("vm_1").fork()],
+    ["mine", (arker) => arker.fork({ source_vm_name: "base", idempotencyKey: "mine" })],
+    ["mine", (arker) => arker.vm("vm_1").fork({ idempotencyKey: "mine" })],
+  ];
+  for (const [, fork] of forks) {
+    fetch.addJson((method, url) => method === "POST" && url.endsWith("/v1/fork"), 200, { vm_id: "vm_child" });
+    await fork(client(fetch));
   }
-  return fetch;
+  const keys = fetch.calls.map((call) => call.headers["idempotency-key"]!);
+  const generated = keys.filter((_, index) => forks[index]![0] === "generated");
+  assert.equal(new Set(generated).size, 3, "each call generates its own key");
+  for (const key of generated) {
+    assert.match(key, /^sdk-fork-/);
+    assert.ok(key.length <= 64, "the API refuses a longer key");
+  }
+  assert.deepEqual(keys.slice(3), ["mine", "mine"]);
+  for (const call of fetch.calls) {
+    // The API refuses a body field it does not know.
+    assert.deepEqual(Object.keys(JSON.parse(call.body!)).filter((name) => name.startsWith("idempotency")), []);
+  }
 }
 
-async function testForkSendsNoKeyUnlessAsked(): Promise<void> {
-  // OFF is the default. An unkeyed fork is never deduplicated, which is the
-  // API's own behaviour -- a caller who says nothing must get exactly that.
-  const fetch = forkFetch(200);
-
-  await client(fetch).fork({ source_vm_id: "source-vm-id" });
-
-  assert.equal(fetch.calls[0]!.headers["idempotency-key"], undefined);
-}
-
-async function testForkGeneratesAKeyWhenIdempotencyIsRequested(): Promise<void> {
-  const fetch = forkFetch(200);
-
-  await client(fetch).fork({ source_vm_id: "source-vm-id", idempotency: true });
-
-  const call = fetch.calls[0]!;
-  assert.match(call.headers["idempotency-key"] ?? "", /^sdk-fork-/);
-  // Headers, not contract fields: the server's validator rejects unknown body
-  // keys, so a leak of either would 400 every fork.
-  const body = JSON.parse(call.body!);
-  assert.equal(body.idempotencyKey, undefined);
-  assert.equal(body.idempotency, undefined);
-}
-
-async function testAnExplicitKeyWinsOverTheFlag(): Promise<void> {
-  const fetch = forkFetch(200);
-
-  await client(fetch).fork({ source_vm_id: "source-vm-id", idempotency: true, idempotencyKey: "caller-chosen" });
-
-  assert.equal(fetch.calls[0]!.headers["idempotency-key"], "caller-chosen");
-}
-
-async function testForkRetryReusesTheSameIdempotencyKey(): Promise<void> {
-  // The load-bearing one: the retried attempt must present the FIRST key. A
-  // fresh key per attempt looks identical in every other test and still
-  // builds the duplicate.
-  const fetch = forkFetch(502, 200);
-
-  await clientWithRetry(fetch, 2).fork({ source_vm_id: "source-vm-id", idempotency: true });
-
-  assert.equal(fetch.calls.length, 2, "expected a retry");
-  const first = fetch.calls[0]!.headers["idempotency-key"];
-  // Non-empty as well as equal: two blank keys are also "the same key".
-  assert.ok(first, "the fork sent an empty Idempotency-Key");
-  assert.equal(first, fetch.calls[1]!.headers["idempotency-key"]);
-}
-
-async function testForkUsesAnExplicitIdempotencyKeyVerbatim(): Promise<void> {
-  const fetch = forkFetch(200);
-
-  await client(fetch).fork({ source_vm_id: "source-vm-id", idempotencyKey: "caller-chosen" });
-
-  assert.equal(fetch.calls[0]!.headers["idempotency-key"], "caller-chosen");
-}
-
-async function testVmForkAlsoCarriesAKey(): Promise<void> {
-  // `vm.fork()` is a second entry point; it delegates to _fork, and this is
-  // what proves the option survives that hop rather than being dropped.
-  const fetch = forkFetch(200);
-
-  await client(fetch).vm("vm_1").fork({ idempotencyKey: "from-a-handle" });
-
-  const call = fetch.calls[0]!;
-  assert.equal(call.headers["idempotency-key"], "from-a-handle");
-  assert.equal(JSON.parse(call.body!).idempotencyKey, undefined);
-}
-
-async function testTwoForksDoNotShareAGeneratedKey(): Promise<void> {
-  const fetch = forkFetch(200, 200);
-  const arker = client(fetch);
-
-  await arker.fork({ source_vm_id: "source-vm-id", idempotency: true });
-  await arker.fork({ source_vm_id: "source-vm-id", idempotency: true });
-
-  const [a, b] = [fetch.calls[0]!.headers["idempotency-key"], fetch.calls[1]!.headers["idempotency-key"]];
-  // Non-empty as well as distinct: two absent keys are also "not equal", which
-  // would let a generator that emits nothing pass this.
-  assert.ok(a && b, "a requested fork sent no key");
-  assert.notEqual(a, b);
-}
-
-async function testGeneratedForkKeyFitsTheServerLimit(): Promise<void> {
-  // The handler rejects anything over 64 characters before it forks.
-  const fetch = forkFetch(200);
-
-  await client(fetch).fork({ source_vm_id: "source-vm-id", idempotency: true });
-
-  const key = fetch.calls[0]!.headers["idempotency-key"]!;
-  assert.ok(key.length > 0 && key.length <= 64, `generated key is ${key.length} chars`);
-}
-
-await testForkSendsNoKeyUnlessAsked,
-  testForkGeneratesAKeyWhenIdempotencyIsRequested,
-  testAnExplicitKeyWinsOverTheFlag();
-await testForkRetryReusesTheSameIdempotencyKey();
-await testForkUsesAnExplicitIdempotencyKeyVerbatim();
-await testVmForkAlsoCarriesAKey();
-await testTwoForksDoNotShareAGeneratedKey();
-await testGeneratedForkKeyFitsTheServerLimit();
+await testEveryForkCarriesAKey();
 
 console.log("PASS unit");
 
@@ -2612,22 +2382,39 @@ await testCallerSuppliedCacheBypassesDisk();
 // means the run is unbounded, so this client must not impose a deadline of its
 // own. What still ends an unbounded wait is the SERVICE going unreachable.
 //
-// These drive real polling loops, so they run on a virtual clock: setTimeout
-// fires immediately while Date.now() advances by the requested delay. Without
-// it, asserting "still waiting after 3600s" would take an hour.
+// These drive real polling loops, so they run on a virtual clock: whenever the
+// code waits, Date.now() jumps to the next timer still set. Without it,
+// asserting "still waiting after 3600s" would take an hour.
 async function withFakeClock<T>(fn: () => Promise<T>): Promise<T> {
-  const realSetTimeout = globalThis.setTimeout;
+  const { setTimeout, clearTimeout } = globalThis;
   const realNow = Date.now;
   let now = realNow();
-  (globalThis as unknown as { setTimeout: unknown }).setTimeout = ((cb: () => void, ms?: number) => {
-    now += ms ?? 0;
-    return realSetTimeout(cb, 0);
-  }) as unknown as typeof globalThis.setTimeout;
+  let lastId = 0;
+  const timers = new Map<number, { at: number; fire: () => void }>();
+  Object.assign(globalThis, {
+    setTimeout: (fire: () => void, ms = 0) => {
+      timers.set(++lastId, { at: now + ms, fire });
+      return lastId;
+    },
+    clearTimeout: (id: number) => timers.delete(id),
+  });
   Date.now = () => now;
+  let running = true;
+  const tick = () => {
+    const [next] = [...timers].sort(([, a], [, b]) => a.at - b.at);
+    if (next) {
+      timers.delete(next[0]);
+      now = next[1].at;
+      next[1].fire();
+    }
+    if (running) setImmediate(tick);
+  };
+  setImmediate(tick);
   try {
     return await fn();
   } finally {
-    globalThis.setTimeout = realSetTimeout;
+    running = false;
+    Object.assign(globalThis, { setTimeout, clearTimeout });
     Date.now = realNow;
   }
 }
@@ -2637,6 +2424,7 @@ async function withFakeClock<T>(fn: () => Promise<T>): Promise<T> {
 // it would silently exercise a path the real service never produces.
 const UNAVAILABLE_ENVELOPE = { error: { code: "unavailable", message: "slot busy", timestamp: "2026-08-21T00:00:00.000Z", retry_after: 1, retryable: true } };
 const RUNNING_RUN = { run_id: "run_bg", state: "running", started_at: "now", exit_code: null, stdout: "", stdout_encoding: "utf-8", stderr: "", stderr_encoding: "utf-8" };
+const LEFT_RUNNING = { work: "unknown", context: { vm_id: "vm_1", run_id: "run_bg" } };
 const COMPLETED_RUN = { run_id: "run_bg", state: "completed", started_at: "now", exit_code: 0, stdout: "done\n", stdout_encoding: "utf-8", stderr: "", stderr_encoding: "utf-8" };
 
 /** A fetch whose Nth poll response is decided by `plan` - no per-call scripting. */
@@ -2721,6 +2509,19 @@ async function testWaitForRunPreservesFailureWithTruncatedTerminalOutput(): Prom
   }
 }
 
+async function testARunEndedByAPromptHasNoExitCode(): Promise<void> {
+  // `run("python3")` ends at the interpreter's prompt: it completed, with output and no status.
+  const atPrompt = { ...COMPLETED_RUN, stdout: ">>> ", exit_code: null };
+  const inline = (async () => Response.json(atPrompt)) as unknown as typeof globalThis.fetch;
+  const polled = pollingFetch(() => ({ status: 200, body: atPrompt })).fetch;
+  for (const fetch of [inline, polled]) {
+    const result = await withFakeClock(() => pollingClient(fetch).vm("vm_1").run("python3")) as CompletedRunResult;
+    assert.equal(result.exitCode, null);
+    assert.equal(result.state, "completed");
+    assert.equal(result.stdout, ">>> ");
+  }
+}
+
 async function testUnsetTimeoutNeverGivesUpOnAStillRunningRun(): Promise<void> {
   // Advance virtual time past one hour to verify that an unset timeout remains
   // unbounded.
@@ -2741,6 +2542,7 @@ async function testExplicitTimeoutStillBoundsTheWait(): Promise<void> {
       assert.ok(error instanceof ArkerError);
       assert.equal((error as ArkerError).code, "timeout");
       assert.match((error as ArkerError).message, /continues server-side/);
+      assert.deepEqual((error as ArkerError).recovery, LEFT_RUNNING);
       return true;
     },
   );
@@ -2756,6 +2558,7 @@ async function testPollingGivesUpWhenTheServiceStopsAnswering(): Promise<void> {
       assert.ok(error instanceof ArkerError);
       assert.equal((error as ArkerError).code, "unavailable");
       assert.match((error as ArkerError).message, /10 consecutive poll failures/);
+      assert.deepEqual((error as ArkerError).recovery, LEFT_RUNNING);
       assert.match((error as ArkerError).message, /last: unavailable/, "the wire code must survive into the summary");
       return true;
     },
@@ -2788,6 +2591,7 @@ async function testTimeToBackgroundZeroReturnsTheAckWithoutPolling(): Promise<vo
 await testWaitForRunEmitsOnlyNewOutputBytes();
 await testWaitForRunReportsReplacedCaptureWithoutFailingTheRun();
 await testWaitForRunPreservesFailureWithTruncatedTerminalOutput();
+await testARunEndedByAPromptHasNoExitCode();
 await testUnsetTimeoutNeverGivesUpOnAStillRunningRun();
 await testExplicitTimeoutStillBoundsTheWait();
 await testPollingGivesUpWhenTheServiceStopsAnswering();
@@ -2795,470 +2599,159 @@ await testAPollBlipDoesNotEndAnUnboundedWait();
 await testTimeToBackgroundZeroReturnsTheAckWithoutPolling();
 
 // ── Dockerfile builds ────────────────────────────────────────────────────
-//
-// The build runs from the CLIENT, not the server, and COPY is why: its sources
-// are files on this machine, which no server-side build could reach without
-// being handed a build context first. These cover the part that is ours:
-// parsing, ordering, shell state, and how COPY resolves against the context.
 
 class FakeBuildVM implements BuildTarget {
-  readonly calls: { kind: string; a: string; b?: string }[] = [];
-  readonly ignores: ((rel: string) => boolean)[] = [];
-  readonly runOptions: (Record<string, unknown> | undefined)[] = [];
-  constructor(private readonly exitCodes: Record<string, number> = {}) {}
-  async run(command: string, options?: Record<string, unknown>): Promise<unknown> {
-    this.calls.push({ kind: "run", a: command });
-    this.runOptions.push(options);
-    let code = 0;
-    for (const [needle, value] of Object.entries(this.exitCodes)) {
-      if (command.includes(needle)) code = value;
-    }
-    return { exit_code: code, stdout: "", stderr: "" };
+  readonly calls: string[][] = [];
+  constructor(private readonly exitCodes: Record<string, number | null> = {}, private readonly start = "") {}
+  async run(command: string): Promise<unknown> {
+    if (command === START) return { exitCode: 0, stdout: `${this.start}\n` };
+    this.calls.push(["run", command]);
+    return { exitCode: command in this.exitCodes ? this.exitCodes[command] : 0, stdout: "", stderr: "no space" };
   }
   async sync(path: string, data: Uint8Array | string): Promise<void> {
-    this.calls.push({ kind: "sync", a: path, b: String(data.length) });
+    this.calls.push(["write", path, Buffer.from(data).toString()]);
   }
   async syncDir(localDir: string, remoteDir: string, options?: Record<string, unknown>): Promise<unknown> {
-    this.calls.push({ kind: "syncDir", a: nodePath.basename(localDir), b: remoteDir });
-    this.ignores.push((options?.ignore as ((rel: string) => boolean)) ?? (() => false));
+    const ignore = options?.ignore as (rel: string) => boolean;
+    const files = (fs.readdirSync(localDir, { recursive: true }) as string[])
+      .filter((file) => fs.statSync(nodePath.join(localDir, file)).isFile() && !ignore(file));
+    this.calls.push(["sync", remoteDir, ...files.sort()]);
     return undefined;
   }
-  get commands(): string[] {
-    return this.calls.filter((c) => c.kind === "run").map((c) => c.a);
-  }
 }
 
-function makeBuildContext(): string {
+type DockerfileCases = {
+  dockerfiles: { name: string; dockerfile: string; image?: string; steps?: Step[]; error?: string }[];
+  dockerignores: { name: string; dockerignore: string; ignored: string[]; kept: string[] }[];
+  builds: {
+    name: string;
+    dockerfile: string;
+    files?: Record<string, string>;
+    links?: Record<string, string>;
+    start?: string;
+    downloads?: Record<string, string>;
+    calls: string[][];
+    error?: string;
+  }[];
+};
+
+async function withBuildContext(
+  files: Record<string, string>,
+  body: (dir: string) => Promise<void>,
+): Promise<void> {
   const dir = fs.mkdtempSync(nodePath.join(os.tmpdir(), "arker-build-"));
-  fs.writeFileSync(nodePath.join(dir, "app.js"), "console.log(1)\n");
-  fs.writeFileSync(nodePath.join(dir, "package.json"), "{}\n");
-  fs.writeFileSync(nodePath.join(dir, "package-lock.json"), "{}\n");
-  fs.writeFileSync(nodePath.join(dir, "ignored.txt"), "no\n");
-  fs.mkdirSync(nodePath.join(dir, "src"));
-  fs.writeFileSync(nodePath.join(dir, "src", "index.js"), "//\n");
-  return dir;
+  try {
+    for (const [name, content] of Object.entries(files)) {
+      fs.mkdirSync(nodePath.dirname(nodePath.join(dir, name)), { recursive: true });
+      fs.writeFileSync(nodePath.join(dir, name), content, { mode: content.startsWith("#!") ? 0o755 : 0o644 });
+    }
+    await body(dir);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
-async function buildAgainst(text: string, contextRoot: string): Promise<FakeBuildVM> {
-  const vm = new FakeBuildVM();
-  await applySteps(vm, parseDockerfile(text).steps, contextRoot);
-  return vm;
-}
+async function testDockerfileCasesSharedByEverySdk(): Promise<void> {
+  const cases = JSON.parse(
+    fs.readFileSync(new URL("../../tests/dockerfile-cases.json", import.meta.url), "utf8"),
+  ) as DockerfileCases;
 
-function testDockerfileParsingBasics(): void {
-  const parsed = parseDockerfile(
-    "# comment\nFROM ubuntu:24.04\nRUN apt-get update \\\n  && echo done\nENV A=1 B=2\n",
-  );
-  assert.equal(parsed.baseImage, "ubuntu:24.04");
-  assert.equal(parsed.steps.length, 2, JSON.stringify(parsed.steps));
-  // Comment dropped and the continuation joined, both by the parser library.
-  assert.equal(parsed.steps[0]!.kind, "run");
-  assert.ok((parsed.steps[0] as { command: string }).command.includes("&& echo done"));
-  assert.deepEqual(
-    (parsed.steps[1] as { pairs: [string, string][] }).pairs,
-    [["A", "1"], ["B", "2"]],
-  );
-}
-
-// Docker's SHELL replaces the interpreter for the SHELL FORM of RUN. Its usual
-// real-world use is ["/bin/bash", "-o", "pipefail", "-c"]: plain sh reports only
-// the last exit code in a pipeline, so a failed download in `curl bad | tar xz`
-// looks green. Kept in step with the Python SDK, which parses the same files.
-function testDockerfileShell(): void {
-  const applied = parseDockerfile(
-    'FROM ubuntu:24.04\nSHELL ["/bin/bash", "-o", "pipefail", "-c"]\nRUN curl -f url | tar xz\n',
-  );
-  assert.deepEqual(
-    applied.steps.map((step) => (step as { command: string }).command),
-    ["/bin/bash -o pipefail -c 'curl -f url | tar xz'"],
-  );
-
-  // Applies forward only, and the last SHELL wins.
-  const ordered = parseDockerfile(
-    'FROM a\nRUN echo early\nSHELL ["/bin/bash", "-c"]\nSHELL ["/bin/zsh", "-c"]\nRUN echo late\n',
-  );
-  assert.deepEqual(
-    ordered.steps.map((step) => (step as { command: string }).command),
-    ["echo early", "/bin/zsh -c 'echo late'"],
-  );
-
-  // Exec form does not go through an interpreter, so SHELL cannot apply.
-  const execForm = parseDockerfile('FROM a\nSHELL ["/bin/bash", "-c"]\nRUN ["echo", "hi"]\n');
-  assert.deepEqual(
-    execForm.steps.map((step) => (step as { command: string }).command),
-    ["echo hi"],
-  );
-
-  // Docker rewrites the shell form of CMD and ENTRYPOINT too, not just RUN.
-  const entry = parseDockerfile(
-    'FROM a\nSHELL ["/bin/bash", "-c"]\nENTRYPOINT echo hi\nCMD echo bye\n',
-  );
-  assert.deepEqual(
-    entry.steps.map((step) => (step as { value: string }).value),
-    ["/bin/bash -c 'echo hi'", "/bin/bash -c 'echo bye'"],
-  );
-
-  // ...and leaves their exec form alone, as for RUN.
-  const entryExec = parseDockerfile(
-    'FROM a\nSHELL ["/bin/bash", "-c"]\nENTRYPOINT ["echo", "hi"]\nCMD ["echo", "bye"]\n',
-  );
-  assert.deepEqual(
-    entryExec.steps.map((step) => (step as { value: string }).value),
-    ["echo hi", "echo bye"],
-  );
-
-  // Instructions that become driver-generated export/cd never take it.
-  const other = parseDockerfile('FROM a\nSHELL ["/bin/bash", "-c"]\nENV A=b\nWORKDIR /app\n');
-  assert.deepEqual(other.steps, [
-    { kind: "env", pairs: [["A", "b"]] },
-    { kind: "workdir", path: "/app" },
-  ]);
-
-  // Byte-identical to the Python SDK, which asserts this same string. The two
-  // parsers read the same Dockerfiles, so their quoting must not diverge.
-  const quoted = parseDockerfile('FROM a\nSHELL ["/bin/bash", "-c"]\nRUN echo \'hi\'\n');
-  assert.deepEqual(
-    quoted.steps.map((step) => (step as { command: string }).command),
-    [`/bin/bash -c 'echo '"'"'hi'"'"''`],
-  );
-
-  for (const [text, needle] of [
-    ['FROM a\nSHELL /bin/bash -c\n', "exec form"],
-    ['FROM a\nSHELL []\n', "at least one"],
-  ] as [string, string][]) {
+  for (const { name, dockerfile, image, steps, error } of cases.dockerfiles) {
+    if (error === undefined) {
+      assert.deepEqual(parseDockerfile(dockerfile), { baseImage: image, steps }, name);
+      continue;
+    }
     assert.throws(
-      () => parseDockerfile(text),
-      (error: unknown) => error instanceof DockerfileError && error.message.includes(needle),
-      `expected ${needle} named for: ${text}`,
+      () => parseDockerfile(dockerfile),
+      (thrown: unknown) => thrown instanceof DockerfileError && thrown.message.includes(error),
+      name,
     );
   }
-}
 
-function testDockerfileRefusalsAreNamed(): void {
-  const cases: [string, string][] = [
-    ["RUN echo hi\n", "FROM"],
-    ["FROM a AS x\nFROM b\n", "multi-stage"],
-    ["FROM a\nCOPY --from=x /a /a\n", "--from"],
-    ["ARG B=a\nFROM ${B}\n", "ARG"],
-    ["FROM a\nVOLUME /data\n", "VOLUME"],
-    ["FROM a\nADD ./local /d\n", "ADD"],
-  ];
-  for (const [text, needle] of cases) {
-    assert.throws(
-      () => parseDockerfile(text),
-      (error: unknown) => error instanceof DockerfileError && error.message.includes(needle),
-      `expected ${needle} named for: ${text}`,
-    );
+  for (const { name, dockerignore, ignored, kept } of cases.dockerignores) {
+    await withBuildContext({ ".dockerignore": dockerignore }, async (dir) => {
+      assert.deepEqual([...ignored, ...kept].filter(loadDockerignore(dir)), ignored, name);
+    });
   }
-}
 
-async function testBuildAppliesShellStateInOrder(): Promise<void> {
-  const dir = makeBuildContext();
-  try {
-    const vm = await buildAgainst('FROM x\nWORKDIR /app\nENV G="hello world"\nRUN pwd\n', dir);
-    // WORKDIR is created before it is entered: Docker makes a missing one, and
-    // a bare `cd` would fail on a fresh image.
-    assert.equal(vm.commands[0], "mkdir -p /app && cd /app");
-    // Quoted only where needed, so a value with a space survives intact.
-    assert.equal(vm.commands[1], "export G='hello world'");
-    assert.equal(vm.commands[2], "pwd");
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-async function testUserWrapsOnlyLaterRuns(): Promise<void> {
-  const dir = makeBuildContext();
-  try {
-    const vm = await buildAgainst("FROM x\nRUN first\nUSER app\nRUN second\n", dir);
-    assert.equal(vm.commands[0], "first");
-    assert.equal(vm.commands[1], "su -p app -c second");
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-async function testCopyResolvesAgainstTheContext(): Promise<void> {
-  const dir = makeBuildContext();
-  try {
-    let vm = await buildAgainst("FROM x\nCOPY app.js /srv/app.js\n", dir);
-    assert.ok(
-      vm.calls.some((c) => c.kind === "sync" && c.a === "/srv/app.js"),
-      JSON.stringify(vm.calls),
-    );
-
-    // A directory source copies its CONTENTS to the destination.
-    vm = await buildAgainst("FROM x\nCOPY src /app/src\n", dir);
-    assert.ok(
-      vm.calls.some((c) => c.kind === "syncDir" && c.a === "src" && c.b === "/app/src"),
-      JSON.stringify(vm.calls),
-    );
-
-    // A glob matches what it should and nothing else.
-    vm = await buildAgainst("FROM x\nCOPY package*.json /app/\n", dir);
-    const synced = vm.calls.filter((c) => c.kind === "sync").map((c) => c.a).sort();
-    assert.deepEqual(synced, ["/app/package-lock.json", "/app/package.json"]);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-async function testCopyRefusesToEscapeTheContext(): Promise<void> {
-  const dir = makeBuildContext();
-  try {
-    // The context root is the boundary, exactly as `docker build` treats it.
-    await assert.rejects(
-      () => buildAgainst("FROM x\nCOPY ../secrets /app\n", dir),
-      (error: unknown) =>
-        error instanceof BuildError && error.message.includes("outside the build context"),
-    );
-    await assert.rejects(
-      () => buildAgainst("FROM x\nCOPY nope.txt /app\n", dir),
-      (error: unknown) => error instanceof BuildError && error.message.includes("no such file"),
-    );
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-async function testCopyIsNotWrappedInTheUserShell(): Promise<void> {
-  const dir = makeBuildContext();
-  try {
-    // Docker writes copied files as root regardless of USER unless --chown
-    // says otherwise, and the sync APIs write as the guest agent.
-    const vm = await buildAgainst("FROM x\nUSER app\nCOPY --chown=app:app src /app/src\n", dir);
-    assert.ok(vm.calls.some((c) => c.kind === "syncDir"));
-    assert.equal(vm.commands.at(-1), "chown -R app:app /app/src");
-    assert.ok(!vm.commands.some((c) => c.startsWith("su -p")), vm.commands.join(" | "));
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-async function testAddUrlIsFetchedByTheClient(): Promise<void> {
-  // Docker downloads an ADD url on the BUILDER and copies the bytes in, so the
-  // image needs no curl or wget. Fetching inside the guest instead made ADD
-  // fail on any minimal base (ubuntu:24.04 ships neither) - a divergence from
-  // Docker, not a limitation of it.
-  const dir = makeBuildContext();
   const realFetch = globalThis.fetch;
-  globalThis.fetch = (async () =>
-    new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 })) as typeof fetch;
   try {
-    const vm = new FakeBuildVM();
-    // A public IP LITERAL, so the SSRF guard's DNS lookup is skipped and the
-    // test needs no network. A hostname would be resolved for real.
-    await applySteps(vm, parseDockerfile("FROM x\nADD https://93.184.216.34/f /opt/f\n").steps, dir);
-    assert.ok(
-      vm.calls.some((c) => c.kind === "sync" && c.a === "/opt/f" && c.b === "4"),
-      JSON.stringify(vm.calls),
-    );
-    // Nothing is asked of the guest: no curl, no wget, no shell at all.
-    assert.deepEqual(vm.commands, []);
+    for (const { name, dockerfile, files = {}, links = {}, start, downloads = {}, calls, error } of cases.builds) {
+      globalThis.fetch = (async (url: string) =>
+        url in downloads ? new Response(downloads[url]) : new Response("", { status: 404 })) as typeof fetch;
+      await withBuildContext(files, async (dir) => {
+        for (const [link, target] of Object.entries(links)) fs.symlinkSync(target, nodePath.join(dir, link));
+        const vm = new FakeBuildVM({}, start);
+        const build = applySteps(vm, parseDockerfile(dockerfile).steps, dir);
+        if (error === undefined) await build;
+        else {
+          await assert.rejects(
+            build,
+            (thrown: unknown) => thrown instanceof BuildError && thrown.message.includes(error),
+            name,
+          );
+        }
+        assert.deepEqual(vm.calls, calls, name);
+      });
+    }
   } finally {
     globalThis.fetch = realFetch;
-    fs.rmSync(dir, { recursive: true, force: true });
   }
 }
 
-async function testAFailingRunAbortsTheBuild(): Promise<void> {
-  // Docker fails a build on a non-zero RUN, and so must this. Without it a
-  // Dockerfile whose `RUN npm install` fails hands back a VM that looks built
-  // and is not, with every later instruction applied on top of the failure.
-  const dir = makeBuildContext();
-  try {
-    const vm = new FakeBuildVM({ boom: 17 });
-    await assert.rejects(
-      () => applySteps(vm, parseDockerfile("FROM x\nRUN ok-one\nRUN boom\nRUN never\n").steps, dir),
-      (error: unknown) => error instanceof BuildError && error.message.includes("17"),
-    );
-    assert.deepEqual(vm.commands, ["ok-one", "boom"], "the step after the failure must not run");
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-
-async function testGlobDoesNotMatchDotfiles(): Promise<void> {
-  // `COPY * /app` must not ship `.env`. The hand-rolled matcher turned `*`
-  // into `.*`, which matches a leading dot - so TypeScript copied dotfiles
-  // where Python (glob) and Docker do not. Same Dockerfile, two images.
-  const dir = makeBuildContext();
-  fs.writeFileSync(nodePath.join(dir, ".env"), "AWS_SECRET=hunter2\n");
-  try {
-    const vm = new FakeBuildVM();
-    await applySteps(vm, parseDockerfile("FROM x\nCOPY * /app/\n").steps, dir);
-    const synced = vm.calls.filter((c) => c.kind === "sync").map((c) => c.a);
-    assert.ok(!synced.some((p) => p.endsWith("/.env")), `dotfile copied: ${synced.join(", ")}`);
-    assert.ok(synced.some((p) => p.endsWith("/app.js")), synced.join(", "));
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-async function testDockerignoreExcludesFromACopiedDirectory(): Promise<void> {
-  // `COPY . /app` shipped .git and .env. actions/checkout writes a
-  // GITHUB_TOKEN into .git/config, so this leaked CI credentials.
-  const dir = makeBuildContext();
-  fs.writeFileSync(nodePath.join(dir, ".dockerignore"), ".git\nsecrets.env\n");
-  fs.writeFileSync(nodePath.join(dir, "secrets.env"), "TOKEN=hunter2\n");
-  fs.mkdirSync(nodePath.join(dir, ".git"));
-  fs.writeFileSync(nodePath.join(dir, ".git", "config"), "[remote]\n");
-  try {
-    const vm = new FakeBuildVM();
-    await applySteps(vm, parseDockerfile("FROM x\nCOPY . /app\n").steps, dir);
-    const ignore = vm.ignores.at(-1)!;
-    assert.ok(ignore(".git/config"), "an ignored directory's contents must be excluded");
-    assert.ok(ignore("secrets.env"));
-    assert.ok(!ignore("app.js"));
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-async function testEnvAndWorkdirAfterUserAreNotWrapped(): Promise<void> {
-  // `su -c` is a fresh process, so wrapping an export or a cd threw the state
-  // away: ENV after USER silently did nothing at all.
-  const dir = makeBuildContext();
-  try {
-    const vm = new FakeBuildVM();
-    await applySteps(
-      vm,
-      parseDockerfile("FROM x\nUSER app\nENV AFTER=1\nWORKDIR /srv\nRUN hi\n").steps,
-      dir,
-    );
-    assert.deepEqual(vm.commands, [
-      "export AFTER=1",
-      "mkdir -p /srv && cd /srv",
-      "su -p app -c hi",
-    ]);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-async function testEnvWithAVariableExpands(): Promise<void> {
-  // `ENV PATH=/opt/bin:$PATH` set the LITERAL string when single-quoted.
-  const dir = makeBuildContext();
-  try {
-    const vm = new FakeBuildVM();
-    await applySteps(vm, parseDockerfile("FROM x\nENV PATH=/opt/bin:$PATH\n").steps, dir);
-    assert.deepEqual(vm.commands, ['export PATH="/opt/bin:$PATH"']);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-await testGlobDoesNotMatchDotfiles();
-await testDockerignoreExcludesFromACopiedDirectory();
-await testEnvAndWorkdirAfterUserAreNotWrapped();
-await testEnvWithAVariableExpands();
-
-
-async function testCopyPreservesTheExecutableBit(): Promise<void> {
-  const dir = makeBuildContext();
-  fs.writeFileSync(nodePath.join(dir, "entrypoint.sh"), "#!/bin/sh\necho hi\n", { mode: 0o755 });
-  try {
-    const vm = new FakeBuildVM();
-    await applySteps(vm, parseDockerfile("FROM x\nCOPY entrypoint.sh /app/e.sh\n").steps, dir);
-    assert.ok(
-      vm.commands.some((c) => c.includes("chmod") && c.includes("+x")),
-      vm.commands.join(", "),
-    );
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-async function testCopyLeavesAPlainFileUnexecutable(): Promise<void> {
-  const dir = makeBuildContext();
-  try {
-    const vm = new FakeBuildVM();
-    await applySteps(vm, parseDockerfile("FROM x\nCOPY app.js /app/app.js\n").steps, dir);
-    assert.ok(!vm.commands.some((c) => c.includes("chmod")), vm.commands.join(", "));
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-async function testMultipleDirectorySourcesMergeIntoTheDestination(): Promise<void> {
-  const dir = makeBuildContext();
-  for (const name of ["x", "y"]) {
-    fs.mkdirSync(nodePath.join(dir, name));
-    fs.writeFileSync(nodePath.join(dir, name, `${name}.txt`), name);
-  }
-  try {
-    const vm = new FakeBuildVM();
-    await applySteps(vm, parseDockerfile("FROM x\nCOPY x y /dest/\n").steps, dir);
-    const targets = vm.calls.filter((c) => c.kind === "syncDir").map((c) => c.b);
-    assert.deepEqual(targets, ["/dest", "/dest"], JSON.stringify(targets));
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-async function testAddChecksumMismatchFailsTheBuild(): Promise<void> {
-  const dir = makeBuildContext();
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async () => new Response(new Uint8Array([1, 2, 3]))) as typeof fetch;
-  try {
-    const wrong = `sha256:${"0".repeat(64)}`;
-    const steps = parseDockerfile(
-      `FROM x\nADD --checksum=${wrong} https://example.com/f /f\n`,
-    ).steps;
-    await assert.rejects(() => applySteps(new FakeBuildVM(), steps, dir), /checksum/);
-  } finally {
-    globalThis.fetch = realFetch;
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-async function testAddChecksumMatchIsAccepted(): Promise<void> {
-  const dir = makeBuildContext();
-  const payload = new Uint8Array([1, 2, 3]);
-  const digest = createHash("sha256").update(payload).digest("hex");
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async () => new Response(payload)) as typeof fetch;
-  try {
-    const steps = parseDockerfile(
-      `FROM x\nADD --checksum=sha256:${digest} https://example.com/f /f\n`,
-    ).steps;
-    const vm = new FakeBuildVM();
-    await applySteps(vm, steps, dir);
-    assert.ok(vm.calls.some((c) => c.kind === "sync" && c.a.endsWith("/f")), JSON.stringify(vm.calls));
-  } finally {
-    globalThis.fetch = realFetch;
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-await testCopyPreservesTheExecutableBit();
-await testCopyLeavesAPlainFileUnexecutable();
-await testMultipleDirectorySourcesMergeIntoTheDestination();
-await testAddChecksumMismatchFailsTheBuild();
-await testAddChecksumMatchIsAccepted();
-
-await testAddUrlIsFetchedByTheClient();
-await testAFailingRunAbortsTheBuild();
-async function testBuildStepsInheritTheForkQueueingWindow(): Promise<void> {
-  const dir = makeBuildContext();
-  const vm = new FakeBuildVM();
-  await applySteps(vm, parseDockerfile("FROM x\nRUN one\nRUN two\n").steps, dir, {
-    queueingTimeout: 900,
+async function testAStepThatDoesNotExitZeroEndsTheBuild(): Promise<void> {
+  await withBuildContext({}, async (dir) => {
+    for (const [code, reason] of [[17, /exit code 17: no space/], [null, /no exit status/]] as const) {
+      const vm = new FakeBuildVM({ "(\nboom\n)": code });
+      const { steps } = parseDockerfile("FROM x\nRUN ok\nRUN boom\nRUN never\n");
+      await assert.rejects(() => applySteps(vm, steps, dir), reason);
+      assert.deepEqual(vm.calls, [["run", "(\nok\n)"], ["run", "(\nboom\n)"]]);
+    }
   });
-  assert.ok(vm.commands.length > 0, "expected RUN commands");
-  for (const options of vm.runOptions) {
-    assert.equal(options?.queueing_timeout, 900);
-  }
 }
 
-async function testBuildStepsOmitTheWindowWhenTheForkHadNone(): Promise<void> {
-  const dir = makeBuildContext();
-  const vm = new FakeBuildVM();
-  await applySteps(vm, parseDockerfile("FROM x\nRUN one\n").steps, dir);
-  for (const options of vm.runOptions) {
-    assert.equal(options?.queueing_timeout, undefined);
+/** The rules still apply to a symlinked context, and a symlink cannot lead out of it. */
+async function testAContextAndAFileReachedThroughSymlinks(): Promise<void> {
+  const files = { "context/.dockerignore": "*\n!keep.txt\n!out\n", "context/keep.txt": "k", secret: "s" };
+  await withBuildContext(files, async (dir) => {
+    fs.symlinkSync(nodePath.join(dir, "secret"), nodePath.join(dir, "context", "out"));
+    fs.symlinkSync(nodePath.join(dir, "context"), nodePath.join(dir, "link"));
+    const vm = new FakeBuildVM();
+    const { steps } = parseDockerfile("FROM x\nCOPY keep.txt /\nCOPY out /\n");
+    await assert.rejects(() => applySteps(vm, steps, nodePath.join(dir, "link")), /outside the build context/);
+    assert.deepEqual(vm.calls, [["write", "/keep.txt", "k"]]);
+  });
+}
+
+async function testADockerfileForkThatCannotStartMakesNoVm(): Promise<void> {
+  const fetch = new FakeFetch();
+  for (const source of ["image", "source_vm_id", "source_vm_name", "source_org_id", "source_org_name"]) {
+    await assert.rejects(
+      () => client(fetch).fork({ dockerfile: "FROM ubuntu\n", [source]: "x" } as never),
+      { code: "bad_request", message: /names its own image/ },
+    );
   }
+  const dir = fs.mkdtempSync(nodePath.join(os.tmpdir(), "arker-ignore-"));
+  try {
+    fs.mkdirSync(nodePath.join(dir, ".dockerignore"));
+    await assert.rejects(() => client(fetch).fork({ dockerfile: "FROM ubuntu\n", context: dir }), {
+      code: "bad_request", message: /cannot read \.dockerignore/,
+    });
+  } finally {
+    fs.rmSync(dir, { recursive: true });
+  }
+  assert.deepEqual(fetch.calls, []);
+}
+
+/** The key would give back the first call's VM, to run every step on again and delete if one failed. */
+async function testADockerfileForkRefusesACallersKey(): Promise<void> {
+  const fetch = new FakeFetch();
+  await assert.rejects(
+    () => client(fetch).fork({ dockerfile: "FROM ubuntu\n", idempotencyKey: "k" }),
+    (thrown: unknown) =>
+      thrown instanceof ArkerError && thrown.code === "bad_request" && thrown.message.includes("many requests"),
+  );
+  assert.deepEqual(fetch.calls, []);
 }
 
 async function testForkDockerfileGivesBuildStepsTheQueueingWindow(): Promise<void> {
@@ -3274,7 +2767,7 @@ async function testForkDockerfileGivesBuildStepsTheQueueingWindow(): Promise<voi
     { stdout: "", stdout_encoding: "utf-8", stderr: "", stderr_encoding: "utf-8", exit_code: 0 },
   );
 
-  await client(fetch).fork({ dockerfile: "FROM ubuntu\nRUN echo hi\n", queueing_timeout: 900 });
+  await client(fetch).fork({ dockerfile: "FROM ubuntu\n", queueing_timeout: 900 });
 
   const run = fetch.calls.find((c) => c.url.endsWith("/runs"));
   assert.equal(JSON.parse(run!.body!).queueing_timeout, 900);
@@ -3343,23 +2836,18 @@ async function testAFailedBuildWarnsWithTheVmIdWhenCleanupNeverSucceeds(): Promi
 testVmEndpointCasesSharedByEverySdk();
 await testForkThroughTheControlPlaneAddressesTheVmRegion();
 await testRequestsNameTheSdkAndItsPackageVersion();
-testDockerfileParsingBasics();
-testDockerfileRefusalsAreNamed();
-testDockerfileShell();
-await testBuildAppliesShellStateInOrder();
-await testUserWrapsOnlyLaterRuns();
-await testCopyResolvesAgainstTheContext();
-await testCopyRefusesToEscapeTheContext();
-await testCopyIsNotWrappedInTheUserShell();
-await testBuildStepsInheritTheForkQueueingWindow();
-await testBuildStepsOmitTheWindowWhenTheForkHadNone();
+await testDockerfileCasesSharedByEverySdk();
+await testAStepThatDoesNotExitZeroEndsTheBuild();
+await testAContextAndAFileReachedThroughSymlinks();
+await testADockerfileForkThatCannotStartMakesNoVm();
+await testADockerfileForkRefusesACallersKey();
 await testForkDockerfileGivesBuildStepsTheQueueingWindow();
 await testAFailedDockerfileBuildDeletesTheVm();
 
 type RunResultFixture = {
   name: string;
   options: Record<string, unknown>;
-  responses: Array<{ method: string; path: string; body: unknown }>;
+  responses: Array<{ method: string; path: string; status?: number; body: unknown }>;
   expect: Record<string, unknown>;
 };
 
@@ -3383,7 +2871,7 @@ async function testRunResultsMatchTheSharedContractFixtures(): Promise<void> {
     for (const response of fixture.responses) {
       fetch.addJson(
         (method, url) => method === response.method && url.endsWith(response.path),
-        200,
+        response.status ?? 200,
         response.body,
       );
     }

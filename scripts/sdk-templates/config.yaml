@@ -1,0 +1,15 @@
+# OpenAPI Generator settings: one run writes the generated calls of every SDK.
+templateDir: scripts/sdk-templates
+files:
+  go.mustache:
+    templateType: SupportingFiles
+    destinationFilename: generated.go
+  python.mustache:
+    templateType: SupportingFiles
+    destinationFilename: methods.py
+  typescript.mustache:
+    templateType: SupportingFiles
+    destinationFilename: methods.ts
+typeMappings:
+  integer: int64
+  number: float64

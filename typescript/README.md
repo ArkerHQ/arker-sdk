@@ -46,6 +46,42 @@ console.log(new TextDecoder().decode(data));
 await vm.delete();
 ```
 
+## Retries, time limits and cancelling
+
+The SDK sends a request again only when that cannot do the work twice. Every
+fork carries an idempotency key, so a fork whose answer is lost is sent again and
+still makes one VM. When a call fails for good, `ArkerError.idempotencyKey` is
+the key it sent, if any: call again with it to get the same result.
+
+`withOptions` returns a copy of a client or VM whose calls are limited or can be
+cancelled. The limit covers a whole call: its retries, the waits between them,
+and the polling in `run()`.
+
+```ts
+const controller = new AbortController();
+const limited = vm.withOptions({ callTimeoutMs: 60_000, signal: controller.signal });
+await limited.run("make test"); // throws ArkerError with code "timeout" or "cancelled"
+```
+
+`callTimeoutMs` and `retry` can also be passed to `new Arker()`. A stopped `run()`
+stops waiting; the command itself keeps running in the VM. An `ArkerError` that leaves
+a run behind names it in `error.recovery?.context?.run_id`: pass that to `getRun()` to see what
+became of it. Call it on a VM without your `signal`, which would stop that call too.
+
+A run that starts and then fails can come back as a result instead: check `state` and
+`failReason`. A failed run keeps its idempotency key, so running the command again
+takes a new key. The SDK never does that for you, because only you know whether the
+command is safe to run twice.
+
+## Lists
+
+`listVms()` and the other `list` methods return one page. The `all` methods walk
+every page:
+
+```ts
+for await (const vm of arker.allVms({ state: "running" })) console.log(vm.id, vm.name);
+```
+
 ## Documentation and examples
 
 Read the [Arker documentation](https://arker.ai/docs) and browse the runnable [examples](../examples).

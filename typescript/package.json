@@ -47,7 +47,7 @@
     "example:ios-qa": "bun examples/ios-qa.ts",
     "generate:api-types": "openapi-typescript ../openapi.json --default-non-nullable false -o src/generated/api-types.ts",
     "smoke": "bun tests/conformance/fork-run-sync.ts",
-    "test": "bun run generate:validators && bun test tests/typed-errors.test.ts tests/execution-model.test.ts tests/api-keys.test.ts tests/slashes.test.ts tests/query-parameters.test.ts tests/request-bodies.test.ts && bun tests/unit.ts && bun tests/compat.ts && bun run build && bun tests/http2.ts",
+    "test": "bun run generate:validators && bun test tests/typed-errors.test.ts tests/execution-model.test.ts tests/api-keys.test.ts tests/slashes.test.ts tests/hand-written-calls.test.ts tests/generated-calls.test.ts tests/request-cases.test.ts tests/call-limits.test.ts && bun tests/unit.ts && bun tests/compat.ts && bun run build && bun tests/http2.ts",
     "test:compat": "bun tests/compat.ts",
     "test:compat-live": "bun tests/compat-live.ts",
     "test:compat-fallback-live": "bun tests/compat-fallback-live.ts",
@@ -104,7 +104,6 @@
     }
   },
   "dependencies": {
-    "dockerfile-ast": "^0.7.1",
     "tar": "^7.5.22",
     "ws": "^8.21.0"
   }

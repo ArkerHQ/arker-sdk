@@ -1,0 +1,586 @@
+{
+  "description": "When an SDK sends a request again. Every SDK's unit tests run every case: the API gives `answer` once and then succeeds, and `requests` is how many requests each kind of call makes. A read or a fork can always be repeated, because the fork's idempotency key returns the VM it already made. Any other call is repeated only after an error answer from the API: one that says the work did not start, or, when the caller gave the call a key, one that does not say the work may have started. If no complete answer arrives, it is not repeated, even with a key.",
+  "cases": [
+    {
+      "name": "the connection drops",
+      "answer": {
+        "drop": true
+      },
+      "requests": {
+        "read": 2,
+        "fork": 2,
+        "run": 1,
+        "run_with_key": 1,
+        "delete": 1
+      }
+    },
+    {
+      "name": "the answer is cut short",
+      "answer": {
+        "status": 200,
+        "cut_short": true
+      },
+      "requests": {
+        "read": 2,
+        "fork": 2,
+        "run": 1,
+        "run_with_key": 1,
+        "delete": 1
+      }
+    },
+    {
+      "name": "an error answer is cut short",
+      "answer": {
+        "status": 503,
+        "cut_short": true
+      },
+      "requests": {
+        "read": 2,
+        "fork": 2,
+        "run": 1,
+        "run_with_key": 1,
+        "delete": 1
+      }
+    },
+    {
+      "name": "Arker's rate limit refuses the request",
+      "answer": {
+        "status": 429,
+        "body": {
+          "error": {
+            "code": "rate_limited",
+            "message": "rate limited",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "request_id": "req_1",
+            "request": {
+              "kind": "matched",
+              "operation_id": "fork"
+            },
+            "details": {
+              "limiter": "arker"
+            }
+          }
+        }
+      },
+      "requests": {
+        "read": 2,
+        "fork": 2,
+        "run": 2,
+        "run_with_key": 2,
+        "delete": 2
+      }
+    },
+    {
+      "name": "another service's rate limit stops the work",
+      "answer": {
+        "status": 429,
+        "body": {
+          "error": {
+            "code": "rate_limited",
+            "message": "rate limited",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "request_id": "req_1",
+            "request": {
+              "kind": "matched",
+              "operation_id": "fork"
+            },
+            "details": {
+              "limiter": "upstream"
+            }
+          }
+        }
+      },
+      "requests": {
+        "read": 2,
+        "fork": 2,
+        "run": 1,
+        "run_with_key": 2,
+        "delete": 1
+      }
+    },
+    {
+      "name": "the request arrives too slowly to start",
+      "answer": {
+        "status": 408,
+        "body": {
+          "error": {
+            "code": "request_timeout",
+            "message": "request timeout",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "request_id": "req_1",
+            "request": {
+              "kind": "matched",
+              "operation_id": "fork"
+            }
+          }
+        }
+      },
+      "requests": {
+        "read": 2,
+        "fork": 2,
+        "run": 2,
+        "run_with_key": 2,
+        "delete": 2
+      }
+    },
+    {
+      "name": "the organization is out of quota",
+      "answer": {
+        "status": 429,
+        "body": {
+          "error": {
+            "code": "quota_exceeded",
+            "message": "quota exceeded",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "request_id": "req_1",
+            "request": {
+              "kind": "matched",
+              "operation_id": "fork"
+            },
+            "details": {
+              "limit": {
+                "metric": "pty_sessions",
+                "unit": "sessions"
+              },
+              "scope": {
+                "kind": "vm",
+                "vm_id": "vm_1"
+              },
+              "enforcement": "worker_local",
+              "measurements": {
+                "kind": "measured",
+                "current_usage": 4,
+                "requested_increment": 1,
+                "projected_usage": 5,
+                "cap": 4
+              }
+            }
+          }
+        }
+      },
+      "requests": {
+        "read": 1,
+        "fork": 1,
+        "run": 1,
+        "run_with_key": 1,
+        "delete": 1
+      }
+    },
+    {
+      "name": "the server fails",
+      "answer": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": "internal",
+            "message": "internal",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "request_id": "req_1",
+            "request": {
+              "kind": "matched",
+              "operation_id": "fork"
+            }
+          }
+        }
+      },
+      "requests": {
+        "read": 2,
+        "fork": 2,
+        "run": 1,
+        "run_with_key": 2,
+        "delete": 1
+      }
+    },
+    {
+      "name": "the server fails before the work started",
+      "answer": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": "internal",
+            "message": "internal",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "request_id": "req_1",
+            "request": {
+              "kind": "matched",
+              "operation_id": "fork"
+            },
+            "recovery": {
+              "work": "not_started"
+            }
+          }
+        }
+      },
+      "requests": {
+        "read": 2,
+        "fork": 2,
+        "run": 2,
+        "run_with_key": 2,
+        "delete": 2
+      }
+    },
+    {
+      "name": "the service is unavailable",
+      "answer": {
+        "status": 503,
+        "body": {
+          "error": {
+            "code": "unavailable",
+            "message": "unavailable",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "request_id": "req_1",
+            "request": {
+              "kind": "matched",
+              "operation_id": "fork"
+            }
+          }
+        }
+      },
+      "requests": {
+        "read": 2,
+        "fork": 2,
+        "run": 1,
+        "run_with_key": 2,
+        "delete": 1
+      }
+    },
+    {
+      "name": "the service is unavailable and the work may have started",
+      "answer": {
+        "status": 503,
+        "body": {
+          "error": {
+            "code": "unavailable",
+            "message": "unavailable",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "request_id": "req_1",
+            "request": {
+              "kind": "matched",
+              "operation_id": "fork"
+            },
+            "recovery": {
+              "work": "unknown"
+            }
+          }
+        }
+      },
+      "requests": {
+        "read": 2,
+        "fork": 2,
+        "run": 1,
+        "run_with_key": 1,
+        "delete": 1
+      }
+    },
+    {
+      "name": "a gateway times out without an API error",
+      "answer": {
+        "status": 504,
+        "text": "<html>"
+      },
+      "requests": {
+        "read": 2,
+        "fork": 2,
+        "run": 1,
+        "run_with_key": 2,
+        "delete": 1
+      }
+    },
+    {
+      "name": "the resource is busy and the server says when to retry",
+      "answer": {
+        "status": 409,
+        "body": {
+          "error": {
+            "code": "resource_busy",
+            "message": "resource busy",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "request_id": "req_1",
+            "request": {
+              "kind": "matched",
+              "operation_id": "fork"
+            },
+            "details": {
+              "resource": "vm"
+            },
+            "retry_after_seconds": 0
+          }
+        }
+      },
+      "requests": {
+        "read": 2,
+        "fork": 2,
+        "run": 1,
+        "run_with_key": 2,
+        "delete": 1
+      }
+    },
+    {
+      "name": "the same fork is still running",
+      "answer": {
+        "status": 409,
+        "body": {
+          "error": {
+            "code": "resource_busy",
+            "message": "resource busy",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "request_id": "req_1",
+            "request": {
+              "kind": "matched",
+              "operation_id": "fork"
+            },
+            "details": {
+              "resource": "vm"
+            },
+            "retry_after_seconds": 0,
+            "recovery": {
+              "work": "unknown"
+            }
+          }
+        }
+      },
+      "requests": {
+        "read": 2,
+        "fork": 2,
+        "run": 1,
+        "run_with_key": 1,
+        "delete": 1
+      }
+    },
+    {
+      "name": "the resource is busy",
+      "answer": {
+        "status": 409,
+        "body": {
+          "error": {
+            "code": "resource_busy",
+            "message": "resource busy",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "request_id": "req_1",
+            "request": {
+              "kind": "matched",
+              "operation_id": "fork"
+            },
+            "details": {
+              "resource": "vm"
+            }
+          }
+        }
+      },
+      "requests": {
+        "read": 1,
+        "fork": 1,
+        "run": 1,
+        "run_with_key": 1,
+        "delete": 1
+      }
+    },
+    {
+      "name": "the request is refused",
+      "answer": {
+        "status": 400,
+        "body": {
+          "error": {
+            "code": "bad_request",
+            "message": "bad request",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "request_id": "req_1",
+            "request": {
+              "kind": "matched",
+              "operation_id": "fork"
+            }
+          }
+        }
+      },
+      "requests": {
+        "read": 1,
+        "fork": 1,
+        "run": 1,
+        "run_with_key": 1,
+        "delete": 1
+      }
+    }
+  ],
+  "failed_forks": {
+    "description": "A fork that ends in any of these ways reports the idempotency key it sent, so the caller can fork again and get the same VM. The API gives `answer` to every attempt.",
+    "cases": [
+      {
+        "name": "the connection drops",
+        "answer": {
+          "drop": true
+        }
+      },
+      {
+        "name": "the same fork is still running",
+        "answer": {
+          "status": 409,
+          "body": {
+            "error": {
+              "code": "resource_busy",
+              "message": "resource busy",
+              "timestamp": "2026-01-01T00:00:00Z",
+              "request_id": "req_1",
+              "request": {
+                "kind": "matched",
+                "operation_id": "fork"
+              },
+              "details": {
+                "resource": "vm"
+              },
+              "retry_after_seconds": 0,
+              "recovery": {
+                "work": "unknown"
+              }
+            }
+          }
+        }
+      },
+      {
+        "name": "the answer is not JSON",
+        "answer": {
+          "status": 200,
+          "text": "<html>"
+        }
+      },
+      {
+        "name": "the answer has no VM id",
+        "answer": {
+          "status": 200,
+          "body": {}
+        }
+      }
+    ]
+  },
+  "file_errors": {
+    "description": "A file write can fail inside a successful answer. The API gives `error` for the file once and then succeeds, and `requests` is how many requests the write makes.",
+    "cases": [
+      {
+        "name": "the file is unavailable",
+        "error": {
+          "code": "unavailable",
+          "message": "unavailable"
+        },
+        "requests": 2
+      },
+      {
+        "name": "the file is unavailable and the write may have started",
+        "error": {
+          "code": "unavailable",
+          "message": "unavailable",
+          "recovery": {
+            "work": "unknown"
+          }
+        },
+        "requests": 1
+      },
+      {
+        "name": "the write is refused",
+        "error": {
+          "code": "bad_request",
+          "message": "bad request"
+        },
+        "requests": 1
+      }
+    ]
+  },
+  "failed_runs": {
+    "description": "What an error says when the API ends a run. The API gives `answer` to every attempt. The SDK sends the run once, and its error has the code, details, request ID and recovery of `answer`: the caller needs them to find the limit and the run.",
+    "cases": [
+      {
+        "name": "the VM has too many open sessions",
+        "answer": {
+          "status": 429,
+          "body": {
+            "error": {
+              "code": "quota_exceeded",
+              "message": "this VM has too many open sessions; delete sessions you no longer use, then retry",
+              "timestamp": "2026-01-01T00:00:00Z",
+              "request_id": "req_1",
+              "request": {
+                "kind": "matched",
+                "operation_id": "createRun"
+              },
+              "details": {
+                "limit": {
+                  "metric": "pty_sessions",
+                  "unit": "sessions"
+                },
+                "scope": {
+                  "kind": "vm",
+                  "vm_id": "vm_1"
+                },
+                "enforcement": "worker_local",
+                "measurements": {
+                  "kind": "unmeasured"
+                }
+              },
+              "recovery": {
+                "work": "unknown",
+                "context": {
+                  "vm_id": "vm_1",
+                  "run_id": "run_1"
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "name": "the run that the key started has failed",
+        "answer": {
+          "status": 409,
+          "body": {
+            "error": {
+              "code": "conflict",
+              "message": "The run this Idempotency-Key started has failed, and a key runs its command at most once.",
+              "timestamp": "2026-01-01T00:00:00Z",
+              "request_id": "req_2",
+              "request": {
+                "kind": "matched",
+                "operation_id": "createRun"
+              },
+              "details": {
+                "resource": "run"
+              },
+              "recovery": {
+                "work": "stopped",
+                "context": {
+                  "vm_id": "vm_1",
+                  "run_id": "run_1"
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "name": "the API has an error that this SDK does not know",
+        "answer": {
+          "status": 422,
+          "body": {
+            "error": {
+              "code": "a_later_code",
+              "message": "refused for a reason added later",
+              "timestamp": "2026-01-01T00:00:00Z",
+              "request_id": "req_3",
+              "request": {
+                "kind": "matched",
+                "operation_id": "createRun"
+              },
+              "details": {
+                "added": "later"
+              },
+              "recovery": {
+                "work": "unknown",
+                "context": {
+                  "vm_id": "vm_1",
+                  "run_id": "run_1"
+                }
+              }
+            }
+          }
+        }
+      }
+    ]
+  }
+}

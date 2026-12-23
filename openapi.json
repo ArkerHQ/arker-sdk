@@ -711,6 +711,7 @@
       },
       "patch": {
         "operationId": "patchVm",
+        "x-arker-repeatable": true,
         "tags": [
           "VMs"
         ],
@@ -1553,6 +1554,7 @@
       },
       "patch": {
         "operationId": "patchSession",
+        "x-arker-repeatable": true,
         "tags": [
           "Sessions"
         ],
@@ -1812,6 +1814,7 @@
       ],
       "post": {
         "operationId": "mintSessionPtyTicket",
+        "x-arker-repeatable": true,
         "tags": [
           "PTY"
         ],
@@ -1878,6 +1881,7 @@
       ],
       "post": {
         "operationId": "createMount",
+        "x-arker-repeatable": true,
         "tags": [
           "Filesystems"
         ],
@@ -2081,6 +2085,7 @@
       ],
       "post": {
         "operationId": "sync",
+        "x-arker-repeatable": true,
         "tags": [
           "Sync"
         ],
@@ -2550,6 +2555,7 @@
       },
       "patch": {
         "operationId": "updatePool",
+        "x-arker-repeatable": true,
         "tags": [
           "Pools"
         ],
@@ -3133,6 +3139,7 @@
       },
       "patch": {
         "operationId": "renewWorkerVmSnapshot",
+        "x-arker-repeatable": true,
         "tags": ["Pools"],
         "summary": "Renew a VM snapshot reservation",
         "description": "Extend a reservation's upload lease while the worker process still owns the same VM generation and the lease has not run out.",
@@ -3796,7 +3803,7 @@
     },
     "headers": {
       "RetryAfter": {
-        "description": "Delay in seconds before retrying a transiently unavailable request.",
+        "description": "Seconds to wait before sending the same request again. Sent only when that is safe: the request did nothing, or doing it twice acts as doing it once.",
         "schema": {
           "type": "integer",
           "minimum": 0
@@ -9395,13 +9402,13 @@
           "retry_after": {
             "type": "integer",
             "minimum": 0,
-            "description": "Scheduling hint in seconds, mirrored by Retry-After. Does not establish that replay is safe.",
+            "description": "Seconds to wait before sending the same request again, mirrored by Retry-After. Sent only when that is safe.",
             "maximum": 4294967295
           },
           "retry_after_seconds": {
             "type": "integer",
             "minimum": 0,
-            "description": "Scheduling hint in seconds, mirrored by Retry-After. Does not establish that replay is safe.",
+            "description": "Seconds to wait before sending the same request again, mirrored by Retry-After. Sent only when that is safe.",
             "maximum": 4294967295
           }
         },

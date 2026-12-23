@@ -1,5 +1,5 @@
 {
-  "description": "Recorded run responses and the result each SDK's run() must produce from them. The Python and TypeScript unit suites both replay every case, so the two clients cannot drift apart on how they read the run contract. Expected fields use the wire names; each suite maps them to its own spelling.",
+  "description": "Recorded run responses and the result each SDK's run() must produce from them. Every SDK's unit suite replays every case, so the clients cannot drift apart on how they read the run contract. Expected fields use the wire names; each suite maps them to its own spelling.",
   "cases": [
     {
       "name": "a completed run reports its session",
@@ -99,6 +99,7 @@
         {
           "method": "POST",
           "path": "/v1/vms/vm_1/runs",
+          "status": 202,
           "body": { "run_id": "run_1", "session_id": "ses_1", "state": "running" }
         }
       ],
@@ -116,6 +117,7 @@
         {
           "method": "POST",
           "path": "/v1/vms/vm_1/runs",
+          "status": 202,
           "body": { "run_id": "run_1", "session_id": "ses_1", "state": "running" }
         },
         {
@@ -167,6 +169,7 @@
         {
           "method": "POST",
           "path": "/v1/vms/vm_1/runs",
+          "status": 202,
           "body": { "run_id": "run_1", "session_id": "ses_1", "state": "running" }
         },
         {
@@ -195,6 +198,73 @@
         "stdout": "partial",
         "stderr": "",
         "fail_reason": "the VM became unavailable"
+      }
+    },
+    {
+      "name": "a run ended by a prompt has no exit code",
+      "options": {},
+      "responses": [
+        {
+          "method": "POST",
+          "path": "/v1/vms/vm_1/runs",
+          "body": {
+            "run_id": "run_1",
+            "session_id": "ses_1",
+            "state": "completed",
+            "exit_code": null,
+            "stdout": ">>> ",
+            "stdout_encoding": "utf-8",
+            "stderr": "",
+            "stderr_encoding": "utf-8"
+          }
+        }
+      ],
+      "expect": {
+        "type": "completed",
+        "run_id": "run_1",
+        "session_id": "ses_1",
+        "state": "completed",
+        "exit_code": null,
+        "stdout": ">>> ",
+        "stderr": "",
+        "fail_reason": null
+      }
+    },
+    {
+      "name": "a polled run ended by a prompt has no exit code",
+      "options": {},
+      "responses": [
+        {
+          "method": "POST",
+          "path": "/v1/vms/vm_1/runs",
+          "status": 202,
+          "body": { "run_id": "run_1", "session_id": "ses_1", "state": "running" }
+        },
+        {
+          "method": "GET",
+          "path": "/v1/vms/vm_1/runs/run_1",
+          "body": {
+            "run_id": "run_1",
+            "session_id": "ses_1",
+            "state": "completed",
+            "started_at": "2026-01-01T00:00:00Z",
+            "exit_code": null,
+            "stdout": ">>> ",
+            "stdout_encoding": "utf-8",
+            "stderr": "",
+            "stderr_encoding": "utf-8"
+          }
+        }
+      ],
+      "expect": {
+        "type": "completed",
+        "run_id": "run_1",
+        "session_id": "ses_1",
+        "state": "completed",
+        "exit_code": null,
+        "stdout": ">>> ",
+        "stderr": "",
+        "fail_reason": null
       }
     }
   ]

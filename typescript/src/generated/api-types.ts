@@ -2189,9 +2189,9 @@ export interface components {
             /** @description Correlation identifier safe to give to support. */
             request_id: string;
             request: components["schemas"]["RequestContext"];
-            /** @description Scheduling hint in seconds, mirrored by Retry-After. Does not establish that replay is safe. */
+            /** @description Seconds to wait before sending the same request again, mirrored by Retry-After. Sent only when that is safe. */
             retry_after?: number;
-            /** @description Scheduling hint in seconds, mirrored by Retry-After. Does not establish that replay is safe. */
+            /** @description Seconds to wait before sending the same request again, mirrored by Retry-After. Sent only when that is safe. */
             retry_after_seconds?: number;
         } & components["schemas"]["ErrorExecutionContext"];
         ByteAmount: {
@@ -4585,7 +4585,7 @@ export interface components {
     };
     requestBodies: never;
     headers: {
-        /** @description Delay in seconds before retrying a transiently unavailable request. */
+        /** @description Seconds to wait before sending the same request again. Sent only when that is safe: the request did nothing, or doing it twice acts as doing it once. */
         RetryAfter: number;
         /**
          * @description Required on 405. Comma-separated allowed HTTP methods, matching error.details.allowed_methods.

@@ -8,14 +8,19 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"time"
+
+	"github.com/ArkerHQ/arker-sdk/go/internal/dockerfile"
 )
 
 // ReadFile reads a file out of this VM.
@@ -47,7 +52,12 @@ func (v *VM) ReadFile(ctx context.Context, path string) ([]byte, error) {
 	}
 	resp, err := v.client.http.Do(req)
 	if err != nil {
-		return nil, err
+		// The signed URL in the *url.Error is a credential.
+		var failed *url.Error
+		if errors.As(err, &failed) {
+			err = failed.Err
+		}
+		return nil, fmt.Errorf("arker: download %s: %w", path, err)
 	}
 	status, raw, err := drain(resp)
 	if err != nil {
@@ -78,31 +88,47 @@ func (v *VM) writeChunks(ctx context.Context, path string, size int64, source io
 			"path": path, "size": size, "upload_id": uploadID,
 			"content": base64.StdEncoding.EncodeToString(chunk), "start": start, "end": end,
 		}
+		complete, err := v.writeChunk(ctx, entry)
+		if err != nil {
+			return err
+		}
+		if end == size && !complete {
+			return &Error{Code: "internal", StatusCode: 200, Message: "sync write did not complete"}
+		}
+	}
+	return nil
+}
+
+// writeChunk sends one chunk, again while the API answers that the file is
+// unavailable. complete is whether the whole file is written.
+func (v *VM) writeChunk(ctx context.Context, entry map[string]any) (complete bool, err error) {
+	for attempt := 0; ; attempt++ {
 		var out struct {
 			Results []struct {
-				Complete bool   `json:"complete"`
-				Written  bool   `json:"written"`
-				Error    *Error `json:"error"`
+				Complete bool       `json:"complete"`
+				Written  bool       `json:"written"`
+				Error    *errorBody `json:"error"`
 			} `json:"results"`
 		}
 		if _, err := v.client.do(ctx, call{
 			method: http.MethodPost, path: v.path("/sync"), base: v.baseURL,
 			body: map[string]any{"op": "write", "writes": []any{entry}}, out: &out,
 		}); err != nil {
-			return err
+			return false, err
 		}
 		if len(out.Results) != 1 {
-			return &Error{Code: "internal", StatusCode: 200, Message: "sync write response missing result"}
+			return false, &Error{Code: "internal", StatusCode: 200, Message: "sync write response missing result"}
 		}
 		result := out.Results[0]
-		if result.Error != nil {
-			return result.Error
+		if result.Error == nil {
+			return result.Complete && result.Written, nil
 		}
-		if end == size && (!result.Complete || !result.Written) {
-			return &Error{Code: "internal", StatusCode: 200, Message: "sync write did not complete"}
+		failure := result.Error.decode(http.StatusOK)
+		again := failure.Code == "unavailable" && (failure.work() == "" || failure.work() == "not_started")
+		if !again || !v.client.backoff(ctx, attempt, failure, time.Time{}) {
+			return false, failure
 		}
 	}
-	return nil
 }
 
 // SyncDirResult reports what a SyncDir call moved.
@@ -331,8 +357,8 @@ func (v *VM) uploadTarball(ctx context.Context, changed []*localFile, remoteRoot
 	if err := v.writeChunks(ctx, remoteTar, info.Size(), source); err != nil {
 		return err
 	}
-	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
-	command := "set -e; mkdir -p " + quote(remoteRoot) + "; tar -xf " + quote(remoteTar) + " -C " + quote(remoteRoot) + "; rm -f " + quote(remoteTar)
+	root, archive := dockerfile.Quote(remoteRoot), dockerfile.Quote(remoteTar)
+	command := "set -e; mkdir -p " + root + "; tar -xf " + archive + " -C " + root + "; rm -f " + archive
 	result, err := v.Run(ctx, RunRequest{Command: command})
 	if err != nil {
 		return err

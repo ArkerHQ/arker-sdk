@@ -144,7 +144,8 @@ class ArkerComputeSandbox implements SandboxInterface {
     const commandResult = {
       stdout: result.stdout,
       stderr: result.stderr,
-      exitCode: result.exitCode,
+      // This interface requires a number. As in the API, negative means no status.
+      exitCode: result.exitCode ?? -1,
       durationMs: Date.now() - startTime,
     };
     emitFinalOutput(commandResult, options);

@@ -1,0 +1,12 @@
+
+{{{doc}}}
+  async {{name}}({{{signature}}}): Promise<{{{returns}}}> {
+    {{#answers}}return{{/answers}}{{^answers}}await{{/answers}} {{{call}}};
+  }
+{{#pages}}
+
+  /** Walk every page of the listing above, from `cursor` on. */
+  {{name}}(opts: {{options}} = {}): AsyncGenerator<{{{item}}}, void, undefined> {
+    return pages(opts, (page) => this.{{list}}(page), (page) => page.{{rows}}{{#query_in_cursor}}, true{{/query_in_cursor}});
+  }
+{{/pages}}

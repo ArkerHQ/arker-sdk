@@ -715,8 +715,23 @@ function out(value: unknown): void {
   }
 }
 
+/** Passwords and policy secrets the command was given, which `err` never prints. */
+const hidden = new Set<string>();
+
+function hide(values: unknown[]): void {
+  for (const value of values) {
+    if (typeof value === "string" && value) hidden.add(value).add(JSON.stringify(value).slice(1, -1));
+  }
+}
+
 function err(msg: string): void {
-  process.stderr.write(`arker: ${msg}\n`);
+  const longestFirst = [...hidden].sort((left, right) => right.length - left.length);
+  const shown = longestFirst.reduce((text, value) => text.split(value).join("[REDACTED]"), msg);
+  process.stderr.write(`arker: ${shown}\n`);
+}
+
+function hintRun(vmId: string, runId: string): void {
+  err(`hint: read the run with: arker runs get ${vmId} ${runId}`);
 }
 
 function die(msg: string): never {
@@ -953,13 +968,9 @@ async function cmdFork(args: ParsedArgs, client: Arker): Promise<void> {
     ...(registryAuth !== undefined ? { registry_auth: registryAuth as { username: string; password: string } } : {}),
     ...(queueingTimeout !== undefined ? { queueing_timeout: queueingTimeout } : {}),
   } as ForkOptions;
-  const sensitiveValues = [
-    ...(registryAuth
-      ? [registryAuth.username, registryAuth.password].filter((value): value is string => typeof value === "string")
-      : []),
-    ...policySecretValues(policies),
-  ];
-  const computer = await withSecretRedaction(sensitiveValues, () => client.fork(forkOptions));
+  if (registryAuth) hide([registryAuth.username, registryAuth.password]);
+  hidePolicySecrets(policies);
+  const computer = await client.fork(forkOptions);
   out({ vm_id: computer.id });
 }
 
@@ -987,11 +998,15 @@ function requirePathKind(path: string, label: string, kind: "file" | "directory"
 }
 
 function readJsonObject(path: string, label: string): Record<string, unknown> {
-  const raw = readTextFile(path, label);
+  return parseJsonObject(readTextFile(path, label), label);
+}
+
+function parseJsonObject(raw: string, label: string): Record<string, unknown> {
   let value: unknown;
   try {
     value = JSON.parse(raw);
   } catch {
+    // The parser's message can quote the document, secrets and all.
     die(`${label} is not valid JSON`);
   }
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -1028,31 +1043,10 @@ function metadataChangeFromArgs(args: ParsedArgs): VmMetadataUpdate | undefined 
     Object.fromEntries(Object.entries(metadata).map(([key, value]) => [key, value === "null" ? null : value]));
 }
 
-function policySecretValues(policies: { secrets?: unknown } | undefined): string[] {
+function hidePolicySecrets(policies: { secrets?: unknown } | undefined): void {
   const secrets = policies?.secrets;
-  if (!secrets || typeof secrets !== "object" || Array.isArray(secrets)) return [];
-  return Object.values(secrets).filter((value): value is string => typeof value === "string");
-}
-
-function redactValues(message: string, values: string[]): string {
-  const representations = [...new Set(values.flatMap((value) => [
-    value,
-    JSON.stringify(value).slice(1, -1),
-  ]))]
-    .filter((value) => value.length > 0)
-    .sort((left, right) => right.length - left.length);
-  return representations
-    .reduce((redacted, value) => redacted.split(value).join("[REDACTED]"), message);
-}
-
-async function withSecretRedaction<T>(values: string[], action: () => Promise<T>): Promise<T> {
-  try {
-    return await action();
-  } catch (error) {
-    if (values.length === 0) throw error;
-    const message = error instanceof Error ? error.message : String(error);
-    die(redactValues(message, values));
-  }
+  if (!secrets || typeof secrets !== "object" || Array.isArray(secrets)) return;
+  hide(Object.values(secrets));
 }
 
 async function cmdRun(args: ParsedArgs, client: Arker): Promise<void> {
@@ -1065,21 +1059,22 @@ async function cmdRun(args: ParsedArgs, client: Arker): Promise<void> {
     ? undefined
     : readJsonObject(policiesFile, "policy document") as PolicyDoc;
   const streamOutput = !args.flags.json && args.flags["time-to-background"] === undefined;
-  const result: RunResult = await withSecretRedaction(
-    policySecretValues(policies),
-    () => client.vm(vmId).run(command, {
-      timeout: numFlag(args, "timeout"),
-      time_to_background: streamOutput ? RUN_STREAM_AFTER_SECS : numFlag(args, "time-to-background"),
-      queueing_timeout: numFlag(args, "queueing-timeout"),
-      session_id: args.flags["session-id"] as string | undefined,
-      ...(sessionIdx !== undefined ? { session_idx: sessionIdx } : {}),
-      end_symbol: args.flags["end-symbol"] as string | undefined,
-      ...(policies !== undefined ? { policies } : {}),
-      idempotencyKey: args.flags["idempotency-key"] as string | undefined,
-      ...(streamOutput ? { onOutput: writeRunOutput } : {}),
-    }),
-  );
+  hidePolicySecrets(policies);
+  const result: RunResult = await client.vm(vmId).run(command, {
+    timeout: numFlag(args, "timeout"),
+    time_to_background: streamOutput ? RUN_STREAM_AFTER_SECS : numFlag(args, "time-to-background"),
+    queueing_timeout: numFlag(args, "queueing-timeout"),
+    session_id: args.flags["session-id"] as string | undefined,
+    ...(sessionIdx !== undefined ? { session_idx: sessionIdx } : {}),
+    end_symbol: args.flags["end-symbol"] as string | undefined,
+    ...(policies !== undefined ? { policies } : {}),
+    idempotencyKey: args.flags["idempotency-key"] as string | undefined,
+    ...(streamOutput ? { onOutput: writeRunOutput } : {}),
+  });
   printRunResult(result, Boolean(args.flags.json), streamOutput);
+  if (!args.flags.json && (result.state === "failed" || result.state === "cancelled") && result.runId) {
+    hintRun(vmId, result.runId);
+  }
 }
 
 function writeRunOutput({ stdout, stderr, replaced }: Parameters<NonNullable<RunOptions["onOutput"]>>[0]): void {
@@ -1098,7 +1093,7 @@ interface PrintableRun {
    * carries the exact bytes: decoding here would corrupt binary output. */
   stdout: Uint8Array;
   stderr: Uint8Array;
-  exitCode: number;
+  exitCode: number | null;
   failReason?: string | null;
 }
 
@@ -1123,7 +1118,7 @@ function printStoredRun(run: RunRecord, json: boolean): void {
     // Exact bytes - the CLI pipes them through unchanged.
     stdout: run.stdoutBytes,
     stderr: run.stderrBytes,
-    exitCode: run.exit_code ?? (run.state === "completed" ? 0 : 1),
+    exitCode: run.exit_code,
     failReason: run.fail_reason,
   }, json);
 }
@@ -1150,9 +1145,9 @@ function printCompletedRun(result: PrintableRun, json: boolean): void {
   process.exitCode = runExitCode(result.state, result.exitCode);
 }
 
-function runExitCode(state: string, exitCode: number): number {
+function runExitCode(state: string, exitCode: number | null): number {
   if (state === "failed" && exitCode === 0) return 1;
-  return exitCode;
+  return exitCode ?? (state === "completed" ? 0 : 1);
 }
 
 async function cmdRuns(args: ParsedArgs, client: Arker): Promise<void> {
@@ -1361,20 +1356,9 @@ async function cmdPolicies(args: ParsedArgs, client: Arker): Promise<void> {
       } else {
         return die("provide the policy document via --file <path> or on stdin");
       }
-      let doc: unknown;
-      try {
-        doc = JSON.parse(raw);
-      } catch (err) {
-        return die(`policy document is not valid JSON: ${(err as Error).message}`);
-      }
-      if (!doc || typeof doc !== "object" || Array.isArray(doc)) {
-        return die("policy document must be a JSON object");
-      }
-      const policies = doc as PolicyDoc;
-      return out(await withSecretRedaction(
-        policySecretValues(policies),
-        () => client.vm(vm).setPolicies(policies),
-      ));
+      const policies = parseJsonObject(raw, "policy document") as PolicyDoc;
+      hidePolicySecrets(policies);
+      return out(await client.vm(vm).setPolicies(policies));
     }
     default:
       return die(`unknown policies subcommand: ${sub}. Use get|set.`);
@@ -1503,21 +1487,19 @@ async function cmdUpdate(args: ParsedArgs, client: Arker): Promise<void> {
   ) {
     die("update: pass at least one description, metadata, resource, SSH key, policy, or --immutable flag");
   }
-  const updated = await withSecretRedaction(
-    policySecretValues(policies),
-    () => client.vm(vm).update({
-      ...(description !== undefined ? { description } : {}),
-      ...(memoryMib !== undefined || vcpu !== undefined || diskMib !== undefined || vgpu !== undefined
-        ? {
-            resources: { vcpu, memory_mib: memoryMib, disk_mib: diskMib, vgpu },
-          }
-        : {}),
-      ...(sshPublicKeys.provided ? { ssh_public_keys: sshPublicKeys.values } : {}),
-      ...(policies !== undefined ? { policies } : {}),
-      ...(metadata ? { metadata } : {}),
-      ...(immutable ? { immutable } : {}),
-    }),
-  );
+  hidePolicySecrets(policies);
+  const updated = await client.vm(vm).update({
+    ...(description !== undefined ? { description } : {}),
+    ...(memoryMib !== undefined || vcpu !== undefined || diskMib !== undefined || vgpu !== undefined
+      ? {
+          resources: { vcpu, memory_mib: memoryMib, disk_mib: diskMib, vgpu },
+        }
+      : {}),
+    ...(sshPublicKeys.provided ? { ssh_public_keys: sshPublicKeys.values } : {}),
+    ...(policies !== undefined ? { policies } : {}),
+    ...(metadata ? { metadata } : {}),
+    ...(immutable ? { immutable } : {}),
+  });
   if (args.flags.json) return out(updated);
   out(fmtVm(updated));
 }
@@ -2378,9 +2360,15 @@ async function main(): Promise<void> {
   } catch (e) {
     if (e instanceof ArkerError) {
       err(e.message);
+      const left = e.recovery?.context;
+      if (left?.vm_id && left.run_id) hintRun(left.vm_id, left.run_id);
+      const { request_id } = (e.raw ?? {}) as { request_id?: string };
+      if (left && request_id) err(`request ${request_id}`);
       if (e.code === "not_found" && client) await hintAuthenticatedOrg(client);
       process.exit(1);
     }
+    // Thrown as it is, it would print its stack, message and all.
+    if (hidden.size > 0) die(e instanceof Error ? e.message : String(e));
     throw e;
   }
 }

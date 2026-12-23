@@ -2,85 +2,39 @@
  * - One pattern per line; blank lines and `#` comments ignored.
  * - Paths are matched relative to the context root, with `/` separators.
  * - `*` and `?` match within one path segment; `**` matches across segments.
- * - Leading and trailing `/` are stripped; directory matches include descendants.
- * - `!` negates, and the last matching pattern wins.
- * - Bare names are anchored to the context root. */
+ * - `!` negates, and the last matching pattern wins. */
 
 import fs from "node:fs";
 import nodePath from "node:path";
 import { trimSlashes } from "./internal/slashes.js";
 
-export type DockerIgnore = { ignores(relPath: string): boolean };
+const WILDCARDS: Record<string, string> = { "**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]" };
 
-function patternToRegex(pattern: string): RegExp {
-  let out = "^";
-  let i = 0;
-  while (i < pattern.length) {
-    const char = pattern[i]!;
-    if (char === "*") {
-      if (pattern.slice(i, i + 2) === "**") {
-        i += 2;
-        if (pattern[i] === "/") {
-          // A double-star followed by a slash must also match zero
-          // directories, so that `x` alone still matches.
-          out += "(?:.*/)?";
-          i += 1;
-        } else {
-          out += ".*";
-        }
-        continue;
-      }
-      out += "[^/]*";
-    } else if (char === "?") {
-      out += "[^/]";
-    } else {
-      out += char.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    }
-    i += 1;
-  }
-  return new RegExp(out + "$");
+/** The regular expression source for a path pattern. */
+export function patternSource(pattern: string): string {
+  return pattern.replace(/\*\*\/|\*\*|[*?]|[.+^${}()|[\]\\]/g, (part) => WILDCARDS[part] ?? `\\${part}`);
 }
 
-/** Read `<contextRoot>/.dockerignore`. Absent means nothing is excluded. */
-export function loadDockerignore(contextRoot: string): DockerIgnore {
-  let text: string;
+/** Read `<contextRoot>/.dockerignore` into a test of a context-relative path. */
+export function loadDockerignore(contextRoot: string): (path: string) => boolean {
+  let text = "";
   try {
     text = fs.readFileSync(nodePath.join(contextRoot, ".dockerignore"), "utf8");
-  } catch {
-    return { ignores: () => false };
+  } catch (error) {
+    // Absent means nothing is excluded.
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
 
-  const rules: { regex: RegExp; negated: boolean }[] = [];
-  for (const raw of text.split(/\r?\n/)) {
-    let line = raw.trim();
-    if (!line || line.startsWith("#")) continue;
-    const negated = line.startsWith("!");
-    if (negated) line = line.slice(1).trim();
-    line = trimSlashes(line);
-    if (!line) continue;
-    rules.push({ regex: patternToRegex(line), negated });
+  const rules: { regex: RegExp; ignored: boolean }[] = [];
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    const pattern = trimSlashes(line.replace(/^!/, "").trim());
+    if (!pattern || line.startsWith("#")) continue;
+    // Naming a directory covers everything under it.
+    rules.push({ regex: new RegExp(`^${patternSource(pattern)}(?:/.*)?$`), ignored: !line.startsWith("!") });
   }
+  rules.reverse();
 
-  return {
-    ignores(relPath: string): boolean {
-      if (rules.length === 0) return false;
-
-      // Every ancestor is tested too, so a rule naming a directory excludes
-      // the files under it without needing a `/**` suffix.
-      const candidates = [relPath];
-      let parent = nodePath.posix.dirname(relPath);
-      while (parent && parent !== "." && parent !== "/") {
-        candidates.push(parent);
-        parent = nodePath.posix.dirname(parent);
-      }
-
-      let ignored = false;
-      for (const rule of rules) {
-        if (candidates.some((candidate) => rule.regex.test(candidate))) {
-          ignored = !rule.negated;
-        }
-      }
-      return ignored;
-    },
-  };
+  // `*` means everything in the context, not the context itself.
+  return (path) => path !== "." && (rules.find((rule) => rule.regex.test(path))?.ignored ?? false);
 }

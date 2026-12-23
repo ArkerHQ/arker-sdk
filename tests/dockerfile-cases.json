@@ -1,0 +1,621 @@
+{
+  "description": "How a Dockerfile is built; the unit tests of every SDK that builds one run these cases, and docker build is what they follow. dockerfiles: a text gives the image FROM names and the steps after it, or an error whose message contains the given text. A step's args are the instruction's words: one shell command line for RUN, ENTRYPOINT and CMD, NAME=value pairs for ENV, ARG and LABEL, where an ARG with no default is a bare NAME. A COPY step's files are its heredocs, each a name and a content. In a content, and in an ENV or ARG value, ${NAME...} expands and $$ is a literal dollar. SHELL is not a step. dockerignores: paths are relative to the build context, which is itself `.`. builds: the calls a build makes on the VM, once it knows the directory it starts in, which is `start` or `/`: run with a command, write with a path and its content, sync with a directory and the files sent into it. files is the build context, where a content that starts with #! is executable, links gives the target of each symlink in it, and downloads is what each URL serves.",
+  "dockerfiles": [
+    {
+      "name": "a single stage",
+      "dockerfile": "FROM ubuntu:24.04\nRUN apt-get update\nENV FOO=bar\nWORKDIR /app\nUSER root\n",
+      "image": "ubuntu:24.04",
+      "steps": [
+        { "instruction": "RUN", "args": ["apt-get update"] },
+        { "instruction": "ENV", "args": ["FOO=bar"] },
+        { "instruction": "WORKDIR", "args": ["/app"] },
+        { "instruction": "USER", "args": ["root"] }
+      ]
+    },
+    {
+      "name": "comments and blank lines",
+      "dockerfile": "# leading comment\n\nFROM ubuntu:24.04\n   # indented comment\nRUN echo hi\n",
+      "image": "ubuntu:24.04",
+      "steps": [{ "instruction": "RUN", "args": ["echo hi"] }]
+    },
+    {
+      "name": "a continued line keeps its indentation",
+      "dockerfile": "FROM ubuntu:24.04\nRUN apt-get update \\\n    && apt-get install -y curl\n",
+      "image": "ubuntu:24.04",
+      "steps": [{ "instruction": "RUN", "args": ["apt-get update     && apt-get install -y curl"] }]
+    },
+    {
+      "name": "the last instruction ends with a continuation",
+      "dockerfile": "FROM ubuntu:24.04\nRUN echo hi \\",
+      "image": "ubuntu:24.04",
+      "steps": [{ "instruction": "RUN", "args": ["echo hi"] }]
+    },
+    {
+      "name": "a doubled escape character does not continue the line",
+      "dockerfile": "FROM ubuntu:24.04\nRUN echo a\\\\\nRUN echo b\n",
+      "image": "ubuntu:24.04",
+      "steps": [
+        { "instruction": "RUN", "args": ["echo a\\\\"] },
+        { "instruction": "RUN", "args": ["echo b"] }
+      ]
+    },
+    {
+      "name": "comments and blank lines between continued lines",
+      "dockerfile": "FROM ubuntu:24.04\nRUN apt-get install -y \\\n# one\n  # two\n\n  curl\n",
+      "image": "ubuntu:24.04",
+      "steps": [{ "instruction": "RUN", "args": ["apt-get install -y   curl"] }]
+    },
+    {
+      "name": "the escape directive changes the continuation character",
+      "dockerfile": "# syntax=docker/dockerfile:1\n# escape=`\nFROM ubuntu:24.04\nRUN echo a\\ `\n  b\nWORKDIR C:\\app\nENV A=C:\\x B=\"y`\"\"\n",
+      "image": "ubuntu:24.04",
+      "steps": [
+        { "instruction": "RUN", "args": ["echo a\\   b"] },
+        { "instruction": "WORKDIR", "args": ["C:\\app"] },
+        { "instruction": "ENV", "args": ["A=C:\\x", "B=y\""] }
+      ]
+    },
+    {
+      "name": "a byte order mark and Windows line endings",
+      "dockerfile": "\ufeffFROM ubuntu:24.04\r\nRUN echo a \\\r\n  b\r\n",
+      "image": "ubuntu:24.04",
+      "steps": [{ "instruction": "RUN", "args": ["echo a   b"] }]
+    },
+    {
+      "name": "spaces inside a quoted RUN argument",
+      "dockerfile": "FROM ubuntu:24.04\nRUN echo \"a    b\"\n",
+      "image": "ubuntu:24.04",
+      "steps": [{ "instruction": "RUN", "args": ["echo \"a    b\""] }]
+    },
+    {
+      "name": "lower-case instructions and a named stage",
+      "dockerfile": "from ubuntu:24.04 as base\nrun echo hi\n",
+      "image": "ubuntu:24.04",
+      "steps": [{ "instruction": "RUN", "args": ["echo hi"] }]
+    },
+    {
+      "name": "FROM with a platform, which is ignored",
+      "dockerfile": "FROM --platform=$BUILDPLATFORM ubuntu:24.04 As base\n",
+      "image": "ubuntu:24.04",
+      "steps": []
+    },
+    {
+      "name": "COPY with several sources",
+      "dockerfile": "FROM ubuntu:24.04\nCOPY a.txt b.txt /srv/\n",
+      "image": "ubuntu:24.04",
+      "steps": [{ "instruction": "COPY", "args": ["a.txt", "b.txt", "/srv/"] }]
+    },
+    {
+      "name": "COPY --chown",
+      "dockerfile": "FROM ubuntu:24.04\nCOPY --chown=app:app src /app\n",
+      "image": "ubuntu:24.04",
+      "steps": [{ "instruction": "COPY", "args": ["src", "/app"], "chown": "app:app" }]
+    },
+    {
+      "name": "COPY with quoted words",
+      "dockerfile": "FROM ubuntu:24.04\nCOPY \"a\" '/b'\n",
+      "image": "ubuntu:24.04",
+      "steps": [{ "instruction": "COPY", "args": ["a", "/b"] }]
+    },
+    {
+      "name": "COPY as a JSON array, for names with spaces",
+      "dockerfile": "FROM ubuntu:24.04\nCOPY --chown=app [\"a b\", \"/c d\"]\n",
+      "image": "ubuntu:24.04",
+      "steps": [{ "instruction": "COPY", "args": ["a b", "/c d"], "chown": "app" }]
+    },
+    {
+      "name": "ADD with a URL",
+      "dockerfile": "FROM ubuntu:24.04\nADD https://example.com/f /f\n",
+      "image": "ubuntu:24.04",
+      "steps": [{ "instruction": "ADD", "args": ["https://example.com/f", "/f"] }]
+    },
+    {
+      "name": "ADD --checksum",
+      "dockerfile": "FROM ubuntu:24.04\nADD --checksum=sha256:ab https://example.com/f /f\n",
+      "image": "ubuntu:24.04",
+      "steps": [{ "instruction": "ADD", "args": ["https://example.com/f", "/f"], "checksum": "sha256:ab" }]
+    },
+    {
+      "name": "ENV with several pairs",
+      "dockerfile": "FROM ubuntu:24.04\nENV _A1=1 B=2\n",
+      "image": "ubuntu:24.04",
+      "steps": [{ "instruction": "ENV", "args": ["_A1=1", "B=2"] }]
+    },
+    {
+      "name": "ENV in the older form, where the value may hold =",
+      "dockerfile": "FROM ubuntu:24.04\nENV FOO bar  \"b=c\"=1\n",
+      "image": "ubuntu:24.04",
+      "steps": [{ "instruction": "ENV", "args": ["FOO=bar  b=c=1"] }]
+    },
+    {
+      "name": "ENV with quoted and escaped values",
+      "dockerfile": "FROM ubuntu:24.04\nENV A=\"hello world\" B='x y' C=a\\ b\n",
+      "image": "ubuntu:24.04",
+      "steps": [{ "instruction": "ENV", "args": ["A=hello world", "B=x y", "C=a b"] }]
+    },
+    {
+      "name": "ARG with several names, with and without a default",
+      "dockerfile": "FROM ubuntu:24.04\nARG VERSION=\"1.2\" NAME='a b' NOVAL\n",
+      "image": "ubuntu:24.04",
+      "steps": [{ "instruction": "ARG", "args": ["VERSION=1.2", "NAME=a b", "NOVAL"] }]
+    },
+    {
+      "name": "ENV and ARG expand only $NAME and ${NAME...}",
+      "dockerfile": "FROM ubuntu:24.04\nENV A='pa$$w0rd $HOME' B=\"\\$HOME\" C=\\$HOME D=$(id) E=\"`id`\" F=5$\nENV G=\"$A\"b H=${A:-\"c  $B\"} I=\"${A##*/}\"\nARG J='$A' K=$A\n",
+      "image": "ubuntu:24.04",
+      "steps": [
+        { "instruction": "ENV", "args": ["A=pa$$$$w0rd $$HOME", "B=$$HOME", "C=$$HOME", "D=$$(id)", "E=`id`", "F=5$$"] },
+        { "instruction": "ENV", "args": ["G=${A}b", "H=${A:-c  ${B}}", "I=${A##*/}"] },
+        { "instruction": "ARG", "args": ["J=$$A", "K=${A}"] }
+      ]
+    },
+    {
+      "name": "$$ and $1 are empty, as nothing sets them",
+      "dockerfile": "FROM ubuntu:24.04\nENV A=a$$b$1$?c$#\n",
+      "image": "ubuntu:24.04",
+      "steps": [
+        { "instruction": "ENV", "args": ["A=abc"] }
+      ]
+    },
+    {
+      "name": "$NAME is left as written outside ENV and ARG",
+      "dockerfile": "FROM ubuntu:24.04\nLABEL a='$X'\nWORKDIR /a/$X\n",
+      "image": "ubuntu:24.04",
+      "steps": [
+        { "instruction": "LABEL", "args": ["a=$X"] },
+        { "instruction": "WORKDIR", "args": ["/a/$X"] }
+      ]
+    },
+    {
+      "name": "a JSON array with something other than strings is a shell command",
+      "dockerfile": "FROM ubuntu:24.04\nRUN [\"echo\", null]\n",
+      "image": "ubuntu:24.04",
+      "steps": [{ "instruction": "RUN", "args": ["[\"echo\", null]"] }]
+    },
+    {
+      "name": "LABEL and EXPOSE",
+      "dockerfile": "FROM ubuntu:24.04\nLABEL org.example.source=\"https://example.com\" \"a-b\"='c d'\nLABEL org.example.vendor ACME Inc\nEXPOSE 8080\n",
+      "image": "ubuntu:24.04",
+      "steps": [
+        { "instruction": "LABEL", "args": ["org.example.source=https://example.com", "a-b=c d"] },
+        { "instruction": "LABEL", "args": ["org.example.vendor=ACME Inc"] },
+        { "instruction": "EXPOSE", "args": ["8080"] }
+      ]
+    },
+    {
+      "name": "WORKDIR and USER with quotes",
+      "dockerfile": "FROM ubuntu:24.04\nWORKDIR \"/a b\"\nUSER 'app'\n",
+      "image": "ubuntu:24.04",
+      "steps": [
+        { "instruction": "WORKDIR", "args": ["/a b"] },
+        { "instruction": "USER", "args": ["app"] }
+      ]
+    },
+    {
+      "name": "a RUN heredoc is a script, with its comments and blank lines",
+      "dockerfile": "FROM ubuntu:24.04\nRUN <<EOF\nset -e\n# kept\n\n  echo \"$HOME\" \\\n    done\nEOF\nUSER app\n",
+      "image": "ubuntu:24.04",
+      "steps": [
+        { "instruction": "RUN", "args": ["set -e\n# kept\n\n  echo \"$HOME\" \\\n    done\n"] },
+        { "instruction": "USER", "args": ["app"] }
+      ]
+    },
+    {
+      "name": "<<- drops leading tabs, and not spaces",
+      "dockerfile": "FROM ubuntu:24.04\nRUN <<-EOF\n\tif true; then\n\t\techo a\tb\n\t  fi\n\tEOF\n",
+      "image": "ubuntu:24.04",
+      "steps": [
+        { "instruction": "RUN", "args": ["if true; then\necho a\tb\n  fi\n"] }
+      ]
+    },
+    {
+      "name": "a RUN heredoc that starts with #! is a program",
+      "dockerfile": "FROM ubuntu:24.04\nRUN <<EOF\n#!/usr/bin/env python3\nprint('$HOME')\nEOF\n",
+      "image": "ubuntu:24.04",
+      "steps": [
+        { "instruction": "RUN", "args": ["f=$(mktemp) && printf %s '#!/usr/bin/env python3\nprint('\"'\"'$HOME'\"'\"')\n' > \"$f\" && chmod 755 \"$f\" && \"$f\"; s=$?; rm -f \"$f\"; exit $s"] }
+      ]
+    },
+    {
+      "name": "heredocs in a RUN command are for the shell to read",
+      "dockerfile": "FROM ubuntu:24.04\nRUN cat << 'E F' > /f && \\\n  # dropped\n  python3 <<-PY\nUSER $HOME\n\tE F\nE F\n\tprint(1)\n\tPY\nRUN true\n",
+      "image": "ubuntu:24.04",
+      "steps": [
+        { "instruction": "RUN", "args": ["cat << 'E F' > /f &&   python3 <<-PY\nUSER $HOME\n\tE F\nE F\n\tprint(1)\nPY\n"] },
+        { "instruction": "RUN", "args": ["true"] }
+      ]
+    },
+    {
+      "name": "heredocs keep Windows line ends, as Docker does",
+      "dockerfile": "FROM ubuntu:24.04\r\nRUN <<EOF\r\necho hi\r\nEOF\r\nCOPY <<EOF /f\r\nhi\r\nEOF\r\n",
+      "image": "ubuntu:24.04",
+      "steps": [
+        { "instruction": "RUN", "args": ["echo hi\r\n"] },
+        { "instruction": "COPY", "args": ["/f"], "files": [["EOF", "hi\r\n"]] }
+      ]
+    },
+    {
+      "name": "a RUN heredoc under SHELL",
+      "dockerfile": "FROM ubuntu:24.04\nSHELL [\"/bin/bash\", \"-c\"]\nRUN <<EOF\necho hi\nEOF\n",
+      "image": "ubuntu:24.04",
+      "steps": [
+        { "instruction": "RUN", "args": ["/bin/bash -c 'echo hi\n'"] }
+      ]
+    },
+    {
+      "name": "COPY heredocs are files, which expand unless the end is quoted",
+      "dockerfile": "FROM ubuntu:24.04\nCOPY --chmod=755 a.txt <<EOF <<-\"B\" /d/\n$X ${Y:-z} \\$X $$ $(id) \"q\" 'r' \\\"\nEOF\n\t$X \\n\n\tB\n",
+      "image": "ubuntu:24.04",
+      "steps": [
+        { "instruction": "COPY", "args": ["a.txt", "/d/"], "chmod": "755", "files": [["EOF", "${X} ${Y:-z} $$X  $$(id) \"q\" 'r' \"\n"], ["B", "$$X \\n\n"]] }
+      ]
+    },
+    {
+      "name": "ADD of a heredoc is a COPY",
+      "dockerfile": "FROM ubuntu:24.04\nADD --chown=app <<EOF /f\nhi\nEOF\n",
+      "image": "ubuntu:24.04",
+      "steps": [
+        { "instruction": "COPY", "args": ["/f"], "chown": "app", "files": [["EOF", "hi\n"]] }
+      ]
+    },
+    {
+      "name": "what only looks like a heredoc",
+      "dockerfile": "FROM ubuntu:24.04\nRUN cat <<< hi; cat <<- a\nRUN echo \"a <<EOF\" $((1<<4))\nRUN [\"cat\", \"<<EOF\"]\n",
+      "image": "ubuntu:24.04",
+      "steps": [
+        { "instruction": "RUN", "args": ["cat <<< hi; cat <<- a"] },
+        { "instruction": "RUN", "args": ["echo \"a <<EOF\" $((1<<4))"] },
+        { "instruction": "RUN", "args": ["cat '<<EOF'"] }
+      ]
+    },
+    {
+      "name": "exec form quotes what the shell would read",
+      "dockerfile": "FROM ubuntu:24.04\nRUN [\"echo\", \"a; rm -rf /\"]\nENTRYPOINT [\"/bin/sh\"]\nCMD [\"-c\", \"true\"]\n",
+      "image": "ubuntu:24.04",
+      "steps": [
+        { "instruction": "RUN", "args": ["echo 'a; rm -rf /'"] },
+        { "instruction": "ENTRYPOINT", "args": ["/bin/sh"] },
+        { "instruction": "CMD", "args": ["-c true"] }
+      ]
+    },
+    {
+      "name": "SHELL applies to later shell-form instructions, and a second one replaces it",
+      "dockerfile": "FROM ubuntu:24.04\nRUN echo early\nSHELL [\"/bin/bash\", \"-o\", \"pipefail\", \"-c\"]\nRUN curl -f url | tar xz\nENTRYPOINT echo hi\nCMD echo bye\nSHELL [\"/bin/zsh\", \"-c\"]\nRUN echo late\n",
+      "image": "ubuntu:24.04",
+      "steps": [
+        { "instruction": "RUN", "args": ["echo early"] },
+        { "instruction": "RUN", "args": ["/bin/bash -o pipefail -c 'curl -f url | tar xz'"] },
+        { "instruction": "ENTRYPOINT", "args": ["/bin/bash -o pipefail -c 'echo hi'"] },
+        { "instruction": "CMD", "args": ["/bin/bash -o pipefail -c 'echo bye'"] },
+        { "instruction": "RUN", "args": ["/bin/zsh -c 'echo late'"] }
+      ]
+    },
+    {
+      "name": "SHELL leaves exec form, ENV and WORKDIR alone",
+      "dockerfile": "FROM ubuntu:24.04\nSHELL [\"/bin/bash\", \"-c\"]\nRUN [\"echo\", \"hi\"]\nENTRYPOINT [\"echo\", \"hi\"]\nCMD [\"echo\", \"bye\"]\nENV A=b\nWORKDIR /app\n",
+      "image": "ubuntu:24.04",
+      "steps": [
+        { "instruction": "RUN", "args": ["echo hi"] },
+        { "instruction": "ENTRYPOINT", "args": ["echo hi"] },
+        { "instruction": "CMD", "args": ["echo bye"] },
+        { "instruction": "ENV", "args": ["A=b"] },
+        { "instruction": "WORKDIR", "args": ["/app"] }
+      ]
+    },
+    {
+      "name": "SHELL with a single quote in the command",
+      "dockerfile": "FROM ubuntu:24.04\nSHELL [\"/bin/bash\", \"-c\"]\nRUN echo 'hi'\n",
+      "image": "ubuntu:24.04",
+      "steps": [{ "instruction": "RUN", "args": ["/bin/bash -c 'echo '\"'\"'hi'\"'\"''"] }]
+    },
+    { "name": "no FROM", "dockerfile": "RUN echo hi\n", "error": "FROM" },
+    { "name": "only blank lines", "dockerfile": "   \n\n", "error": "FROM" },
+    {
+      "name": "several stages",
+      "dockerfile": "FROM ubuntu:24.04 AS build\nRUN echo hi\nFROM alpine:3.20\n",
+      "error": "multi-stage"
+    },
+    { "name": "COPY from another stage", "dockerfile": "FROM ubuntu:24.04\nCOPY --from=build /a /a\n", "error": "--from" },
+    { "name": "FROM with a build ARG", "dockerfile": "ARG BASE=ubuntu:24.04\nFROM ${BASE}\n", "error": "ARG" },
+    { "name": "a comment after the image", "dockerfile": "FROM ubuntu:24.04 # the base\n", "error": "FROM requires" },
+    { "name": "VOLUME", "dockerfile": "FROM ubuntu:24.04\nVOLUME /data\n", "error": "VOLUME" },
+    { "name": "HEALTHCHECK", "dockerfile": "FROM ubuntu:24.04\nHEALTHCHECK CMD true\n", "error": "HEALTHCHECK" },
+    { "name": "ONBUILD", "dockerfile": "FROM ubuntu:24.04\nONBUILD RUN x\n", "error": "ONBUILD" },
+    { "name": "RUN with no command", "dockerfile": "FROM ubuntu:24.04\nRUN\nUSER root\n", "error": "RUN requires" },
+    { "name": "RUN with no command, where the file ends", "dockerfile": "FROM ubuntu:24.04\nRUN", "error": "RUN requires" },
+    { "name": "a heredoc that does not end", "dockerfile": "FROM ubuntu:24.04\nRUN <<EOF\necho hi\n EOF\n", "error": "no `EOF` line" },
+    { "name": "a COPY heredoc with no destination", "dockerfile": "FROM ubuntu:24.04\nCOPY a.txt <<EOF\nhi\nEOF\n", "error": "a destination" },
+    { "name": "a COPY heredoc with a space", "dockerfile": "FROM ubuntu:24.04\nCOPY << EOF /f\nhi\nEOF\n", "error": "a destination" },
+    { "name": "ADD of a URL and a heredoc", "dockerfile": "FROM ubuntu:24.04\nADD https://example.com/a <<EOF /d/\nhi\nEOF\n", "error": "URL source" },
+    { "name": "a COPY heredoc with a substitution Docker does not have", "dockerfile": "FROM ubuntu:24.04\nCOPY <<EOF /f\n${X^^}\nEOF\n", "error": "not parseable" },
+    { "name": "COPY with no destination", "dockerfile": "FROM ubuntu:24.04\nCOPY onlyone\n", "error": "COPY" },
+    { "name": "ADD with a local source", "dockerfile": "FROM ubuntu:24.04\nADD app.tar /app\n", "error": "URL source" },
+    {
+      "name": "ADD with several sources",
+      "dockerfile": "FROM ubuntu:24.04\nADD https://example.com/a https://example.com/b /f/\n",
+      "error": "single URL source"
+    },
+    { "name": "an unclosed quote", "dockerfile": "FROM ubuntu:24.04\nENV A=\"b\n", "error": "not parseable" },
+    { "name": "a space inside an unquoted ${...}", "dockerfile": "FROM ubuntu:24.04\nENV A=${B:-c d}\n", "error": "not parseable" },
+    { "name": "a substitution Docker does not have", "dockerfile": "FROM ubuntu:24.04\nENV A=${B^^}\n", "error": "not parseable" },
+    { "name": "a quoted } inside ${...}", "dockerfile": "FROM ubuntu:24.04\nENV A=${B:-'{}'}\n", "error": "not parseable" },
+    { "name": "ADD with a checksum Docker does not take", "dockerfile": "FROM ubuntu:24.04\nADD --checksum=md5:00 https://example.com/f /f\n", "error": "--checksum must be" },
+    { "name": "an unclosed ${", "dockerfile": "FROM ubuntu:24.04\nENV A=${B:-c\n", "error": "not parseable" },
+    { "name": "ADD with an empty checksum", "dockerfile": "FROM ubuntu:24.04\nADD --checksum= https://example.com/f /f\n", "error": "--checksum must be" },
+    { "name": "COPY with a space inside quotes", "dockerfile": "FROM ubuntu:24.04\nCOPY a \"/a b\"\n", "error": "not parseable" },
+    { "name": "LABEL with a bare name", "dockerfile": "FROM ubuntu:24.04\nLABEL a=b c\n", "error": "LABEL c" },
+    { "name": "ENV with a bare name", "dockerfile": "FROM ubuntu:24.04\nENV A\n", "error": "ENV A" },
+    {
+      "name": "an ENV name that would run a command",
+      "dockerfile": "FROM ubuntu:24.04\nENV a;id;b=1\n",
+      "error": "valid environment variable name"
+    },
+    {
+      "name": "an ENV name that would substitute a command",
+      "dockerfile": "FROM ubuntu:24.04\nENV `id`=1\n",
+      "error": "valid environment variable name"
+    },
+    {
+      "name": "an ENV name that starts with a digit",
+      "dockerfile": "FROM ubuntu:24.04\nENV 1leading=x\n",
+      "error": "valid environment variable name"
+    },
+    {
+      "name": "an ENV name with a dash",
+      "dockerfile": "FROM ubuntu:24.04\nENV a-b=x\n",
+      "error": "valid environment variable name"
+    },
+    {
+      "name": "an ARG name that would run a command",
+      "dockerfile": "FROM ubuntu:24.04\nARG x;touch /tmp/pwn;y=2\n",
+      "error": "valid environment variable name"
+    },
+    {
+      "name": "ARG with spaces around =",
+      "dockerfile": "FROM ubuntu:24.04\nARG A = 1\n",
+      "error": "valid environment variable name"
+    },
+    {
+      "name": "SHELL in shell form",
+      "dockerfile": "FROM ubuntu:24.04\nSHELL /bin/bash -c\n",
+      "error": "exec form"
+    },
+    { "name": "SHELL with no interpreter", "dockerfile": "FROM ubuntu:24.04\nSHELL []\n", "error": "at least one" }
+  ],
+  "dockerignores": [
+    { "name": "an empty file", "dockerignore": "", "ignored": [], "kept": ["anything", "a/b/c.txt"] },
+    {
+      "name": "comments and blank lines",
+      "dockerignore": "# src\n\n   \nnode_modules\n",
+      "ignored": ["node_modules"],
+      "kept": ["src"]
+    },
+    {
+      "name": "a directory covers what is under it",
+      "dockerignore": "node_modules\r\n.git\r\n",
+      "ignored": ["node_modules", "node_modules/left-pad/index.js", ".git/config"],
+      "kept": ["src/node_modules_helper.js", "node_modules2"]
+    },
+    { "name": "* stays inside one directory", "dockerignore": "*.log\n", "ignored": ["debug.log"], "kept": ["logs/debug.log"] },
+    {
+      "name": "** crosses directories, or none",
+      "dockerignore": "**/*.log\n",
+      "ignored": ["debug.log", "logs/debug.log", "a/b/c/debug.log"],
+      "kept": ["debug.txt"]
+    },
+    { "name": "? is one character", "dockerignore": "file?.txt\n", "ignored": ["file1.txt"], "kept": ["file10.txt"] },
+    {
+      "name": "slashes around a name change nothing",
+      "dockerignore": "/build\ndist/\n/out/\n",
+      "ignored": ["build", "build/out.js", "dist/a", "out/a"],
+      "kept": ["src/build"]
+    },
+    {
+      "name": "a name is matched from the context root only",
+      "dockerignore": "abc\n",
+      "ignored": ["abc", "abc/inner.txt"],
+      "kept": ["somedir/abc", "somedir/abc/inner.txt"]
+    },
+    {
+      "name": "! after a match keeps the path, and * is not the context itself",
+      "dockerignore": "*\n!keep.txt\n",
+      "ignored": ["secret.env"],
+      "kept": [".", "keep.txt"]
+    },
+    { "name": "! before a match does not", "dockerignore": "!keep.txt\n*\n", "ignored": ["keep.txt"], "kept": [] },
+    {
+      "name": "a directory kept inside an ignored one",
+      "dockerignore": "node_modules\n!node_modules/keep\n",
+      "ignored": ["node_modules/left-pad/index.js"],
+      "kept": ["node_modules/keep", "node_modules/keep/index.js"]
+    }
+  ],
+  "builds": [
+    {
+      "name": "ENV, ARG and WORKDIR act on the session, and RUN has a shell of its own",
+      "dockerfile": "FROM ubuntu\nRUN one\nENV A=1 MSG=\"two words\" PATH=/opt/bin:$PATH\nARG VERSION=1.2 NOVAL\nARG NOVAL\nUSER app\nRUN echo $A\nWORKDIR /srv\nWORKDIR sub\nENV AFTER=1\n",
+      "calls": [
+        ["run", "(\none\n)"],
+        ["run", "export A=1 MSG='two words' PATH=\"/opt/bin:${PATH}\""],
+        ["run", "export VERSION=1.2"],
+        ["run", "su -p app -c 'echo $A'"],
+        ["run", "mkdir -p /srv && cd /srv"],
+        ["run", "mkdir -p /srv/sub && cd /srv/sub"],
+        ["run", "export AFTER=1"]
+      ]
+    },
+    {
+      "name": "ENV and ARG keep what is literal from the shell",
+      "dockerfile": "FROM ubuntu\nENV A='pa$$w0rd' B=\\$HOME C=$(id) D='`id`'\nENV E=\"$A\"b F=${A:-\"x '\\\"' `id`\"} G='\\'$A\nARG H='$A'\n",
+      "calls": [
+        ["run", "export A=\"pa\\$\\$w0rd\" B=\"\\$HOME\" C=\"\\$(id)\" D='`id`'"],
+        ["run", "export E=\"${A}b\" F=\"${A:-x '\\\"' \\`id\\`}\" G=\"\\\\${A}\""],
+        ["run", "export H=\"\\$A\""]
+      ]
+    },
+    {
+      "name": "LABEL, EXPOSE, ENTRYPOINT and CMD do nothing",
+      "dockerfile": "FROM ubuntu\nLABEL a=b\nEXPOSE 8080\nENTRYPOINT [\"sh\"]\nCMD [\"true\"]\n",
+      "calls": []
+    },
+    {
+      "name": "COPY heredocs are written as root, with --chmod or as 644",
+      "dockerfile": "FROM ubuntu\nWORKDIR /srv\nUSER app\nCOPY --chmod=755 a <<EOF /d/\necho \"$X\"\nEOF\nCOPY --chown=app <<'EOF' .\n$X\nEOF\nCOPY <<EOF /e/f\nEOF\n",
+      "files": { "a": "x" },
+      "calls": [
+        ["run", "mkdir -p /srv && cd /srv"],
+        ["write", "/d/a", "x"],
+        ["run", "chmod 755 /d/a"],
+        ["run", "mkdir -p /d && printf %s \"echo \\\"${X}\\\"\n\" > /d/EOF && chmod 755 /d/EOF"],
+        ["run", "mkdir -p /srv && printf %s \"\\$X\n\" > /srv/EOF && chmod 644 /srv/EOF"],
+        ["run", "chown -R app /srv"],
+        ["run", "mkdir -p /e && printf %s '' > /e/f && chmod 644 /e/f"]
+      ]
+    },
+    {
+      "name": "paths start from the WORKDIR of the image",
+      "dockerfile": "FROM golang\nCOPY a .\nWORKDIR src\nCOPY a b\n",
+      "start": "/go",
+      "files": { "a": "x" },
+      "calls": [
+        ["write", "/go/a", "x"],
+        ["run", "mkdir -p /go/src && cd /go/src"],
+        ["write", "/go/src/b", "x"]
+      ]
+    },
+    {
+      "name": "COPY of a file, to a name or into a directory",
+      "files": { "app.js": "a" },
+      "dockerfile": "FROM ubuntu\nCOPY app.js /b.js\nCOPY app.js /srv/\nCOPY app.js .\nWORKDIR /app\nCOPY app.js .\nCOPY app.js /app\nCOPY app.js ./lib/b.js\nCOPY app.js lib/\n",
+      "calls": [
+        ["write", "/b.js", "a"],
+        ["write", "/srv/app.js", "a"],
+        ["write", "/app.js", "a"],
+        ["run", "mkdir -p /app && cd /app"],
+        ["write", "/app/app.js", "a"],
+        ["write", "/app/app.js", "a"],
+        ["write", "/app/lib/b.js", "a"],
+        ["write", "/app/lib/app.js", "a"]
+      ]
+    },
+    {
+      "name": "COPY --chmod of a directory changes the files and directories it copies, and no others",
+      "files": { "d/f": "x", "d/sub/g": "y", "d/sub/skipped": "z", ".dockerignore": "d/sub/skipped" },
+      "dockerfile": "FROM ubuntu\nCOPY --chmod=750 d /t\nCOPY d /u\n",
+      "calls": [
+        ["sync", "/t", "f", "sub/g"],
+        ["run", "chmod 750 /t/f /t/sub /t/sub/g"],
+        ["sync", "/u", "f", "sub/g"]
+      ]
+    },
+    {
+      "name": "COPY keeps a file executable, and chowns as root whatever USER is",
+      "files": { "start.sh": "#!/bin/sh" },
+      "dockerfile": "FROM ubuntu\nWORKDIR /srv\nUSER app\nCOPY --chown=app:app start.sh ./run.sh\n",
+      "calls": [
+        ["run", "mkdir -p /srv && cd /srv"],
+        ["write", "/srv/run.sh", "#!/bin/sh"],
+        ["run", "chmod +x /srv/run.sh"],
+        ["run", "chown -R app:app /srv/run.sh"]
+      ]
+    },
+    {
+      "name": "COPY with wildcards, which do not match a leading dot",
+      "files": { ".env": "e", "a.json": "a", "b.json": "b", "c.txt": "c", "x/lib/d.json": "d", "y/lib/e.json": "e" },
+      "dockerfile": "FROM ubuntu\nCOPY *.json /app\nCOPY ?.txt /c.txt\nCOPY */lib/*.json /app\nCOPY .e* /env\n",
+      "calls": [
+        ["write", "/app/a.json", "a"],
+        ["write", "/app/b.json", "b"],
+        ["write", "/c.txt", "c"],
+        ["write", "/app/d.json", "d"],
+        ["write", "/app/e.json", "e"],
+        ["write", "/env", "e"]
+      ]
+    },
+    {
+      "name": "COPY with [...], and [^...] for any other character",
+      "files": { "f1.txt": "1", "f2.txt": "2", "f3.txt": "3" },
+      "dockerfile": "FROM ubuntu\nCOPY f[12].txt /app\nCOPY f[^1-2].txt /app/\n",
+      "calls": [
+        ["write", "/app/f1.txt", "1"],
+        ["write", "/app/f2.txt", "2"],
+        ["write", "/app/f3.txt", "3"]
+      ]
+    },
+    {
+      "name": "COPY of directories sends their contents, without what .dockerignore names",
+      "files": { ".dockerignore": "*.env\nsrc/skip.js\n.git\n", ".git/config": "g", "a.env": "e", "src/a.js": "a", "src/skip.js": "s", "lib/b.js": "b" },
+      "dockerfile": "FROM ubuntu\nCOPY src /app/src/\nWORKDIR /app\nCOPY src lib ./all\nCOPY a.env src/a.js /one.js\nCOPY . .\n",
+      "calls": [
+        ["sync", "/app/src", "a.js"],
+        ["run", "mkdir -p /app && cd /app"],
+        ["sync", "/app/all", "a.js"],
+        ["sync", "/app/all", "b.js"],
+        ["write", "/one.js", "a"],
+        ["sync", "/app", ".dockerignore", "lib/b.js", "src/a.js"]
+      ]
+    },
+    {
+      "name": "COPY of the context with an allowlist in .dockerignore",
+      "files": { ".dockerignore": "*\n!keep.txt\n", "keep.txt": "k", "secret.env": "s" },
+      "dockerfile": "FROM ubuntu\nCOPY . /app\n",
+      "calls": [["sync", "/app", "keep.txt"]]
+    },
+    {
+      "name": "COPY of a symlink keeps its name, and sends what it leads to",
+      "files": { "real.txt": "r", "d/a.txt": "a" },
+      "links": { "link.txt": "real.txt", "dir": "d" },
+      "dockerfile": "FROM ubuntu\nCOPY link.txt /app/\nCOPY l*.txt /lib/\nCOPY dir /dir\nCOPY dir/a.txt /one/\n",
+      "calls": [
+        ["write", "/app/link.txt", "r"],
+        ["write", "/lib/link.txt", "r"],
+        ["sync", "/dir", "a.txt"],
+        ["write", "/one/a.txt", "a"]
+      ]
+    },
+    {
+      "name": "COPY leaves out a symlink when .dockerignore names it or what it leads to",
+      "files": { ".dockerignore": "hidden\n*.env\nd/*.env\n", "keep.txt": "k", "secret.env": "s", "d/a.txt": "a", "d/b.env": "b" },
+      "links": { "hidden": "keep.txt", "secret": "secret.env", "dir": "d" },
+      "dockerfile": "FROM ubuntu\nCOPY hidden secret keep.txt /app/\nCOPY dir /dir\n",
+      "calls": [
+        ["write", "/app/keep.txt", "k"],
+        ["sync", "/dir", "a.txt"]
+      ]
+    },
+    {
+      "name": "COPY from outside the context",
+      "files": { "app.js": "a" },
+      "dockerfile": "FROM ubuntu\nCOPY ../secrets /app\nRUN never\n",
+      "calls": [],
+      "error": "outside the build context"
+    },
+    {
+      "name": "COPY of a missing file",
+      "files": { "app.js": "a" },
+      "dockerfile": "FROM ubuntu\nCOPY gone*.txt app.js /app/\n",
+      "calls": [],
+      "error": "no such file"
+    },
+    {
+      "name": "ADD downloads outside the VM, and a directory keeps the file's name",
+      "downloads": { "https://example.com/d/f.txt?v=1": "remote" },
+      "dockerfile": "FROM ubuntu\nADD https://example.com/d/f.txt?v=1 /g.txt\nWORKDIR /opt\nADD --checksum=sha256:b71199ebd070b36beab7317920c2c2f1d777df8d05e5527d8458fda57cb17a7a https://example.com/d/f.txt?v=1 ./\n",
+      "calls": [["write", "/g.txt", "remote"], ["run", "mkdir -p /opt && cd /opt"], ["write", "/opt/f.txt", "remote"]]
+    },
+    {
+      "name": "ADD with another checksum",
+      "downloads": { "https://example.com/f": "tampered" },
+      "dockerfile": "FROM ubuntu\nADD --checksum=sha256:b71199ebd070b36beab7317920c2c2f1d777df8d05e5527d8458fda57cb17a7a https://example.com/f /f\n",
+      "calls": [],
+      "error": "checksum mismatch"
+    },
+    {
+      "name": "ADD of a URL that fails",
+      "downloads": {},
+      "dockerfile": "FROM ubuntu\nADD https://example.com/gone /f\n",
+      "calls": [],
+      "error": "https://example.com/gone"
+    }
+  ]
+}

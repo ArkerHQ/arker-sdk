@@ -30,14 +30,28 @@ calls do not require a placement. VM operations require a regional endpoint.
 | Client | VM |
 | --- | --- |
 | `VM` `Fork` `GetVM` `ListVMs` | `Refresh` `Fork` `Update` `Delete` `Restart` |
-| `ListRuns` `ListRegions` `Whoami` | `Run` `ListRuns` `GetRun` `CancelRun` |
+| `ListEvents` `ListRuns` | `Run` `ListRuns` `GetRun` `CancelRun` |
 | `ListFilesystems` `CreateFilesystem` | `ListSessions` `CreateSession` `GetSession` |
 | `GetFilesystem` `DeleteFilesystem` | `UpdateSession` `DeleteSession` |
-| `ListPools` `GetPool` `ListPoolWorkers` `RetirePoolWorker` | |
-| `CreatePool` `UpdatePool` `RenamePool` `DeletePool` `AddPoolCommitment` | |
-| `BaseURL` `ControlBaseURL` `Provider` `Region` | `GetPolicies` `SetPolicies` |
-| package-level `DiscoverRegions` | `ReadFile` `WriteFile` `SyncDir` |
-| | `ListMounts` `CreateMount` `DeleteMount` `ConnectPTY` |
+| `ListPools` `GetPool` `ListPoolWorkers` `RetirePoolWorker` | `GetMetrics` |
+| `CreatePool` `UpdatePool` `RenamePool` `DeletePool` `AddPoolCommitment` | `GetPolicies` `SetPolicies` |
+| `CreateAPIKey` `ListAPIKeys` `RevokeAPIKey` | `ReadFile` `WriteFile` `SyncDir` |
+| `ListRegions` `Whoami` `Health` | `ListMounts` `CreateMount` `DeleteMount` |
+| `BaseURL` `ControlBaseURL` `Provider` `Region` | `ConnectPTY` |
+| package-level `DiscoverRegions` | |
+
+A `List` call returns one page. `AllVMs`, `AllEvents`, `AllFilesystems` and
+`AllPools` on the client, and `AllRuns`, `AllSessions` and `AllMounts` on a VM,
+walk every page:
+
+```go
+for vm, err := range client.AllVMs(ctx, arker.ListVMsOptions{State: "running"}) {
+	if err != nil {
+		return err
+	}
+	fmt.Println(vm.ID)
+}
+```
 
 Two differences from Python and TypeScript follow Go's type system:
 
@@ -47,7 +61,17 @@ Two differences from Python and TypeScript follow Go's type system:
 - **`Run` returns one `*RunResult`** with a `Type` of `"completed"` or
   `"background"` (`out.Completed()`), rather than a union of two result types.
 
-Dockerfile forks are not supported by the Go SDK.
+## Dockerfiles
+
+```go
+vm, err := client.Fork(ctx, arker.ForkRequest{Dockerfile: "app/Dockerfile"})   // or the text itself
+```
+
+`Fork` forks the image `FROM` names, applies the other instructions to the new
+VM, and deletes that VM if one fails. `COPY` reads `ForkRequest.Context`, by
+default the Dockerfile's own directory (the working directory for text), and
+leaves out what its `.dockerignore` names. Multi-stage builds, `ADD` of a local
+file and instructions with no equivalent on a VM are refused before a VM is made.
 
 ## Idempotency
 
@@ -55,7 +79,7 @@ Every `Fork` carries an idempotency key, so a fork whose answer is lost is sent
 again and still makes one VM. If it fails for good, the error's `IdempotencyKey`
 is the key it carried: fork again with it to get the same VM. For retries from
 another process, set `ForkRequest.IdempotencyKey` to a value stable across
-processes.
+processes. A Dockerfile build takes no key: it is many requests, not one.
 
 ```go
 key := "provision-" + installationID + "-" + machineID   // deterministic
@@ -69,17 +93,37 @@ A key remains bound to its request. Reusing it for a different request returns
 
 ```go
 var apiErr *arker.Error
-if errors.As(err, &apiErr) { /* branch on apiErr.Code, never on Message */ }
+if errors.As(err, &apiErr) {
+	// Branch on apiErr.Code, never on Message. Details says which limit or resource.
+	if left := apiErr.Recovery; left != nil && left.Context != nil && left.Context.RunID != "" {
+		// What became of the run. ctx may have ended, so this takes a fresh one.
+		run, err := vm.GetRun(context.Background(), left.Context.RunID)
+	}
+}
 
 arker.IsNotFound(err)   // 404
 arker.IsConflict(err)   // 409
 ```
 
+`Recovery` is also there when `Run` stops waiting for a run it started: the context
+ended, `Timeout` passed, or the API stopped answering. `Recovery.Work` is
+`not_started`, `stopped`, `continuing` or `unknown`. With `unknown`, the command may
+have done some of its work, and may still be going.
+
+A run that starts and then fails can come back as a result, not an error: check
+`State` and `FailReason`. A failed run keeps its key, so running the command again
+takes a new key. The SDK never does that for you, because only you know whether the
+command is safe to run twice. `RequestID` is what to give Arker's support.
+
 `UnknownOutcomeError` means a **mutation** got no usable answer, so whether the
 server acted is unknown. Except for a fork, whose key makes it safe
-to send again, the SDK does not retry those: the work may be done. Reads are
-retried normally, as are responses the server marks retryable (and 429/502/503/504,
-and a 409 that says when to try again).
+to send again, the SDK does not retry those: the work may be done.
+
+When the API answers with an error, the SDK sends the request again after a 5xx, a
+408, a 429 other than `quota_exceeded`, or a 409 that says when to try again. A
+read or a fork is always safe to repeat. Any other call is repeated only when the
+API says the work did not start, or when it carries an `IdempotencyKey` and the
+API does not say the work may have started.
 
 ## Sessions
 

@@ -10,6 +10,7 @@ import { validateHttpError, validateFileError } from "./generated/error-validato
 import { RUN_POLL_MARGIN_MS, runPollBudgetMs } from "./internal/run-poll.js";
 import { trimSlashes, trimTrailingSlashes } from "./internal/slashes.js";
 import type { components, operations } from "./generated/api-types.js";
+import { ClientMethods, VmMethods, pages, type CallRequest } from "./generated/methods.js";
 
 type ApiSchema<Name extends keyof components["schemas"]> = components["schemas"][Name];
 type ApiQuery<Name extends keyof operations> = NonNullable<
@@ -188,10 +189,11 @@ const RUN_POLL_MAX_CONSECUTIVE_FAILURES = 10;
 // set is treated as non-terminal, so an unknown future state degrades to
 // "keep polling" rather than a false completion.
 const TERMINAL_RUN_STATES: ReadonlySet<string> = new Set(["completed", "failed", "cancelled"]);
-const RETRYABLE_HTTP = new Set([429, 502, 503, 504]);
-const RETRYABLE_CODES: ReadonlySet<string> = new Set([
-  "unavailable", "capacity_unavailable", "rate_limited", "gateway_timeout",
-]);
+// Longer than the server's longest wait: its 300 s sync window, plus 60 s for a
+// VM that is being recovered. A shorter limit would drop a request just before
+// its answer.
+const REQUEST_TIMEOUT_MS = 360_000;
+const MAX_TIMER_MS = 2 ** 31 - 1;
 const ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 export type ComputeProvider = string;
 const DEFAULT_CONTROL_BASE_URL = "https://arker.ai/api";
@@ -221,7 +223,19 @@ export interface RetryOptions {
   jitterMs?: number;
 }
 
-export interface ArkerOptions {
+/** What every call made through a client or VM handle shares; see {@link Arker.withOptions}. */
+export interface CallOptions {
+  retry?: RetryOptions | false;
+  /** The longest a whole call may take: its requests, its retries, the waits
+   * between them, and the polling in `run()`. A call that takes longer throws an
+   * ArkerError with code `timeout`. Unset means no limit. */
+  callTimeoutMs?: number;
+  /** Cancels the calls in progress and refuses new ones. A cancelled call throws
+   * an ArkerError with code `cancelled` and the abort reason as its `cause`. */
+  signal?: AbortSignal;
+}
+
+export interface ArkerOptions extends Omit<CallOptions, "signal"> {
   apiKey?: string;
   /** Region combined with `provider` to build the compute endpoint. */
   region?: string;
@@ -235,13 +249,9 @@ export interface ArkerOptions {
    * and `/v1/filesystems`. Default `https://arker.ai/api`. */
   controlBaseUrl?: string;
   fetch?: FetchLike;
-  retry?: RetryOptions | false;
 }
 
-export type RegionDiscoveryOptions = Pick<
-  ArkerOptions,
-  "controlBaseUrl" | "fetch" | "retry"
->;
+export type RegionDiscoveryOptions = Pick<ArkerOptions, "controlBaseUrl" | "fetch"> & CallOptions;
 
 export interface VmPlacement {
   provider: ComputeProvider;
@@ -274,6 +284,7 @@ export async function discoverRegions(
     fetchImpl,
     opts.fetch === undefined,
     normalizeRetry(opts.retry),
+    new Call(checkedTimeout(opts.callTimeoutMs), opts.signal),
   );
 }
 
@@ -296,23 +307,21 @@ export type ForkRequest = ApiSchema<"ForkRequest">;
  * A fork's `Idempotency-Key`, sent as an HTTP header rather than a body field.
  *
  * You do not need to set this for this SDK's own retries: `fork()` generates a
- * key per call, so a 502/504 retry replays the original fork instead of
- * building a second machine. Set it to extend that guarantee across processes,
- * where you can reconstruct the same key.
+ * key per call, so a retry returns the VM the first attempt made instead of
+ * building a second machine. If the call fails for good, its error's
+ * `idempotencyKey` is the key it sent: fork again with it to get the same VM.
+ * Set your own to extend that guarantee across processes, where you can
+ * reconstruct the same key.
  *
  * One-shot and bound to the VM it created: reusing it for a different request
  * is a 409, and reusing it once that VM is deleted is a 404 - never a second
- * machine. Maximum 64 characters.
+ * machine. Maximum 64 characters. With a Dockerfile it is refused: a build is
+ * many requests, and one that fails deletes its VM.
  */
 export type ForkIdempotency = {
-  /** Use this key verbatim. The only form that survives across processes, so
-   * it is what makes YOUR retry after an unknown outcome converge instead of
-   * building a second machine. Wins over `idempotency`. */
+  /** Use this key verbatim instead of a generated one. */
   idempotencyKey?: string;
-  /** Generate a key for this call. Bound once, before the retry loop, so every
-   * attempt of a single fork presents the same one -- which is what makes the
-   * SDK's OWN retry safe, since a 502/504 is a *response* and is retried even
-   * on a mutation. Omitted, a fork sends no key and is never deduplicated. */
+  /** Accepted and does nothing: every fork carries a key. */
   idempotency?: boolean;
 };
 export type ForkOptions = ForkRequest & { context?: string } & ForkIdempotency;
@@ -399,7 +408,8 @@ export type RunSignal = NonNullable<RunRequest["signal"]>;
 export type RunOptions = Partial<Omit<RunRequest, "command">> & {
   /**
    * Optional server-side deduplication key. Sent as the `Idempotency-Key`
-   * HTTP header. It does not enable automatic network-failure retries.
+   * HTTP header. With it, a run the server fails is sent again; a run whose
+   * connection drops is not.
    */
   idempotencyKey?: string;
   /**
@@ -477,7 +487,9 @@ export interface CompletedRunResult {
   /** Exactly what the command wrote - use these when the output is not text. */
   stdoutBytes: Uint8Array;
   stderrBytes: Uint8Array;
-  exitCode: number;
+  /** Null when no exit status is available: a prompt ended the run (expected
+   * for a REPL such as `python3`), or no process completed. */
+  exitCode: number | null;
   /** The session this run used. A run always occupies exactly one, and it
    * cannot otherwise be learned: `sessionIdx` is find-or-create and the id is
    * assigned server-side. Null for operation acks, which run no command. */
@@ -506,37 +518,12 @@ export interface BackgroundRunResult {
  */
 export type RunResult = CompletedRunResult | BackgroundRunResult;
 
-export type ListOrgRunsOptions = Omit<
-  ListOrgRunsParameters,
-  "vms" | "actions" | "status" | "status_min" | "status_max"
-> & {
-  vmIds?: string[];
-  actions?: string[];
-  status?: string[];
-  statusMin?: ListOrgRunsParameters["status_min"];
-  statusMax?: ListOrgRunsParameters["status_max"];
-};
-
 export type ListVmsOptions = ListVmsParameters;
 
-export type ListFilesystemsOptions = Omit<ListFilesystemsParameters, "name_prefix"> & {
-  namePrefix?: ListFilesystemsParameters["name_prefix"];
-};
-
-export type ListMountsOptions = Omit<ListMountsParameters, "filesystem_id"> & {
-  filesystemId?: ListMountsParameters["filesystem_id"];
-};
-
-export type ListRunsOptions = Omit<
-  ListRunsParameters,
-  "started_after" | "started_before" | "completed_after"
-> & {
-  startedAfter?: ListRunsParameters["started_after"];
-  startedBefore?: ListRunsParameters["started_before"];
-  completedAfter?: ListRunsParameters["completed_after"];
-};
-
-export type ListSessionsOptions = ListSessionsParameters;
+export type {
+  GetVmMetricsOptions, ListEventsOptions, ListFilesystemsOptions, ListMountsOptions, ListOrgRunsOptions,
+  ListPoolsOptions, ListRunsOptions, ListSessionsOptions,
+} from "./generated/methods.js";
 
 export type PtyInput = string | Uint8Array | ArrayBuffer;
 
@@ -606,17 +593,27 @@ interface RetryConfig {
 }
 
 export type ErrorBody = ApiSchema<"ErrorBody">;
+export type RecoveryContext = ApiSchema<"RecoveryContext">;
 
 export class ArkerError extends Error {
   readonly code: string;
   readonly status: number;
+  /** The idempotency key the failed call sent, if any. Retry with it to get the
+   * result of the first call rather than a second one. */
+  idempotencyKey?: string;
+  /** Whether the work was done, and which VM and run the call left, if known. */
+  readonly recovery?: RecoveryContext;
 
   constructor(code: string, message: string, status: number,
-    readonly body?: ErrorBody | SyncFileError, readonly raw?: unknown) {
-    super(`${code}: ${message}`);
+    readonly body?: ErrorBody | SyncFileError, readonly raw?: unknown,
+    options?: { cause?: unknown; recovery?: RecoveryContext }) {
+    super(`${code}: ${message}`, options);
     this.name = "ArkerError";
     this.code = code;
     this.status = status;
+    // From raw, because an error this version does not know has no body.
+    const sent = isObject(raw) && isObject(raw.recovery) ? raw.recovery as RecoveryContext : undefined;
+    this.recovery = options?.recovery ?? sent;
   }
 }
 
@@ -650,7 +647,7 @@ async function deleteAfterFailedBuild(vm: VM, attempts = 3, baseDelayMs = 1000):
   }
 }
 
-export class Arker {
+export class Arker extends ClientMethods {
   /** Regional API base URL for per-VM operations. */
   private readonly computeBaseUrl?: string;
   /** Control API base URL for cross-region administrative calls. */
@@ -663,8 +660,13 @@ export class Arker {
   private readonly fetchImpl: FetchLike;
   private readonly http2: boolean;
   private readonly retry: RetryConfig;
+  private readonly callTimeoutMs?: number;
+  private readonly signal?: AbortSignal;
+  /** Set only on the copy that serves one call. */
+  private readonly activeCall?: Call;
 
   constructor(opts: ArkerOptions = {}) {
+    super();
     const apiKey = opts.apiKey ?? env("ARKER_API_KEY");
     const explicitBaseUrl = opts.baseUrl ?? env("ARKER_BASE_URL");
     const rawRegion = opts.region ?? (explicitBaseUrl ? undefined : env("ARKER_REGION"));
@@ -691,8 +693,38 @@ export class Arker {
     // A custom fetch owns transport; otherwise prefer HTTP/2 multiplexing on Node.
     this.http2 = opts.fetch === undefined;
     this.retry = normalizeRetry(opts.retry);
+    this.callTimeoutMs = checkedTimeout(opts.callTimeoutMs);
 
     if (!this.fetchImpl) throw new Error("fetch is required in this runtime");
+  }
+
+  /**
+   * A copy of this client that applies `options` to every call made through it
+   * and through the VMs it returns. An option left out keeps its value.
+   *
+   *     const vm = await arker.withOptions({ callTimeoutMs: 60_000 }).fork({ source_vm_name: "base" });
+   */
+  withOptions(options: CallOptions): Arker {
+    return this.copy({
+      retry: options.retry === undefined ? this.retry : normalizeRetry(options.retry),
+      callTimeoutMs: checkedTimeout(options.callTimeoutMs) ?? this.callTimeoutMs,
+      signal: options.signal ?? this.signal,
+      activeCall: undefined,
+    });
+  }
+
+  private copy(fields: object): Arker {
+    return Object.assign(Object.create(Object.getPrototypeOf(this)), this, fields);
+  }
+
+  /** @internal The limits of the call this client serves, or of a new call. */
+  _limits(): Call {
+    return this.activeCall ?? new Call(this.callTimeoutMs, this.signal);
+  }
+
+  /** @internal This client for one call that makes several requests, which share its limits. */
+  _forCall(): Arker {
+    return this.activeCall ? this : this.copy({ activeCall: this._limits() });
   }
 
   get baseUrl(): string {
@@ -738,26 +770,19 @@ export class Arker {
 
   /** @internal */
   async _fork(options: ForkRequest & ForkIdempotency, baseUrl: string): Promise<VM> {
-    // A header, not a contract field: strip it before the body is built, or
+    // Headers, not contract fields: strip them before the body is built, or
     // the server's validator rejects the unknown key and every fork 400s.
-    //
-    // Generated per call rather than required from the caller, because the
-    // retry it guards against is OURS: a 502/504 is a RESPONSE, so it is still
-    // retried on a mutation, and the origin may already have built the VM.
-    // Without a key that retry builds a SECOND machine while the first runs
-    // on, unnamed and billable. The header object is bound once, before the
-    // retry loop, so every attempt of one call presents the same key.
-    const { idempotencyKey, idempotency, ...request } = options;
-    const key = forkIdempotencyKey(idempotencyKey, idempotency);
-    const wire = await this._request<Vm>(
-      "POST",
-      "/v1/fork",
-      request,
-      baseUrl,
-      key ? { "Idempotency-Key": key } : undefined,
-      request.queueing_timeout,
-    );
-    return new VM(this, wire.vm_id, this._baseUrlFor(wire.vm_id, wire, baseUrl), wire);
+    const { idempotencyKey, idempotency: _idempotency, ...request } = options;
+    const key = idempotencyKey || `sdk-fork-${ulid()}`;
+    return reportingKey(key, async () => {
+      const wire = await this._request<Vm>("POST", "/v1/fork", request, baseUrl, {
+        key,
+        queueingSecs: request.queueing_timeout,
+        repeatable: true,
+      });
+      const vmId = stringField(wire.vm_id, "fork response.vm_id");
+      return new VM(this, vmId, this._baseUrlFor(vmId, wire, baseUrl), wire);
+    });
   }
 
   private async forkDockerfile(
@@ -767,8 +792,25 @@ export class Arker {
   ): Promise<VM> {
     const { applySteps } = await import("./build.js");
     const { DockerfileError, parseDockerfile } = await import("./buildSpec.js");
+    const { loadDockerignore } = await import("./dockerignore.js");
     const fs = await import("node:fs");
     const nodePath = await import("node:path");
+
+    if (forkOptions.idempotencyKey) {
+      throw new ArkerError(
+        "bad_request",
+        "fork: idempotencyKey is not supported with dockerfile: a build is many requests, so a key cannot " +
+          "make it repeatable. Fork without a key, or fork the image with the key",
+        400,
+      );
+    }
+    if (["image", "source_vm_id", "source_vm_name", "source_org_id", "source_org_name"].some((name) => forkOptions[name])) {
+      throw new ArkerError(
+        "bad_request",
+        "fork: a dockerfile names its own image: leave out image and every source_ option",
+        400,
+      );
+    }
 
     let path: string | undefined;
     try {
@@ -798,19 +840,26 @@ export class Arker {
     if (!fs.existsSync(contextRoot) || !fs.statSync(contextRoot).isDirectory()) {
       throw new ArkerError("bad_request", `fork: context is not a directory: ${contextRoot}`, 400);
     }
+    try {
+      loadDockerignore(contextRoot); // one that cannot be read must not cost a VM
+    } catch (cause) {
+      throw new ArkerError("bad_request", `fork: cannot read .dockerignore: ${String(cause)}`, 400, undefined, undefined, { cause });
+    }
 
-    const vm = await this._fork(
+    const client = this._forCall();
+    const vm = await client._fork(
       { ...forkOptions, image: parsed.baseImage } as ForkRequest,
       this.baseUrl,
     );
     const queueingTimeout = forkOptions.queueing_timeout as number | undefined;
     try {
-      await applySteps(vm, parsed.steps, contextRoot, { queueingTimeout });
+      await client._limits().run((signal) => applySteps(vm, parsed.steps, contextRoot, { queueingTimeout, signal }));
     } catch (error) {
-      await deleteAfterFailedBuild(vm);
+      // What stopped the build must not stop the cleanup. Wait for it: nobody else knows the VM.
+      await deleteAfterFailedBuild(vm.withOptions({ callTimeoutMs: Infinity, signal: AbortSignal.timeout(20_000) }));
       throw error;
     }
-    return vm;
+    return vm.withOptions({});
   }
 
   async listVms(opts: ListVmsOptions = {}): Promise<{ vms: VM[]; nextCursor: string | null }> {
@@ -823,40 +872,12 @@ export class Arker {
     return { vms, nextCursor: resp.next_cursor ?? null };
   }
 
-  /** List available public provider and region placements. */
-  async listRegions(): Promise<ListRegionsResponse> {
-    return this._request("GET", "/v1/regions", undefined, this.controlBaseUrl);
-  }
-
-  /** Return the organization associated with the configured credentials. */
-  async whoami(): Promise<WhoamiResponse> {
-    return this._request("GET", "/v1/whoami", undefined, this.controlBaseUrl);
-  }
-
-  /**
-   * List run activity visible to the authenticated caller across VMs in the
-   * serving region. Admin call - routed through the control plane.
-   */
-  async listRuns(opts: ListOrgRunsOptions = {}): Promise<ListOrgRunsResponse> {
-    const query: ListOrgRunsParameters = {
-      since: opts.since,
-      until: opts.until,
-      vm: opts.vm,
-      vms: opts.vmIds && opts.vmIds.length > 0 ? opts.vmIds.join(",") : undefined,
-      search: opts.search,
-      limit: opts.limit,
-      offset: opts.offset,
-      lite: opts.lite === undefined ? undefined : opts.lite,
-      runtime: opts.runtime,
-      endpoint: opts.endpoint,
-      actions: opts.actions && opts.actions.length > 0 ? opts.actions.join(",") : undefined,
-      status: opts.status && opts.status.length > 0 ? opts.status.join(",") : undefined,
-      status_min: opts.statusMin,
-      status_max: opts.statusMax,
-      sort: opts.sort,
-      dir: opts.dir,
-    };
-    return this._request("GET", buildQuery("/v1/runs", query), undefined, this.controlBaseUrl);
+  /** Walk every page of {@link listVms}, from `cursor` on. */
+  allVms(opts: ListVmsOptions = {}): AsyncGenerator<VM, void, undefined> {
+    return pages(opts, async (page) => {
+      const { vms, nextCursor } = await this.listVms(page);
+      return { vms, next_cursor: nextCursor };
+    }, (page) => page.vms);
   }
 
   /** Fetch a VM from its regional endpoint. */
@@ -866,98 +887,21 @@ export class Arker {
     return new VM(this, vmId, this._baseUrlFor(vmId, data, baseUrl), data);
   }
 
-  // ── Filesystems (region-scoped) ────────────────────────────────────
-  // Filesystem operations are region-scoped.
-  async listFilesystems(opts: ListFilesystemsOptions = {}): Promise<ListFilesystemsResponse> {
-    const query: ListFilesystemsParameters = {
-      cursor: opts.cursor, limit: opts.limit, name_prefix: opts.namePrefix,
-    };
-    return this._request("GET", buildQuery("/v1/filesystems", query), undefined, this.baseUrl);
-  }
-
-  async createFilesystem(request: FilesystemCreateRequest): Promise<Filesystem> {
-    return this._request("POST", "/v1/filesystems", request, this.baseUrl);
-  }
-
-  async getFilesystem(filesystemId: string): Promise<Filesystem> {
-    return this._request("GET", `/v1/filesystems/${pathSegment(filesystemId)}`, undefined, this.baseUrl);
-  }
-
-  async deleteFilesystem(filesystemId: string): Promise<DeleteFilesystemResponse> {
-    return this._request("DELETE", `/v1/filesystems/${pathSegment(filesystemId)}`, undefined, this.baseUrl);
-  }
-
-  /** List pools across regions through the control plane. */
-  async listPools(opts: ListOpts = {}): Promise<ListPoolsResponse> {
-    const query: ListPoolsParameters = { cursor: opts.cursor, limit: opts.limit };
-    return this._request("GET", buildQuery("/v1/pools", query), undefined, this.controlBaseUrl);
-  }
-
-  async getPool(poolId: string): Promise<Pool> {
-    return this._request("GET", `/v1/pools/${pathSegment(poolId)}`);
-  }
-
-  /** Create in the client's region. For BYOC, open the returned byoc.setup_url. */
-  async createPool(request: CreatePoolRequest): Promise<Pool> {
-    return this._request("POST", "/v1/pools", request);
-  }
-
-  async updatePool(poolId: string, request: UpdatePoolRequest): Promise<Pool> {
-    return this._request("PATCH", `/v1/pools/${pathSegment(poolId)}`, request);
-  }
-
   async renamePool(poolId: string, name: string | null): Promise<Pool> {
     return this.updatePool(poolId, { name });
   }
 
-  /** Deletes all VMs in the pool. Refused while a commitment is active. */
-  async deletePool(poolId: string): Promise<Pool> {
-    return this._request("DELETE", `/v1/pools/${pathSegment(poolId)}`);
-  }
-
   /** Read then replace commitments. Serialize concurrent commitment edits. */
   async addPoolCommitment(poolId: string, commitment: PoolCommitment): Promise<Pool> {
-    const pool = await this.getPool(poolId);
+    const client = this._forCall();
+    const pool = await client.getPool(poolId);
     if (pool.type !== "managed") throw new Error(`${pool.type} pools do not support commitments`);
-    return this.updatePool(poolId, { commitments: [...pool.commitments, commitment] });
+    return client.updatePool(poolId, { commitments: [...pool.commitments, commitment] });
   }
 
-  async listPoolWorkers(poolId: string): Promise<ListPoolWorkersResponse> {
-    return this._request("GET", `/v1/pools/${pathSegment(poolId)}/workers`);
-  }
-
-  /**
-   * Retire one worker of a pool. A self-hosted pool needs `revokeAllPoolKeys: true`,
-   * which withdraws the shared credentials of every worker in the pool. For BYOC,
-   * `false` retires only this host.
-   */
-  async retirePoolWorker(
-    poolId: string,
-    workerId: string,
-    options: { revokeAllPoolKeys: boolean },
-  ): Promise<RetirePoolWorkerResponse> {
-    return this._request("POST", `/v1/pools/${pathSegment(poolId)}/workers/${pathSegment(workerId)}/retire`, {
-      revoke_all_pool_keys: options.revokeAllPoolKeys,
-    });
-  }
-
-  // ── API keys (org-scoped, control plane) ──────────────────────────
-  /**
-   * Create a key with your role. `scopes` limits it to 1 to 16 `{ vm_id }`
-   * or to one `{ pool_id }`. The returned `key` is shown only once.
-   */
-  async createApiKey(request: CreateApiKeyRequest = {}): Promise<CreatedApiKey> {
-    return this._request("POST", "/v1/api-keys", request, this.controlBaseUrl);
-  }
-
-  /** List the organization's unrevoked keys, newest first. A key limited to a pool sees that pool's keys only. */
-  async listApiKeys(): Promise<ListApiKeysResponse> {
-    return this._request("GET", "/v1/api-keys", undefined, this.controlBaseUrl);
-  }
-
-  /** Revoke a key; requests with it are refused within about 30 seconds. */
-  async revokeApiKey(apiKeyId: string): Promise<void> {
-    await this._request("DELETE", `/v1/api-keys/${pathSegment(apiKeyId)}`, undefined, this.controlBaseUrl);
+  /** @internal Every generated call goes through here. */
+  _call<T>(method: string, path: string, { query, body, control }: CallRequest = {}): Promise<T> {
+    return this._request(method as HttpMethod, buildQuery(path, query), body, control ? this.controlBaseUrl : this.baseUrl);
   }
 
   /** @internal */
@@ -966,27 +910,18 @@ export class Arker {
     path: string,
     body?: unknown,
     baseUrl = this.baseUrl,
-    extraHeaders?: Record<string, string | undefined>,
-    maxQueueingSecs?: number | null,
-    retryNetworkFailures?: boolean,
+    options?: RequestOptions,
   ): Promise<T> {
-    const url = `${baseUrl}${path}`;
-    const headers: Record<string, string> = this._authHeaders();
-    if (extraHeaders) {
-      for (const [key, value] of Object.entries(extraHeaders)) {
-        if (value !== undefined) headers[key] = value;
-      }
-    }
     return requestJson(
       method,
-      url,
+      `${baseUrl}${path}`,
       body,
-      headers,
+      this._authHeaders(),
       this.fetchImpl,
       this.http2,
       this.retry,
-      maxQueueingSecs ?? undefined,
-      retryNetworkFailures,
+      this._limits(),
+      options,
     );
   }
 
@@ -1045,19 +980,7 @@ export interface ListOpts {
   limit?: ListVmsParameters["limit"];
 }
 
-
-/** Resolve the `Idempotency-Key` for one fork, or undefined to send no header.
- *
- * Three states, and OFF is the default: an unkeyed fork is never deduplicated,
- * which is the API's own behaviour and what a caller who says nothing gets.
- * An explicit key wins over the flag -- it is the more specific instruction,
- * and the only one the caller can act on later. */
-function forkIdempotencyKey(key: string | undefined, idempotency: boolean | undefined): string | undefined {
-  if (key) return key;
-  return idempotency ? `sdk-fork-${ulid()}` : undefined;
-}
-
-export class VM {
+export class VM extends VmMethods {
   readonly id: string;
   readonly baseUrl: string;
   /** @internal */
@@ -1089,6 +1012,7 @@ export class VM {
   readonly policies?: Vm["policies"];
 
   constructor(client: Arker, vmId: string, baseUrl = client._baseUrlFor(vmId), data?: Vm) {
+    super();
     this._client = client;
     this.id = vmId;
     this.baseUrl = baseUrl;
@@ -1096,6 +1020,25 @@ export class VM {
     // Keep the client reference off enumeration so `JSON.stringify(vm)` /
     // `console.log(vm)` show just the VM's data, not the whole SDK.
     Object.defineProperty(this, "_client", { enumerable: false });
+  }
+
+  /** This VM with `options` applied to every call made through the returned handle; see {@link Arker.withOptions}. */
+  withOptions(options: CallOptions): VM {
+    return this.through(this._client.withOptions(options));
+  }
+
+  private through(client: Arker): VM {
+    return new VM(client, this.id, this.baseUrl, this as unknown as Vm);
+  }
+
+  /** This VM for one call that makes several requests, which share its limits. */
+  private forCall(): VM {
+    return this.through(this._client._forCall());
+  }
+
+  /** @internal Every generated call goes through here. */
+  _call<T>(method: string, path: string, { query, body }: CallRequest = {}): Promise<T> {
+    return this._client._request(method as HttpMethod, buildQuery(path, query), body, this.baseUrl);
   }
 
   /** Re-fetch this VM and return a fresh, fully-populated handle. */
@@ -1142,31 +1085,32 @@ export class VM {
   async run(command: string, options: RunOptions = {}): Promise<RunResult> {
     rejectUnsupportedRunNetworkInputs(options);
     const { idempotencyKey, onOutput, policies, ...body } = options;
+    const vm = this.forCall();
     // A run's policies are set with update() first, and the command runs only
     // once they are applied.
-    if (policies != null) await this.update({ policies });
-    const headers = idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined;
+    if (policies != null) await vm.update({ policies });
     const request: RunRequest = { ...body, command };
-    const response = await this._client._request<unknown>(
-      "POST",
-      `${vmPath(this.id)}/runs`,
-      request,
-      this.baseUrl,
-      headers,
-      options.queueing_timeout,
-    );
-    const result = parseRunResponse(response);
-    // The server backgrounds a run that outlived its sync window. When the
-    // caller did NOT ask to skip the wait, poll getRun() to a terminal state
-    // and hand back the completed run so the synchronous call is transparent.
-    // Explicit zero is a pure pass-through - return the ack immediately.
-    if (result.type === "background" && options.time_to_background !== 0) {
-      return this._awaitRun(result.runId, options.timeout, onOutput);
-    }
-    if (result.type === "completed" && (result.stdoutBytes.length || result.stderrBytes.length)) {
-      onOutput?.({ stdout: result.stdoutBytes, stderr: result.stderrBytes });
-    }
-    return result;
+    return reportingKey(idempotencyKey, async () => {
+      const response = await vm._client._request<unknown>(
+        "POST",
+        `${vmPath(this.id)}/runs`,
+        request,
+        this.baseUrl,
+        { key: idempotencyKey, queueingSecs: options.queueing_timeout },
+      );
+      const result = parseRunResponse(response);
+      // The server backgrounds a run that outlived its sync window. When the
+      // caller did NOT ask to skip the wait, poll getRun() to a terminal state
+      // and hand back the completed run so the synchronous call is transparent.
+      // Explicit zero is a pure pass-through - return the ack immediately.
+      if (result.type === "background" && options.time_to_background !== 0) {
+        return vm._awaitRun(result.runId, options.timeout, onOutput);
+      }
+      if (result.type === "completed" && (result.stdoutBytes.length || result.stderrBytes.length)) {
+        onOutput?.({ stdout: result.stdoutBytes, stderr: result.stderrBytes });
+      }
+      return result;
+    });
   }
 
   /**
@@ -1243,19 +1187,38 @@ export class VM {
     timeoutSecs?: number | null,
     onOutput?: RunOptions["onOutput"],
   ): Promise<CompletedRunResult> {
+    const call = this._client._limits();
     const budgetMs = runPollBudgetMs(timeoutSecs);
     const stdoutCursor: RunOutputCursor = { emitted: new Uint8Array(0), replaced: false };
     const stderrCursor: RunOutputCursor = { emitted: new Uint8Array(0), replaced: false };
     const deadline = budgetMs === null ? null : Date.now() + budgetMs;
-    // budgetMs and deadline are null together, so the throw below can read
-    // budgetMs without a non-null assertion.
+    const recovery: RecoveryContext = { work: "unknown", context: { vm_id: this.id, run_id: runId } };
+    const checkBudget = () => {
+      // Both are null together; naming both spares a non-null assertion.
+      if (budgetMs !== null && deadline !== null && Date.now() >= deadline) {
+        throw new ArkerError(
+          "timeout",
+          `run ${runId} did not reach a terminal state within ${Math.round(budgetMs / 1000)}s; ` +
+            `it continues server-side - poll getRun(${JSON.stringify(runId)}) to retrieve it`,
+          0, undefined, undefined, { recovery },
+        );
+      }
+    };
     let consecutiveFailures = 0;
     for (let delay = 0; ; delay = delay ? Math.min(RUN_POLL_MAX_MS, Math.ceil(delay * RUN_POLL_BACKOFF)) : RUN_POLL_INITIAL_MS) {
-      await sleep(delay);
       let run: RunRecord;
       try {
+        await call.sleep(delay);
         run = await this.getRun(runId);
       } catch (error) {
+        if (call.ended) {
+          throw new ArkerError(
+            call.ended.code,
+            `stopped waiting for run ${runId}; it continues server-side - poll ` +
+              `getRun(${JSON.stringify(runId)}) to retrieve it`,
+            0, undefined, undefined, { cause: call.ended.cause, recovery },
+          );
+        }
         consecutiveFailures += 1;
         if (consecutiveFailures >= RUN_POLL_MAX_CONSECUTIVE_FAILURES) {
           const code = error instanceof ArkerError ? error.code : "unavailable";
@@ -1264,9 +1227,10 @@ export class VM {
             `run ${runId}: ${consecutiveFailures} consecutive poll failures ` +
               `(last: ${code}); the run may still be going server-side - poll ` +
               `getRun(${JSON.stringify(runId)}) to retrieve it`,
-            0,
+            0, undefined, undefined, { cause: error, recovery },
           );
         }
+        checkBudget();
         continue;
       }
       consecutiveFailures = 0;
@@ -1284,14 +1248,7 @@ export class VM {
         }
       }
       if (terminal) return runToCompletedResult(run);
-      if (budgetMs !== null && deadline !== null && Date.now() >= deadline) {
-        throw new ArkerError(
-          "timeout",
-          `run ${runId} did not reach a terminal state within ${Math.round(budgetMs / 1000)}s; ` +
-            `it continues server-side - poll getRun(${JSON.stringify(runId)}) to retrieve it`,
-          0,
-        );
-      }
+      checkBudget();
     }
   }
 
@@ -1309,9 +1266,10 @@ export class VM {
   async sync(path: string): Promise<Uint8Array>;
   async sync(path: string, data: Uint8Array | string, options?: { isSecret?: boolean }): Promise<void>;
   async sync(path: string, data?: Uint8Array | string, options: { isSecret?: boolean } = {}): Promise<Uint8Array | void> {
-    if (data === undefined) return this.syncRead(path);
+    const vm = this.forCall();
+    if (data === undefined) return vm.syncRead(path);
     const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
-    await this.syncWriteInline(path, bytes, options.isSecret ?? false);
+    await vm.syncWriteInline(path, bytes, options.isSecret ?? false);
   }
 
   /**
@@ -1336,6 +1294,16 @@ export class VM {
     localDir: string,
     remoteDir: string,
     options: SyncDirOptions & { ignore?: (rel: string) => boolean } = {},
+  ): Promise<SyncDirResult> {
+    const vm = this.forCall();
+    // Hashing a large tree makes no request, so the limit has to cover it here.
+    return vm._client._limits().run(() => vm.syncChanges(localDir, remoteDir, options));
+  }
+
+  private async syncChanges(
+    localDir: string,
+    remoteDir: string,
+    options: SyncDirOptions & { ignore?: (rel: string) => boolean },
   ): Promise<SyncDirResult> {
     const fs = await import("node:fs");
     const nodePath = await import("node:path");
@@ -1501,9 +1469,7 @@ export class VM {
       `${vmPath(this.id)}/sync`,
       { op: "manifest", path },
       this.baseUrl,
-      undefined,
-      undefined,
-      true,
+      { repeatable: true },
     );
     const out = new Map<string, { hash: string; mode?: number }>();
     if (Array.isArray(payload.entries)) {
@@ -1639,14 +1605,14 @@ export class VM {
       `${vmPath(this.id)}/sync`,
       request,
       this.baseUrl,
-      undefined,
-      undefined,
-      true,
+      { repeatable: true },
     );
     if ("content" in response) return decodeBytes(response.content, response.encoding);
-    const signed = await this._client._fetch(response.presigned_url);
-    if (!signed.ok) throw new ArkerError("internal", `signed GET failed: ${signed.status}`, signed.status);
-    return new Uint8Array(await signed.arrayBuffer());
+    return this._client._limits().run(async (signal) => {
+      const signed = await this._client._fetch(response.presigned_url, { signal });
+      if (!signed.ok) throw new ArkerError("internal", `signed GET failed: ${signed.status}`, signed.status);
+      return new Uint8Array(await signed.arrayBuffer());
+    });
   }
 
   private async syncWriteInline(path: string, data: Uint8Array, isSecret: boolean): Promise<void> {
@@ -1708,8 +1674,10 @@ export class VM {
       const error = result.error ?? undefined;
       if (!error) return result;
       lastError = serverError(error, 200, true);
-      if (!isRetryable(200, lastError, true) || attempt === attempts - 1) break;
-      await sleep(this._client._retryDelay(attempt));
+      const work = lastError.recovery?.work;
+      const again = lastError.code === "unavailable" && (work === undefined || work === "not_started");
+      if (!again || attempt === attempts - 1) break;
+      await this._client._limits().sleep(this._client._retryDelay(attempt));
     }
     throw lastError ?? new ArkerError("internal", "write failed", 200);
   }
@@ -1767,78 +1735,6 @@ export class VM {
     return this._client._request("PATCH", vmPath(this.id), body, this.baseUrl);
   }
 
-  async delete(): Promise<DeleteVmResponse> {
-    return this._client._request("DELETE", vmPath(this.id), undefined, this.baseUrl);
-  }
-
-  /**
-   * Restart this VM from its disk. Running commands are cancelled, and anything
-   * held only in memory is lost. Sessions keep their working directory and
-   * exported environment variables. Resolves once the VM is ready.
-   */
-  async restart(): Promise<void> {
-    await this._client._request("POST", `${vmPath(this.id)}/restart`, undefined, this.baseUrl);
-  }
-
-  /**
-   * Read this VM's network policy document.
-   */
-  async getPolicies(): Promise<PolicyDoc> {
-    return this._client._request<PolicyDoc>("GET", `${vmPath(this.id)}/policies`, undefined, this.baseUrl);
-  }
-
-  /**
-   * Replace this VM's network rules with the ordered list in `doc`. Schedule
-   * rules are kept, and so are secrets `doc` does not name. An empty doc
-   * removes every network rule, which allows all traffic. To change rules by
-   * id, use `update({ policies: { rules } })`. The response is the stored
-   * policy document, including response-only hostname and warning fields.
-   *
-   *     await vm.setPolicies({
-   *       policies: [
-   *         { type: "outbound",
-   *           match: { hosts: ["github.com"], ports: [443] },
-   *           action: "allow" },
-   *         { type: "outbound", action: "deny" },
-   *       ],
-   *     });
-   */
-  async setPolicies(doc: PolicyDoc): Promise<PolicyDoc> {
-    return this._client._request<PolicyDoc>("PUT", `${vmPath(this.id)}/policies`, doc, this.baseUrl);
-  }
-
-  // ── Mounts: bindings of a filesystem into this VM at a path ────────
-  async listMounts(opts: ListMountsOptions = {}): Promise<ListMountsResponse> {
-    const query: ListMountsParameters = {
-      cursor: opts.cursor, limit: opts.limit, filesystem_id: opts.filesystemId,
-    };
-    return this._client._request("GET", buildQuery(`${vmPath(this.id)}/mounts`, query), undefined, this.baseUrl);
-  }
-
-  async createMount(request: {
-    filesystemId: MountCreateRequest["filesystem_id"];
-    path?: MountCreateRequest["path"];
-  }): Promise<Mount> {
-    const body: MountCreateRequest = {
-      filesystem_id: request.filesystemId,
-      path: request.path,
-    };
-    return this._client._request<Mount>("POST", `${vmPath(this.id)}/mounts`, body, this.baseUrl);
-  }
-
-  async deleteMount(mountId: string): Promise<DeleteMountResponse> {
-    return this._client._request("DELETE", `${vmPath(this.id)}/mounts/${pathSegment(mountId)}`, undefined, this.baseUrl);
-  }
-
-  // ── Runs ──────────────────────────────────────────────────────────
-  async listRuns(opts: ListRunsOptions = {}): Promise<ListRunsResponse> {
-    const query: ListRunsParameters = {
-      cursor: opts.cursor, limit: opts.limit, state: opts.state,
-      started_after: opts.startedAfter, started_before: opts.startedBefore, completed_after: opts.completedAfter,
-    };
-    return this._client._request("GET", buildQuery(`${vmPath(this.id)}/runs`, query), undefined, this.baseUrl);
-  }
-
   /** Fetch a past run.
    *
    * `stdout`/`stderr` come back decoded, the same as {@link run}, alongside
@@ -1854,60 +1750,10 @@ export class VM {
     );
   }
 
-  async cancelRun(runId: string): Promise<CancelRunResponse> {
-    return this._client._request("DELETE", `${vmPath(this.id)}/runs/${pathSegment(runId)}`, undefined, this.baseUrl);
-  }
-
-  // ── Sessions ──────────────────────────────────────────────────────
-  async listSessions(opts: ListSessionsOptions = {}): Promise<ListSessionsResponse> {
-    const query: ListSessionsParameters = {
-      cursor: opts.cursor, limit: opts.limit, state: opts.state,
-    };
-    return this._client._request("GET", buildQuery(`${vmPath(this.id)}/sessions`, query), undefined, this.baseUrl);
-  }
-
-  async createSession(request: CreateSessionRequest = {}): Promise<Session> {
-    return this._client._request("POST", `${vmPath(this.id)}/sessions`, request, this.baseUrl);
-  }
-
-  async getSession(sessionId: string): Promise<Session> {
-    return this._client._request("GET", `${vmPath(this.id)}/sessions/${pathSegment(sessionId)}`, undefined, this.baseUrl);
-  }
-
-  async deleteSession(sessionId: string): Promise<DeleteSessionResponse> {
-    return this._client._request("DELETE", `${vmPath(this.id)}/sessions/${pathSegment(sessionId)}`, undefined, this.baseUrl);
-  }
-
-  /**
-   * Update a session via `PATCH /v1/vms/{id}/sessions/{sid}`: resize its PTY
-   * (`cols`/`rows`) and/or set the idle `timeoutSecs`. Works whether or not a
-   * PTY is currently attached - the REST equivalent of {@link PtyConnection.resize}
-   * (which sends an in-band control frame on the live WebSocket).
-   */
-  async updateSession(
-    sessionId: string,
-    update: {
-      cols?: PatchSessionRequest["cols"];
-      rows?: PatchSessionRequest["rows"];
-      timeoutSecs?: PatchSessionRequest["timeout_secs"];
-    },
-  ): Promise<PatchSessionResponse> {
-    const request: PatchSessionRequest = {
-      cols: update.cols,
-      rows: update.rows,
-      timeout_secs: update.timeoutSecs,
-    };
-    return this._client._request<PatchSessionResponse>(
-      "PATCH",
-      `${vmPath(this.id)}/sessions/${pathSegment(sessionId)}`,
-      request,
-      this.baseUrl,
-    );
-  }
-
   async connectPty(options: PtyConnectOptions = {}): Promise<PtyConnection> {
     if (this.pool_id) throw new Error("Pool VMs do not support interactive shells; use run instead.");
-    const sessionId = options.sessionId ?? sessionIdFrom(await this.createSession());
+    const vm = this.forCall();
+    const sessionId = options.sessionId ?? sessionIdFrom(await vm.createSession());
     const useTicket = options.useTicket ?? !isNodeRuntime();
     const params = {
       cols: options.cols,
@@ -1918,7 +1764,7 @@ export class VM {
     };
     let ticket: string | undefined;
     if (useTicket) {
-      const response = await this._client._request<PtyTicketResponse>(
+      const response = await vm._client._request<PtyTicketResponse>(
         "POST",
         `${vmPath(this.id)}/sessions/${pathSegment(sessionId)}/pty-ticket`,
         {},
@@ -1928,18 +1774,24 @@ export class VM {
     }
     const url = buildPtyWebSocketUrl(this.baseUrl, this.id, sessionId, { ...params, ticket });
     const factory = options.webSocketFactory ?? (useTicket ? browserPtyWebSocketFactory : nodePtyWebSocketFactory);
-    const socket = await factory(url, useTicket ? {} : { headers: this._client._authHeaders() });
+    const socket = await vm._client._limits().run(async (signal) => {
+      const opened = await factory(url, useTicket ? {} : { headers: this._client._authHeaders() });
+      if (signal.aborted) opened.close();
+      return opened;
+    });
     return new PtyConnectionImpl(sessionId, socket);
   }
 }
 
 // ── Helpers ────────────────────────────────────────────────────────
 
-function buildQuery(path: string, params: Record<string, unknown>): string {
+function buildQuery(path: string, params: Record<string, unknown> = {}): string {
   const usp = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (value === undefined || value === null) continue;
-    if (typeof value === "object") {
+    if (Array.isArray(value)) {
+      for (const item of value) usp.append(key, String(item));
+    } else if (typeof value === "object") {
       for (const [name, item] of Object.entries(value)) usp.append(`${key}[${name}]`, String(item));
     } else usp.append(key, String(value));
   }
@@ -2220,8 +2072,8 @@ function withoutUndefined(value: unknown): unknown {
  * A negative `exitCode` means no process status was obtained - the run was
  * killed or the compute was lost - which is `"failed"`. Keeps the synchronous
  * run result and `getRun()` reporting the same state for the same run. */
-function terminalRunState(state: unknown, exitCode: number): string {
-  if (exitCode < 0) return "failed";
+function terminalRunState(state: unknown, exitCode: number | null): string {
+  if (exitCode !== null && exitCode < 0) return "failed";
   return typeof state === "string" ? state : "completed";
 }
 
@@ -2232,7 +2084,7 @@ function parseRunResponse(payload: unknown): RunResult {
     const stdoutEncoding = stringField(body.stdout_encoding, "run response.stdout_encoding");
     const stderr = stringValue(body.stderr, "run response.stderr");
     const stderrEncoding = stringField(body.stderr_encoding, "run response.stderr_encoding");
-    const exitCode = numberField(body.exit_code, "run response.exit_code");
+    const exitCode = body.exit_code === null ? null : numberField(body.exit_code, "run response.exit_code");
     return {
       type: "completed",
       runId: typeof body.run_id === "string" ? body.run_id : undefined,
@@ -2319,10 +2171,18 @@ function runToCompletedResult(run: RunRecord): CompletedRunResult {
     stderr: run.stderr,
     stdoutBytes: run.stdoutBytes,
     stderrBytes: run.stderrBytes,
-    exitCode: run.exit_code ?? (run.state === "completed" ? 0 : 1),
+    exitCode: run.exit_code,
     failReason: run.fail_reason ?? null,
     sessionId: run.session_id ?? null,
   };
+}
+
+interface RequestOptions {
+  /** Sent as `Idempotency-Key`, the same on every attempt. */
+  key?: string;
+  queueingSecs?: number | null;
+  /** Set on a POST that cannot act twice: it only reads, or its key names the VM it made. */
+  repeatable?: boolean;
 }
 
 async function requestJson<T>(
@@ -2333,10 +2193,11 @@ async function requestJson<T>(
   fetchImpl: FetchLike,
   http2: boolean,
   retry: RetryConfig,
-  maxQueueingSecs?: number,
-  retryNetworkFailures?: boolean,
+  call: Call,
+  { key, queueingSecs, repeatable = method === "GET" }: RequestOptions = {},
 ): Promise<T> {
   const headers = { ...requestHeaders };
+  if (key) headers["Idempotency-Key"] = key;
   let requestBody: string | undefined;
   if (body !== undefined) {
     headers["content-type"] = "application/json";
@@ -2346,10 +2207,9 @@ async function requestJson<T>(
   // queueing_timeout swaps the retry budget from attempt count to wall-clock
   // window; retry: false (attempts = 1) still means exactly one request.
   const queueingDeadline =
-    maxQueueingSecs !== undefined && maxQueueingSecs > 0 && retry.attempts > 1
-      ? Date.now() + maxQueueingSecs * 1000
+    queueingSecs && queueingSecs > 0 && retry.attempts > 1
+      ? Date.now() + queueingSecs * 1000
       : undefined;
-  const shouldRetryNetworkFailures = retryNetworkFailures ?? (method === "GET");
 
   for (let attempt = 0; ; attempt++) {
     if (queueingDeadline !== undefined && attempt > 0 && isObject(body)) {
@@ -2362,52 +2222,31 @@ async function requestJson<T>(
         withoutUndefined({ ...body, queueing_timeout: remainingSecs }),
       );
     }
+    let error: ArkerError;
+    let sendAgain = repeatable;
     try {
-      const { status, ok, text } = await sendRequest(
-        url,
-        { method, headers, body: requestBody },
-        fetchImpl,
-        http2,
+      const { status, ok, text } = await call.run(
+        (signal) => sendRequest(url, { method, headers, body: requestBody, signal }, fetchImpl, http2),
+        REQUEST_TIMEOUT_MS,
       );
       const payload = parseJson(text);
-      const parsedError = extractError(payload, status);
-
-      if (isRetryable(status, parsedError, shouldRetryNetworkFailures || Boolean(headers["Idempotency-Key"]))) {
-        const delay = retryDelay(retry, attempt, parsedError);
-        if (canRetryAgain(retry, attempt, queueingDeadline, delay)) {
-          await sleep(delay);
-          continue;
-        }
-      }
-
-      if (parsedError) {
-        throw parsedError;
-      }
-      if (!ok) {
-        throw new ArkerError(
-          "internal",
-          text.slice(0, 300) || `HTTP ${status}`,
-          status,
-        );
-      }
-      if (!isObject(payload)) {
-        throw new ArkerError("internal", "response must be a JSON object", status);
-      }
-
-      return payload as T;
-    } catch (error) {
-      if (error instanceof ArkerError) throw error;
-      if (!shouldRetryNetworkFailures) {
-        throw unknownOutcomeError(method, new URL(url).pathname, error);
-      }
-      const delay = retryDelay(retry, attempt);
-      if (canRetryAgain(retry, attempt, queueingDeadline, delay)) {
-        await sleep(delay);
-        continue;
-      }
-      const message = error instanceof Error ? error.message : String(error);
-      throw new ArkerError("unavailable", message, 0);
+      const refusal = extractError(payload, status);
+      if (ok && !refusal && isObject(payload)) return payload as T;
+      error = refusal ?? new ArkerError(
+        "internal",
+        ok ? "response must be a JSON object" : text.slice(0, 300) || `HTTP ${status}`,
+        status,
+      );
+      // Every SDK follows this rule; tests/request-cases.json is the shared definition.
+      sendAgain = isRetryable(error)
+        && (repeatable || neverStarted(error) || (Boolean(key) && error.recovery?.work === undefined));
+    } catch (cause) {
+      if (call.ended) throw cause;
+      error = unansweredError(method, url, repeatable, key, cause);
     }
+    const delay = retryDelay(retry, attempt, error);
+    if (!sendAgain || !canRetryAgain(retry, attempt, queueingDeadline, delay)) throw error;
+    await call.sleep(delay);
   }
 }
 
@@ -2467,16 +2306,20 @@ function retryAfterHint(error?: ArkerError): number | undefined {
   return isObject(envelope) ? wireRetryAfter(envelope.retry_after_seconds) : undefined;
 }
 
-function isRetryable(status: number, error?: ArkerError, replaySafe = false): boolean {
-  if (error?.code === "quota_exceeded") return false;
-  const work = error?.body?.recovery?.work;
-  if (work !== undefined) {
-    if (work !== "not_started") return false;
-    replaySafe = true;
-  }
+/** Whether the same request could succeed later. */
+function isRetryable(error: ArkerError): boolean {
   // A 409 is worth repeating only when the server says when to try again.
-  if (status === 409 && retryAfterHint(error) !== undefined) return replaySafe;
-  return replaySafe && (RETRYABLE_HTTP.has(status) || Boolean(error && RETRYABLE_CODES.has(error.code)));
+  if (error.status === 409) return retryAfterHint(error) !== undefined;
+  if (error.status === 429) return error.code !== "quota_exceeded";
+  return error.status === 408 || error.status >= 500;
+}
+
+/** Whether the API says the request did no work. */
+function neverStarted(error: ArkerError): boolean {
+  const details = isObject(error.raw) && isObject(error.raw.details) ? error.raw.details : {};
+  return error.recovery?.work === "not_started"
+    || error.code === "request_timeout"
+    || (error.code === "rate_limited" && details.limiter === "arker");
 }
 
 function retryDelay(retry: RetryConfig, attempt: number, error?: ArkerError): number {
@@ -2491,19 +2334,90 @@ function retryDelay(retry: RetryConfig, attempt: number, error?: ArkerError): nu
   return base + jitter(retry.jitterMs);
 }
 
-function unknownOutcomeError(method: HttpMethod, path: string, error: unknown): ArkerError {
-  const detail = error instanceof Error ? error.message : String(error);
+/** The error for a request that got no usable answer. */
+function unansweredError(
+  method: HttpMethod, url: string, repeatable: boolean, key: string | undefined, cause: unknown,
+): ArkerError {
+  const detail = cause instanceof Error ? cause.message : String(cause);
+  if (repeatable && !key) return new ArkerError("unavailable", detail, 0);
   return new ArkerError(
     "unavailable",
-    `Network failure during ${method} ${path}. The operation outcome is unknown. ` +
-      `Reconcile the resource state before a manual retry. Transport error: ${detail}`,
+    `Network failure during ${method} ${new URL(url).pathname}. The operation outcome is unknown. ` +
+      (key ? "Retry with the same idempotency key, or reconcile" : "Reconcile") +
+      ` the resource state before a manual retry. Transport error: ${detail}`,
     0,
   );
 }
 
+/** Runs the part of a call that sends `key`, and reports the key on its error. */
+async function reportingKey<T>(key: string | undefined, work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    if (key && error instanceof ArkerError) error.idempotencyKey ??= key;
+    throw error;
+  }
+}
+
 function jitter(maxMs: number): number { return Math.floor(Math.random() * (maxMs + 1)); }
 
-async function sleep(ms: number): Promise<void> { await new Promise((resolve) => setTimeout(resolve, ms)); }
+function checkedTimeout(ms: number | undefined): number | undefined {
+  if (ms !== undefined && !(ms > 0)) throw new Error("callTimeoutMs must be greater than 0");
+  return ms;
+}
+
+/** Rejects with the signal's reason once it aborts. */
+function whenAborted(signal: AbortSignal): Promise<never> {
+  return new Promise((_, reject) => {
+    if (signal.aborted) reject(signal.reason);
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
+}
+
+/** The time limit and cancel signal of one call, which all its requests and waits share. */
+class Call {
+  /** Why the call stopped, once its limit passed or the caller cancelled it. */
+  ended?: ArkerError;
+  private readonly deadline: number;
+
+  constructor(private readonly timeoutMs = Infinity, private readonly cancel?: AbortSignal) {
+    this.deadline = Date.now() + timeoutMs;
+  }
+
+  /** Runs `step` for at most `limitMs`. Rejects at once when it has to stop, even if `step` ignores its signal. */
+  async run<T>(step: (signal: AbortSignal) => Promise<T>, limitMs = Infinity): Promise<T> {
+    const controller = new AbortController();
+    const left = this.deadline - Date.now();
+    const end = (code: string, why: string, cause?: unknown) => controller.abort(this.ended ??= new ArkerError(
+      code, `${why}; work it started may continue server-side`, 0, undefined, undefined, { cause },
+    ));
+    const onCancel = () => end("cancelled", "the caller cancelled the call", this.cancel?.reason);
+    const onTimeout = () => {
+      if (left <= limitMs) end("timeout", `the call took longer than its limit of ${this.timeoutMs} ms`);
+      else controller.abort(new Error(`no answer within ${limitMs / 1000} s`));
+    };
+    if (this.cancel?.aborted) onCancel();
+    else if (left <= 0) onTimeout();
+    controller.signal.throwIfAborted();
+
+    const wait = Math.min(left, limitMs);
+    const timer = wait < Infinity ? setTimeout(onTimeout, Math.min(wait, MAX_TIMER_MS)) : undefined;
+    this.cancel?.addEventListener("abort", onCancel);
+    try {
+      return await Promise.race([whenAborted(controller.signal), step(controller.signal)]);
+    } finally {
+      clearTimeout(timer);
+      this.cancel?.removeEventListener("abort", onCancel);
+    }
+  }
+
+  sleep(ms: number): Promise<void> {
+    return this.run((signal) => new Promise((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      signal.addEventListener("abort", () => clearTimeout(timer));
+    }));
+  }
+}
 
 function objectPayload(value: unknown, context: string): JsonObject {
   if (!isObject(value)) throw new ArkerError("internal", `${context} must be an object`, 200);
@@ -2537,11 +2451,10 @@ function assertWriteComplete(result: SyncWriteResult, context: string): void {
 }
 
 function ulid(): string {
-  const crypto = globalThis.crypto;
-  if (!crypto?.getRandomValues) throw new Error("crypto.getRandomValues is required in this runtime");
   const time = BigInt(Date.now()) & ((1n << 48n) - 1n);
-  const rand = new Uint8Array(10);
-  crypto.getRandomValues(rand);
+  const rand = Uint8Array.from({ length: 10 }, () => Math.random() * 256);
+  // Node 18 has no global `crypto`, and every fork needs an id.
+  globalThis.crypto?.getRandomValues(rand);
   let raw = (time << 80n) | rand.reduce((acc, byte) => (acc << 8n) | BigInt(byte), 0n);
   const out: string[] = [];
   for (let i = 0; i < 26; i++) {
@@ -2669,6 +2582,13 @@ function bufferConstructor(): BufferConstructorLike | undefined {
 
 // ── Transport ───────────────────────────────────────────────────────
 
+interface TransportInit {
+  method: string;
+  headers: Record<string, string>;
+  body?: string;
+  signal: AbortSignal;
+}
+
 interface TransportResponse {
   status: number;
   ok: boolean;
@@ -2691,11 +2611,6 @@ function loadHttp2(): Promise<Http2Module | null> {
   })());
 }
 
-// The contract's longest sync window (`time_to_background`). A request must
-// outlive it, or it is torn down just as the background ack arrives and run()
-// never gets to poll.
-const MAX_TIME_TO_BACKGROUND_MS = 300_000;
-const HTTP2_REQUEST_TIMEOUT_MS = MAX_TIME_TO_BACKGROUND_MS + RUN_POLL_MARGIN_MS;
 const BUN_RUNTIME = Boolean((globalThis as unknown as {
   process?: { versions?: { bun?: string } };
 }).process?.versions?.bun);
@@ -2717,8 +2632,11 @@ const HTTP2_WRITE_BYTES = 16 * 1024;
 // server's SETTINGS arrive. Cleartext, or a TLS server that ignores ALPN, has no
 // such proof, so it waits for SETTINGS.
 class Http2Connection {
-  readonly ready: Promise<void>;
-  private streams = 0;
+  /** Whether the origin speaks HTTP/2. */
+  private readonly negotiated: Promise<boolean>;
+  private requests = 0;
+  /** Set when a request got no answer: the connection may be dead. */
+  private suspect = false;
   private readonly session: Http2Session;
 
   constructor(http2: Http2Module, origin: string) {
@@ -2730,38 +2648,39 @@ class Http2Connection {
     if (!BUN_RUNTIME) {
       this.session.once("connect", () => this.session.setLocalWindowSize(HTTP2_RECEIVE_WINDOW_BYTES));
     }
-    this.ready = new Promise<void>((resolve, reject) => {
-      const cleanup = () => {
-        clearTimeout(timeout);
-        this.session.off("connect", onConnect);
-        this.session.off("remoteSettings", onReady);
-        this.session.off("error", onError);
-        this.session.off("close", onClose);
-      };
-      const onReady = () => { cleanup(); resolve(); };
-      const onConnect = () => { if (this.session.alpnProtocol === "h2") onReady(); };
-      const onError = (error: Error) => { cleanup(); this.session.destroy(); reject(error); };
-      const onClose = () => onError(new Error("HTTP/2 connection closed before protocol negotiation"));
-      const timeout = setTimeout(() => {
-        onError(new Error("HTTP/2 protocol negotiation timed out"));
-      }, HTTP2_REQUEST_TIMEOUT_MS);
-      timeout.unref();
-      this.session.once("connect", onConnect);
-      this.session.once("remoteSettings", onReady);
-      this.session.once("error", onError);
-      this.session.once("close", onClose);
-    }).finally(() => this.session.unref());
+    this.negotiated = new Promise((resolve) => {
+      this.session.once("connect", () => { if (this.session.alpnProtocol === "h2") resolve(true); });
+      this.session.once("remoteSettings", () => resolve(true));
+      this.session.once("error", () => resolve(false));
+      this.session.once("close", () => resolve(false));
+    });
   }
 
-  get closed(): boolean {
-    return this.session.closed || this.session.destroyed;
+  get usable(): boolean {
+    return !this.suspect && !this.session.closed && !this.session.destroyed;
   }
 
-  request(method: string, path: string, headers: Record<string, string>, body?: string): Promise<TransportResponse> {
+  /** The answer, or undefined when the origin does not speak HTTP/2, so nothing was sent. */
+  async request(path: string, init: TransportInit): Promise<TransportResponse | undefined> {
     // Ref the socket only while requests are in flight, so a pending request keeps
     // the process alive but an idle connection still lets it exit.
-    if (this.streams === 0) this.session.ref();
-    this.streams++;
+    if (this.requests++ === 0) this.session.ref();
+    try {
+      const negotiated = await Promise.race([whenAborted(init.signal), this.negotiated]);
+      return negotiated ? await this.exchange(path, init) : undefined;
+    } catch (error) {
+      this.suspect = true;
+      throw error;
+    } finally {
+      // The requests still running on a suspect connection may yet be answered.
+      if (--this.requests === 0) {
+        this.session.unref();
+        if (this.suspect) this.session.destroy();
+      }
+    }
+  }
+
+  private exchange(path: string, { method, headers, body, signal }: TransportInit): Promise<TransportResponse> {
     const bytes = Buffer.from(body ?? "");
     return new Promise<TransportResponse>((resolve, reject) => {
       const stream = this.session.request({
@@ -2770,44 +2689,26 @@ class Http2Connection {
         ":method": method,
         ":path": path,
       });
+      signal.addEventListener("abort", () => stream.destroy(signal.reason));
       let status = 0;
-      let text = "";
-      stream.setEncoding("utf8");
-      let timeout: ReturnType<typeof setTimeout> | undefined;
-      if (BUN_RUNTIME) {
-        // Bun attaches stream timeouts to the shared session socket.
-        timeout = setTimeout(
-          () => stream.destroy(new Error("HTTP/2 request timed out")),
-          HTTP2_REQUEST_TIMEOUT_MS,
-        );
-        timeout.unref();
-      } else {
-        stream.setTimeout(HTTP2_REQUEST_TIMEOUT_MS, () => stream.destroy(new Error("HTTP/2 request timed out")));
-      }
+      let length: number | undefined;
+      const chunks: Uint8Array[] = [];
       stream.on("response", (responseHeaders) => {
-        timeout?.refresh();
         status = Number(responseHeaders[":status"]) || 0;
+        if (responseHeaders["content-length"] !== undefined) length = Number(responseHeaders["content-length"]);
       });
-      stream.on("data", (chunk: string) => {
-        timeout?.refresh();
-        text += chunk;
-      });
+      stream.on("data", (chunk: Uint8Array) => chunks.push(chunk));
       stream.on("end", () => {
-        if (timeout) clearTimeout(timeout);
-        if (status === 0) {
-          reject(new Error("HTTP/2 stream ended before response headers"));
+        const received = Buffer.concat(chunks);
+        // A reset stream also ends, with whatever part of the body had arrived.
+        const complete = length === undefined ? !stream.rstCode : received.length === length;
+        if (status === 0 || !complete) {
+          reject(new Error("HTTP/2 stream ended before the whole response"));
           return;
         }
-        resolve({ status, ok: status >= 200 && status < 300, text });
+        resolve({ status, ok: status >= 200 && status < 300, text: received.toString("utf8") });
       });
-      stream.on("error", (error) => {
-        if (timeout) clearTimeout(timeout);
-        if (RETRYABLE_HTTP.has(status)) {
-          resolve({ status, ok: false, text });
-          return;
-        }
-        reject(error);
-      });
+      stream.on("error", reject);
       let sent = 0;
       const send = () => {
         while (bytes.length - sent > HTTP2_WRITE_BYTES) {
@@ -2819,60 +2720,33 @@ class Http2Connection {
         stream.end(bytes.length === 0 ? undefined : bytes.subarray(sent));
       };
       send();
-    }).finally(() => {
-      if (--this.streams === 0) this.session.unref();
     });
   }
 }
 
-const http2Connections = new Map<string, Http2Connection | null>();
+const http2Connections = new Map<string, Http2Connection | null>(); // null => origin known not to speak HTTP/2
 
 async function sendRequest(
   url: string,
-  init: { method: string; headers: Record<string, string>; body?: string },
+  init: TransportInit,
   fetchImpl: FetchLike,
   http2Enabled: boolean,
 ): Promise<TransportResponse> {
-  let failedNegotiation: Http2Connection | undefined;
-  let origin: string | undefined;
-  if (http2Enabled) {
-    const http2 = await loadHttp2();
-    if (http2) {
-      const parsed = new URL(url);
-      origin = parsed.origin;
-      const { pathname, search } = parsed;
-      const cached = http2Connections.get(origin); // null => origin known not to speak HTTP/2
-      if (cached !== null) {
-        let connection = cached;
-        if (!connection || connection.closed) {
-          connection = new Http2Connection(http2, origin);
-          http2Connections.set(origin, connection);
-        }
-        try {
-          await connection.ready;
-        } catch {
-          // No request stream exists yet, so switching transport cannot replay
-          // an operation. Do not cache HTTP/1 until it returns a response.
-          failedNegotiation = connection;
-        }
-        if (!failedNegotiation) {
-          return connection.request(init.method, `${pathname}${search}`, init.headers, init.body);
-        }
-      }
+  const http2 = http2Enabled ? await loadHttp2() : null;
+  const target = http2 ? new URL(url) : undefined;
+  let connection = target && http2Connections.get(target.origin);
+  if (http2 && target && connection !== null) {
+    if (!connection?.usable) {
+      connection = new Http2Connection(http2, target.origin);
+      http2Connections.set(target.origin, connection);
     }
+    const answer = await connection.request(`${target.pathname}${target.search}`, init);
+    if (answer) return answer;
   }
-  const response = await fetchImpl(url, init as RequestInit);
-  if (origin && failedNegotiation && http2Connections.get(origin) === failedNegotiation) {
-    http2Connections.set(origin, null);
+  const response = await fetchImpl(url, init);
+  // Do not cache HTTP/1 until it returns a response.
+  if (target && connection && http2Connections.get(target.origin) === connection) {
+    http2Connections.set(target.origin, null);
   }
-  let text: string;
-  try {
-    text = await response.text();
-  } catch (error) {
-    if (RETRYABLE_HTTP.has(response.status)) {
-      return { status: response.status, ok: false, text: "" };
-    }
-    throw error;
-  }
-  return { status: response.status, ok: response.ok, text };
+  return { status: response.status, ok: response.ok, text: await response.text() };
 }

@@ -43,6 +43,49 @@ print(vm.sync("/tmp/hello.txt").decode())
 vm.delete()
 ```
 
+## Retries and time limits
+
+The SDK sends a request again only when that cannot do the work twice. Every
+`fork` carries an idempotency key, so a fork whose answer is lost still makes one
+VM. If it fails for good, `ArkerError.idempotency_key` is the key it sent: fork
+again with it to get the same VM. When a Dockerfile build fails, its VM
+is deleted, so that error has no key.
+
+`call_timeout` limits a whole call in seconds, with its retries and polling. A
+call that reaches it raises `ArkerError` with code `timeout`. Set it on `Arker()`,
+or on a copy for some calls:
+
+```python
+vm = arker.with_options(call_timeout=30, retry=False).fork(source_vm_name="ubuntu-coding")
+vm.with_options(call_timeout=600).run("make test")
+```
+
+An `ArkerError` that leaves a run behind names it, so you can see what became of it:
+
+```python
+try:
+    vm.run("make test")
+except ArkerError as error:
+    left = error.recovery and error.recovery.context
+    if left and left.run_id:
+        print(vm.get_run(left.run_id).state)
+```
+
+A run that starts and then fails can come back as a result instead: check `state` and
+`fail_reason`. A failed run keeps its idempotency key, so running the command again
+takes a new key. The SDK never does that for you, because only you know whether the
+command is safe to run twice.
+
+## Lists
+
+`list_vms()` and the other `list_` methods return one page. The `all_` methods
+walk every page:
+
+```python
+for vm in arker.all_vms(state="running"):
+    print(vm.id, vm.name)
+```
+
 ## Documentation and examples
 
 Read the [Arker documentation](https://arker.ai/docs) and browse the runnable [examples](../examples).
