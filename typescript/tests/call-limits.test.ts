@@ -92,6 +92,50 @@ test('a stopped Dockerfile build deletes its VM', async () => {
   assert.deepEqual(requests, ['POST /fork', 'POST /vms/vm_1/runs', 'DELETE /vms/vm_1']);
 });
 
+test('a stopped build waits until its VM is deleted', async () => {
+  let deleted = false;
+  const { arker } = client((request) => {
+    if (request.endsWith('/runs')) return silence();
+    if (request.startsWith('DELETE')) return after(60, {}).then((answer) => { deleted = true; return answer; });
+    return json({ vm_id: 'vm_1' });
+  });
+  await assert.rejects(arker.withOptions({ callTimeoutMs: 40 }).fork({ dockerfile: 'FROM base\nRUN make' }), { code: 'timeout' });
+  assert.equal(deleted, true);
+});
+
+test('a run stops waiting when its time is up, even if every poll fails', async (t) => {
+  const real = Date.now;
+  t.after(() => { Date.now = real; });
+  const { arker, requests } = client((request) => {
+    if (request.startsWith('POST')) return json({ ...COMPLETED, stdout: undefined, run_id: 'run_1', state: 'running' });
+    Date.now = () => real() + 3_600_000;
+    return json({ error: { code: 'unavailable', message: 'busy' } }, 503);
+  });
+  await assert.rejects(arker.vm('vm_1').run('true', { timeout: 1 }), { code: 'timeout', message: /getRun\("run_1"\)/ });
+  assert.ok(requests.length <= 5, `sent ${requests.length} requests`);
+});
+
+test('a cancelled terminal leaves no socket open', async () => {
+  for (const cancelled of ['before', 'while']) {
+    const controller = new AbortController();
+    let open = 0;
+    const { arker } = client(() => json({ session_id: 's_1', ticket: 't' }));
+    if (cancelled === 'before') controller.abort();
+    else setTimeout(() => controller.abort(), 20);
+    const connect = arker.withOptions({ signal: controller.signal }).vm('vm_1').connectPty({
+      sessionId: 's_1', useTicket: false,
+      webSocketFactory: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        open += 1;
+        return { close: () => { open -= 1; }, send() {}, addEventListener() {}, removeEventListener() {} } as never;
+      },
+    });
+    await assert.rejects(connect, { code: 'cancelled' });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(open, 0, cancelled);
+  }
+});
+
 test('a fetch without an answer times out and a read is sent again', async (t) => {
   const real = globalThis.setTimeout;
   t.after(() => { globalThis.setTimeout = real; });

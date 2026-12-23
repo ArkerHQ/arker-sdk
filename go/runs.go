@@ -165,7 +165,7 @@ func (v *VM) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 	var wire runWire
 	status, err := v.client.do(ctx, call{
 		method: http.MethodPost, path: v.path("/runs"), base: v.baseURL,
-		body: req, key: strings.TrimSpace(req.IdempotencyKey), out: &wire,
+		body: req, key: strings.TrimSpace(req.IdempotencyKey), out: &wire, queueing: req.QueueingTimeout,
 	})
 	if err != nil {
 		return nil, err
