@@ -105,11 +105,9 @@ func (b *build) apply(ctx context.Context, step dockerfile.Step) error {
 	case "FROM":
 		// Go where Docker starts a build: the image's own WORKDIR, where a VM
 		// starts too, or `/` for an image without one, where a VM starts at home.
-		result, err := b.vm.Run(ctx, RunRequest{Command: `[ "$PWD" != "$HOME" ] || cd /; pwd`, QueueingTimeout: b.queueing})
-		if err != nil {
-			return err
-		}
-		b.workdir = firstNonEmpty(result.Stdout, "/")
+		start, err := b.output(ctx, `[ "$PWD" != "$HOME" ] || cd /; pwd`)
+		b.workdir = firstNonEmpty(start, "/")
+		return err
 	case "RUN":
 		// In a shell of its own, so that a `cd` ends with the step.
 		if b.user == "" {
@@ -143,11 +141,16 @@ func (b *build) apply(ctx context.Context, step dockerfile.Step) error {
 	return nil // LABEL, EXPOSE, ENTRYPOINT and CMD do nothing on a VM
 }
 
-// run fails unless the command exits 0.
 func (b *build) run(ctx context.Context, command string) error {
+	_, err := b.output(ctx, command)
+	return err
+}
+
+// output is what a command prints. It fails unless the command exits 0.
+func (b *build) output(ctx context.Context, command string) (string, error) {
 	result, err := b.vm.Run(ctx, RunRequest{Command: command, QueueingTimeout: b.queueing})
 	if err != nil {
-		return err
+		return "", err
 	}
 	problem := "ended with no exit status"
 	if result.FailReason == "" {
@@ -155,14 +158,14 @@ func (b *build) run(ctx context.Context, command string) error {
 	}
 	if result.ExitCode != nil {
 		if *result.ExitCode == 0 {
-			return nil
+			return result.Stdout, nil
 		}
 		problem = fmt.Sprintf("failed with exit code %d", *result.ExitCode)
 	}
 	if output := firstNonEmpty(result.FailReason, result.Stderr, result.Stdout); output != "" {
 		problem += fmt.Sprintf(": %.400s", output)
 	}
-	return errors.New(problem)
+	return "", errors.New(problem)
 }
 
 // envValue is the shell word for an ENV or ARG value or a heredoc's content,
