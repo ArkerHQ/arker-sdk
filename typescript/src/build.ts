@@ -43,9 +43,11 @@ function find(source: string, root: string): { name: string; real: string }[] {
   };
   let matches = ["."];
   for (const segment of inside(source).split("/")) {
-    const pattern = new RegExp(`^${patternSource(segment)}$`);
+    // `[12]` and `[^1-9]` mean the same in a regular expression.
+    const parts = segment.split(/(\[[^\]]+\])/).map((part, i) => (i % 2 ? part : patternSource(part)));
+    const pattern = new RegExp(`^${parts.join("")}$`);
     matches = matches.flatMap((dir) => {
-      if (!/[*?]/.test(segment)) return [nodePath.join(dir, segment)];
+      if (!/[*?[]/.test(segment)) return [nodePath.join(dir, segment)];
       const path = nodePath.join(root, dir);
       if (!fs.existsSync(path) || !fs.statSync(path).isDirectory()) return [];
       // As in a shell, a wildcard does not match a leading dot: `COPY * /app`

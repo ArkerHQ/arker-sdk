@@ -384,6 +384,16 @@
       ]
     },
     {
+      "name": "COPY with [...], and [^...] for any other character",
+      "files": { "f1.txt": "1", "f2.txt": "2", "f3.txt": "3" },
+      "dockerfile": "FROM ubuntu\nCOPY f[12].txt /app\nCOPY f[^1-2].txt /app/\n",
+      "calls": [
+        ["write", "/app/f1.txt", "1"],
+        ["write", "/app/f2.txt", "2"],
+        ["write", "/app/f3.txt", "3"]
+      ]
+    },
+    {
       "name": "COPY of directories sends their contents, without what .dockerignore names",
       "files": { ".dockerignore": "*.env\nsrc/skip.js\n.git\n", ".git/config": "g", "a.env": "e", "src/a.js": "a", "src/skip.js": "s", "lib/b.js": "b" },
       "dockerfile": "FROM ubuntu\nCOPY src /app/src/\nWORKDIR /app\nCOPY src lib ./all\nCOPY a.env src/a.js /one.js\nCOPY . .\n",

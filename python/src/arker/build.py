@@ -50,7 +50,8 @@ def _find(source: str, root: str) -> list[tuple[str, str]]:
         return path
 
     inside(source)
-    matches = [match for match in sorted(glob.glob(source, root_dir=root)) if os.path.exists(os.path.join(root, match))]
+    names = sorted(glob.glob(source.replace("[^", "[!"), root_dir=root))
+    matches = [name for name in names if os.path.exists(os.path.join(root, name))]
     if not matches:
         raise BuildError(f"COPY {source}: no such file or directory in the build context")
     # A symlink can also lead out of the context.
