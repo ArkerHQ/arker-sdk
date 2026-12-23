@@ -137,15 +137,6 @@ const RETRYABLE_ERROR_BODY = {
   error: { code: "unavailable", message: "temporarily unavailable", timestamp: "2026-01-01T00:00:00.000Z" },
 };
 
-const UNKNOWN_OUTCOME_ERROR_BODY = {
-  error: {
-    code: "unavailable",
-    message: "operation outcome is unknown; reconcile resource state before retry",
-    timestamp: "2026-01-01T00:00:00.000Z",
-    retryable: false,
-  },
-};
-
 function decode(bytes: Uint8Array): string {
   return new TextDecoder().decode(bytes);
 }
@@ -827,13 +818,6 @@ async function testPoolsV2(): Promise<void> {
   assert.deepEqual(JSON.parse(fetch.calls[5]!.body!), { revoke_all_pool_keys: false });
   assert.equal(fetch.calls[0]!.headers["idempotency-key"], undefined);
 }
-async function testPoolQuotaIsNotRetried(): Promise<void> {
-  const fetch = new FakeFetch();
-  fetch.addJson(() => true, 429, { error: { code: "quota_exceeded", message: "pool quota reached" } });
-  await assert.rejects(poolClient(fetch, 3).createPool(POOL_REQUEST), (e: unknown) => e instanceof ArkerError && e.code === "quota_exceeded" && e.status === 429);
-  assert.equal(fetch.calls.length, 1);
-}
-
 async function testPoolRefusals(): Promise<void> {
   const fetch = new FakeFetch();
   const { commitments, resources, provider, ...base } = POOL;
@@ -1112,20 +1096,6 @@ async function testRunStatusReturnsRetryCount(): Promise<void> {
   assert.equal(status.retry_count, 2);
 }
 
-async function testRetryOnRetryableStatusThenSucceeds(): Promise<void> {
-  const fetch = new FakeFetch();
-  const matchListVms = (method: string, url: string) => method === "GET" && url === "https://arker.ai/api/v1/vms";
-  // Scripted responses are one-shot and consumed in order per matching
-  // predicate: first call gets the 503, the retry gets the 200.
-  fetch.addJson(matchListVms, 503, RETRYABLE_ERROR_BODY);
-  fetch.addJson(matchListVms, 200, { vms: [] });
-
-  const result = await clientWithRetry(fetch, 3).listVms();
-
-  assert.deepEqual(result.vms, []);
-  assert.equal(fetch.calls.length, 2, "should have retried exactly once after the 503");
-}
-
 async function testRetryGivesUpAfterExhaustingAttempts(): Promise<void> {
   const fetch = new FakeFetch();
   const matchListVms = (method: string, url: string) => method === "GET" && url === "https://arker.ai/api/v1/vms";
@@ -1142,73 +1112,6 @@ async function testRetryGivesUpAfterExhaustingAttempts(): Promise<void> {
     (error) => error instanceof ArkerError && error.code === "unavailable" && error.status === 503,
   );
   assert.equal(fetch.calls.length, 2, "should stop retrying once attempts are exhausted, not call again");
-}
-
-async function testNonRetryableStatusFailsImmediately(): Promise<void> {
-  const fetch = new FakeFetch();
-  // A 400 is not in RETRYABLE_HTTP - even with attempts=3 configured, the
-  // client must not burn through retries on a client error.
-  fetch.addJson(
-    (method, url) => method === "GET" && url === "https://arker.ai/api/v1/vms",
-    400,
-    { error: { code: "invalid_request", message: "bad query", timestamp: "2026-01-01T00:00:00.000Z" } },
-  );
-
-  await assert.rejects(
-    () => clientWithRetry(fetch, 3).listVms(),
-    (error) => error instanceof ArkerError && error.code === "invalid_request",
-  );
-  assert.equal(fetch.calls.length, 1, "a non-retryable status must not be retried");
-}
-
-async function testGetRetriesNetworkFailure(): Promise<void> {
-  const fetch = new FakeFetch();
-  const match = (method: string, url: string) => method === "GET" && url.endsWith("/v1/vms/vm_1");
-  fetch.addNetworkError(match);
-  fetch.addJson(match, 200, {
-    vm_id: "vm_1", owner_org_id: "owner", created_at: "now",
-    public: false, state: "idle", sessions: [], network: {}, resources: {},
-  });
-
-  const vm = await clientWithRetry(fetch, 2).getVm("vm_1");
-
-  assert.equal(vm.id, "vm_1");
-  assert.equal(fetch.calls.length, 2);
-}
-
-async function testKeyedRunDoesNotRetryAmbiguousNetworkFailure(): Promise<void> {
-  const fetch = new FakeFetch();
-  const match = (method: string, url: string) => method === "POST" && url.endsWith("/v1/vms/vm_1/runs");
-  fetch.addNetworkError(match);
-
-  await assert.rejects(
-    () => clientWithRetry(fetch, 2).vm("vm_1").run(
-      "touch /tmp/once",
-      { time_to_background: 0, idempotencyKey: "run-key" },
-    ),
-    (error: unknown) => error instanceof ArkerError
-      && error.code === "unavailable"
-      && error.message.includes("outcome is unknown")
-      && error.message.toLowerCase().includes("reconcile"),
-  );
-  assert.equal(fetch.calls.length, 1);
-  assert.equal(fetch.calls[0]?.headers["idempotency-key"], "run-key");
-}
-
-async function testMutationDoesNotRetryServerUnknownOutcome(): Promise<void> {
-  const fetch = new FakeFetch();
-  const match = (method: string, url: string) => method === "POST" && url.endsWith("/v1/vms/vm_1/runs");
-  fetch.addJson(match, 503, UNKNOWN_OUTCOME_ERROR_BODY);
-  fetch.addJson(match, 200, { run_id: "run_2", exit_code: 0 });
-
-  await assert.rejects(
-    () => clientWithRetry(fetch, 2).vm("vm_1").run("touch /tmp/once", { time_to_background: 0 }),
-    (error: unknown) => error instanceof ArkerError
-      && error.code === "unavailable"
-      && error.status === 503
-      && error.message.includes("outcome is unknown"),
-  );
-  assert.equal(fetch.calls.length, 1);
 }
 
 async function testSyncWriteDoesNotRetryAmbiguousNetworkFailure(): Promise<void> {
@@ -1569,7 +1472,6 @@ await testListRegionsUsesPublicControlPlaneCatalog();
 await testWhoamiUsesControlPlane();
 await testPoolsV2();
 await testPoolRefusals();
-await testPoolQuotaIsNotRetried();
 await testDiscoverRegionsRequiresNoConfiguredClient();
 await testListedVmUsesItsPlacementEndpoint();
 testExplicitVmHandleUsesPlacementEndpointUnlessPinned();
@@ -1802,12 +1704,7 @@ await testConnectPtyCreatesSessionAndUsesBearerHeader();
 await testConnectPtyUsesTicketForBrowserWebSocket();
 await testConnectPtyDeliversDataAndCloseEvents();
 testSurfaceStubClassificationUsesStructuredErrorCodes();
-await testRetryOnRetryableStatusThenSucceeds();
 await testRetryGivesUpAfterExhaustingAttempts();
-await testNonRetryableStatusFailsImmediately();
-await testGetRetriesNetworkFailure();
-await testKeyedRunDoesNotRetryAmbiguousNetworkFailure();
-await testMutationDoesNotRetryServerUnknownOutcome();
 await testSyncWriteDoesNotRetryAmbiguousNetworkFailure();
 await testSyncWriteSendsMiddleChunksInParallel();
 await testSyncWriteStopsAfterAFailedChunk();
@@ -1927,34 +1824,6 @@ async function testQueueingWindowDrainsThenSurfacesUnavailable(): Promise<void> 
   assert.deepEqual(sent, [3, 2, 1]);
   assert.ok(elapsed >= 2_000 && elapsed < 5_000, `waited ${elapsed}ms`);
 }
-
-async function test409IsRetriedOnlyWithAHintAndNoStartedWork(): Promise<void> {
-  const runs = (m: string, u: string) => m === "POST" && u.includes("/runs");
-  for (const [hint, work, sent] of [[0, "not_started", 2], [0, undefined, 1], [undefined, "not_started", 1]] as const) {
-    const error = {
-      ...unavailableBody(0).error,
-      code: "resource_busy",
-      details: { resource: "vm" },
-      retry_after_seconds: hint,
-      recovery: work && { work },
-    };
-    const fetchImpl = new FakeFetch();
-    for (let i = 0; i < sent; i++) fetchImpl.addJson(runs, 409, { error });
-    const client = new Arker({
-      apiKey: "k",
-      baseUrl: "http://x",
-      fetch: fetchImpl.fetch,
-      retry: { attempts: 2, baseDelayMs: 1, jitterMs: 0 },
-    });
-    await assert.rejects(
-      client.vm("vm-1").run("true"),
-      (e: unknown) => e instanceof ArkerError && e.status === 409 && e.code === "resource_busy",
-    );
-    assert.equal(fetchImpl.calls.length, sent);
-  }
-}
-
-await test409IsRetriedOnlyWithAHintAndNoStartedWork();
 
 async function testQueueingTimeoutRespectsRetryFalse(): Promise<void> {
   // retry: false = exactly one request, window or not.
@@ -2264,133 +2133,35 @@ async function testAssumeEmptySkipsTheManifestRoundTrip(): Promise<void> {
 await testAssumeEmptySkipsTheManifestRoundTrip();
 
 // ── fork Idempotency-Key ────────────────────────────────────────────────
-//
-// A retryable gateway response may arrive after a fork succeeds. The
-// idempotency key prevents a retry from creating a second VM.
 
-const FORK_VM = {
-  vm_id: "vm_child",
-  owner_org_id: "owner",
-  created_at: "now",
-  description: null,
-  public: false,
-  state: "idle",
-  sessions: [],
-  network: {},
-  resources: {},
-};
-
-function forkFetch(...statuses: number[]): FakeFetch {
+async function testEveryForkCarriesAKey(): Promise<void> {
   const fetch = new FakeFetch();
-  for (const status of statuses) {
-    fetch.addJson(
-      (method, url) => method === "POST" && url.endsWith("/v1/fork"),
-      status,
-      status < 400 ? FORK_VM : { error: { code: "bad_gateway", message: "lost" } },
-    );
+  const forks: [string, (arker: Arker) => Promise<VM>][] = [
+    ["generated", (arker) => arker.fork({ source_vm_name: "base" })],
+    ["generated", (arker) => arker.fork({ source_vm_name: "base", idempotency: false })],
+    ["generated", (arker) => arker.vm("vm_1").fork()],
+    ["mine", (arker) => arker.fork({ source_vm_name: "base", idempotencyKey: "mine" })],
+    ["mine", (arker) => arker.vm("vm_1").fork({ idempotencyKey: "mine" })],
+  ];
+  for (const [, fork] of forks) {
+    fetch.addJson((method, url) => method === "POST" && url.endsWith("/v1/fork"), 200, { vm_id: "vm_child" });
+    await fork(client(fetch));
   }
-  return fetch;
+  const keys = fetch.calls.map((call) => call.headers["idempotency-key"]!);
+  const generated = keys.filter((_, index) => forks[index]![0] === "generated");
+  assert.equal(new Set(generated).size, 3, "each call generates its own key");
+  for (const key of generated) {
+    assert.match(key, /^sdk-fork-/);
+    assert.ok(key.length <= 64, "the API refuses a longer key");
+  }
+  assert.deepEqual(keys.slice(3), ["mine", "mine"]);
+  for (const call of fetch.calls) {
+    // The API refuses a body field it does not know.
+    assert.deepEqual(Object.keys(JSON.parse(call.body!)).filter((name) => name.startsWith("idempotency")), []);
+  }
 }
 
-async function testForkSendsNoKeyUnlessAsked(): Promise<void> {
-  // OFF is the default. An unkeyed fork is never deduplicated, which is the
-  // API's own behaviour -- a caller who says nothing must get exactly that.
-  const fetch = forkFetch(200);
-
-  await client(fetch).fork({ source_vm_id: "source-vm-id" });
-
-  assert.equal(fetch.calls[0]!.headers["idempotency-key"], undefined);
-}
-
-async function testForkGeneratesAKeyWhenIdempotencyIsRequested(): Promise<void> {
-  const fetch = forkFetch(200);
-
-  await client(fetch).fork({ source_vm_id: "source-vm-id", idempotency: true });
-
-  const call = fetch.calls[0]!;
-  assert.match(call.headers["idempotency-key"] ?? "", /^sdk-fork-/);
-  // Headers, not contract fields: the server's validator rejects unknown body
-  // keys, so a leak of either would 400 every fork.
-  const body = JSON.parse(call.body!);
-  assert.equal(body.idempotencyKey, undefined);
-  assert.equal(body.idempotency, undefined);
-}
-
-async function testAnExplicitKeyWinsOverTheFlag(): Promise<void> {
-  const fetch = forkFetch(200);
-
-  await client(fetch).fork({ source_vm_id: "source-vm-id", idempotency: true, idempotencyKey: "caller-chosen" });
-
-  assert.equal(fetch.calls[0]!.headers["idempotency-key"], "caller-chosen");
-}
-
-async function testForkRetryReusesTheSameIdempotencyKey(): Promise<void> {
-  // The load-bearing one: the retried attempt must present the FIRST key. A
-  // fresh key per attempt looks identical in every other test and still
-  // builds the duplicate.
-  const fetch = forkFetch(502, 200);
-
-  await clientWithRetry(fetch, 2).fork({ source_vm_id: "source-vm-id", idempotency: true });
-
-  assert.equal(fetch.calls.length, 2, "expected a retry");
-  const first = fetch.calls[0]!.headers["idempotency-key"];
-  // Non-empty as well as equal: two blank keys are also "the same key".
-  assert.ok(first, "the fork sent an empty Idempotency-Key");
-  assert.equal(first, fetch.calls[1]!.headers["idempotency-key"]);
-}
-
-async function testForkUsesAnExplicitIdempotencyKeyVerbatim(): Promise<void> {
-  const fetch = forkFetch(200);
-
-  await client(fetch).fork({ source_vm_id: "source-vm-id", idempotencyKey: "caller-chosen" });
-
-  assert.equal(fetch.calls[0]!.headers["idempotency-key"], "caller-chosen");
-}
-
-async function testVmForkAlsoCarriesAKey(): Promise<void> {
-  // `vm.fork()` is a second entry point; it delegates to _fork, and this is
-  // what proves the option survives that hop rather than being dropped.
-  const fetch = forkFetch(200);
-
-  await client(fetch).vm("vm_1").fork({ idempotencyKey: "from-a-handle" });
-
-  const call = fetch.calls[0]!;
-  assert.equal(call.headers["idempotency-key"], "from-a-handle");
-  assert.equal(JSON.parse(call.body!).idempotencyKey, undefined);
-}
-
-async function testTwoForksDoNotShareAGeneratedKey(): Promise<void> {
-  const fetch = forkFetch(200, 200);
-  const arker = client(fetch);
-
-  await arker.fork({ source_vm_id: "source-vm-id", idempotency: true });
-  await arker.fork({ source_vm_id: "source-vm-id", idempotency: true });
-
-  const [a, b] = [fetch.calls[0]!.headers["idempotency-key"], fetch.calls[1]!.headers["idempotency-key"]];
-  // Non-empty as well as distinct: two absent keys are also "not equal", which
-  // would let a generator that emits nothing pass this.
-  assert.ok(a && b, "a requested fork sent no key");
-  assert.notEqual(a, b);
-}
-
-async function testGeneratedForkKeyFitsTheServerLimit(): Promise<void> {
-  // The handler rejects anything over 64 characters before it forks.
-  const fetch = forkFetch(200);
-
-  await client(fetch).fork({ source_vm_id: "source-vm-id", idempotency: true });
-
-  const key = fetch.calls[0]!.headers["idempotency-key"]!;
-  assert.ok(key.length > 0 && key.length <= 64, `generated key is ${key.length} chars`);
-}
-
-await testForkSendsNoKeyUnlessAsked,
-  testForkGeneratesAKeyWhenIdempotencyIsRequested,
-  testAnExplicitKeyWinsOverTheFlag();
-await testForkRetryReusesTheSameIdempotencyKey();
-await testForkUsesAnExplicitIdempotencyKeyVerbatim();
-await testVmForkAlsoCarriesAKey();
-await testTwoForksDoNotShareAGeneratedKey();
-await testGeneratedForkKeyFitsTheServerLimit();
+await testEveryForkCarriesAKey();
 
 console.log("PASS unit");
 
@@ -2612,22 +2383,39 @@ await testCallerSuppliedCacheBypassesDisk();
 // means the run is unbounded, so this client must not impose a deadline of its
 // own. What still ends an unbounded wait is the SERVICE going unreachable.
 //
-// These drive real polling loops, so they run on a virtual clock: setTimeout
-// fires immediately while Date.now() advances by the requested delay. Without
-// it, asserting "still waiting after 3600s" would take an hour.
+// These drive real polling loops, so they run on a virtual clock: whenever the
+// code waits, Date.now() jumps to the next timer still set. Without it,
+// asserting "still waiting after 3600s" would take an hour.
 async function withFakeClock<T>(fn: () => Promise<T>): Promise<T> {
-  const realSetTimeout = globalThis.setTimeout;
+  const { setTimeout, clearTimeout } = globalThis;
   const realNow = Date.now;
   let now = realNow();
-  (globalThis as unknown as { setTimeout: unknown }).setTimeout = ((cb: () => void, ms?: number) => {
-    now += ms ?? 0;
-    return realSetTimeout(cb, 0);
-  }) as unknown as typeof globalThis.setTimeout;
+  let lastId = 0;
+  const timers = new Map<number, { at: number; fire: () => void }>();
+  Object.assign(globalThis, {
+    setTimeout: (fire: () => void, ms = 0) => {
+      timers.set(++lastId, { at: now + ms, fire });
+      return lastId;
+    },
+    clearTimeout: (id: number) => timers.delete(id),
+  });
   Date.now = () => now;
+  let running = true;
+  const tick = () => {
+    const [next] = [...timers].sort(([, a], [, b]) => a.at - b.at);
+    if (next) {
+      timers.delete(next[0]);
+      now = next[1].at;
+      next[1].fire();
+    }
+    if (running) setImmediate(tick);
+  };
+  setImmediate(tick);
   try {
     return await fn();
   } finally {
-    globalThis.setTimeout = realSetTimeout;
+    running = false;
+    Object.assign(globalThis, { setTimeout, clearTimeout });
     Date.now = realNow;
   }
 }

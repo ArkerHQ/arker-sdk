@@ -78,12 +78,6 @@ async function withCapturedServer(
   }, async (baseUrl) => fn(baseUrl, requests), options);
 }
 
-function assertNoForkKeys(requests: CapturedRequest[]): void {
-  for (const [index, { idempotencyKey }] of requests.entries()) {
-    assert.equal(idempotencyKey, undefined, `request ${index} sent an unrequested Idempotency-Key`);
-  }
-}
-
 /// The captured requests with the key field dropped, so the rest can be
 /// compared against a literal.
 function requestsWithoutKeys(requests: CapturedRequest[]): CapturedRequest[] {
@@ -389,7 +383,6 @@ async function testForkOmitsRetiredGpuResourceKeys(): Promise<void> {
       ]);
 
       assert.equal(result.code, 0, result.stderr);
-      assertNoForkKeys(requests);
       assert.deepEqual(requestsWithoutKeys(requests), [{
         method: "POST",
         url: "/api/v1/fork",
@@ -434,7 +427,6 @@ async function testForkForwardsImageOptionsAndRedactsSecrets(): Promise<void> {
           "--policies-file", policiesFile,
         ]);
         assert.equal(result.code, 0, result.stderr);
-        assertNoForkKeys(requests);
         assert.deepEqual(requestsWithoutKeys(requests), [{
           method: "POST",
           url: "/api/v1/fork",
@@ -487,7 +479,6 @@ async function testForkUsesDockerfileAndContext(): Promise<void> {
       async (baseUrl, requests) => {
         const result = await runCli(baseUrl, ["fork", "--dockerfile", dockerfile, "--context", dir]);
         assert.equal(result.code, 0, result.stderr);
-        assertNoForkKeys(requests);
         assert.deepEqual(requestsWithoutKeys(requests), [{
           method: "POST",
           url: "/api/v1/fork",

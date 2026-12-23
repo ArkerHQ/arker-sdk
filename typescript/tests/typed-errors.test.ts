@@ -72,3 +72,17 @@ test('per-file sync failures retain recovery handles', async () => {
     return true;
   });
 });
+
+test('a run with an unreadable answer reports its key', async () => {
+  const client = new Arker({apiKey: 'k', baseUrl: 'https://test.invalid',
+    fetch: (async () => Response.json({})) as typeof fetch});
+  await assert.rejects(client.vm('vm').run('true', {idempotencyKey: 'run-1'}), {code: 'internal', idempotencyKey: 'run-1'});
+});
+
+test('a lost answer says to retry with the same key when there is one', async () => {
+  const client = new Arker({apiKey: 'k', baseUrl: 'https://test.invalid',
+    fetch: (() => Promise.reject(new TypeError('connection lost'))) as typeof fetch});
+  await assert.rejects(client.vm('vm').run('true', {idempotencyKey: 'run-1'}), /outcome is unknown.*same idempotency key/);
+  await assert.rejects(client.vm('vm').run('true'), (error: unknown) =>
+    error instanceof ArkerError && /outcome is unknown.*Reconcile/.test(error.message) && error.idempotencyKey === undefined);
+});
