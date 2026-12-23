@@ -1,0 +1,35 @@
+# Generated from openapi.json by scripts/generate-openapi. Do not edit.
+from __future__ import annotations
+
+import urllib.parse
+from collections.abc import Callable, Iterator, Sequence
+from typing import Any, Literal
+
+from .api_models import *  # noqa: F403
+
+
+def _segment(value: str) -> str:
+    return urllib.parse.quote(value, safe="")
+
+
+def _pages(fetch: Callable[..., Any], rows: str, *, cursor: str | None, **options: Any) -> Iterator[Any]:
+    while True:
+        page = fetch(cursor=cursor, **options)
+        yield from getattr(page, rows)
+        if not page.next_cursor or page.next_cursor == cursor:
+            return
+        cursor = page.next_cursor
+
+
+class ClientMethods:
+    def _call(self, returns: Any, method: str, path: str, **request: Any) -> Any:
+        raise NotImplementedError
+{{#apiInfo}}{{#apis}}{{#operations}}{{#operation}}{{#vendorExtensions.x-python-client}}{{>python_method}}{{/vendorExtensions.x-python-client}}{{/operation}}{{/operations}}{{/apis}}{{/apiInfo}}
+
+
+class VmMethods:
+    id: str
+
+    def _call(self, returns: Any, method: str, path: str, **request: Any) -> Any:
+        raise NotImplementedError
+{{#apiInfo}}{{#apis}}{{#operations}}{{#operation}}{{#vendorExtensions.x-python-vm}}{{>python_method}}{{/vendorExtensions.x-python-vm}}{{/operation}}{{/operations}}{{/apis}}{{/apiInfo}}

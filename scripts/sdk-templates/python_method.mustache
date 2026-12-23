@@ -1,0 +1,11 @@
+
+
+    def {{name}}({{{signature}}}) -> {{{returns}}}:
+        """{{{doc}}}"""
+        return {{{call}}}
+{{#pages}}
+
+    def {{name}}({{{signature}}}) -> Iterator[{{{item}}}]:
+        """Walk every page of the listing above, from ``cursor`` on."""
+        return {{{walk}}}
+{{/pages}}

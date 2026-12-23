@@ -1,0 +1,40 @@
+// Generated from openapi.json by scripts/generate-openapi. Do not edit.
+import type { components, operations } from "./api-types.js";
+
+type Schemas = components["schemas"];
+type Query<Name extends keyof operations> = NonNullable<operations[Name]["parameters"]["query"]>;
+
+export interface CallOptions {
+  query?: Record<string, unknown>;
+  body?: unknown;
+  /** Sent to the control plane, not to the client's region. */
+  control?: boolean;
+}
+
+const segment = encodeURIComponent;
+
+async function* pages<Options extends { cursor?: string }, Page extends { next_cursor?: string | null }, Row>(
+  opts: Options, fetch: (opts: Options) => Promise<Page>, rows: (page: Page) => Row[],
+): AsyncGenerator<Row, void, undefined> {
+  let cursor = opts.cursor;
+  while (true) {
+    const page = await fetch({ ...opts, cursor });
+    yield* rows(page);
+    if (!page.next_cursor || page.next_cursor === cursor) return;
+    cursor = page.next_cursor;
+  }
+}
+{{#apiInfo}}{{#apis}}{{#operations}}{{#operation}}{{#vendorExtensions.x-typescript-client}}{{>typescript_options}}{{/vendorExtensions.x-typescript-client}}{{#vendorExtensions.x-typescript-vm}}{{>typescript_options}}{{/vendorExtensions.x-typescript-vm}}{{/operation}}{{/operations}}{{/apis}}{{/apiInfo}}
+
+export abstract class ClientMethods {
+  /** @internal */
+  abstract _call<T>(method: string, path: string, options?: CallOptions): Promise<T>;
+{{#apiInfo}}{{#apis}}{{#operations}}{{#operation}}{{#vendorExtensions.x-typescript-client}}{{>typescript_method}}{{/vendorExtensions.x-typescript-client}}{{/operation}}{{/operations}}{{/apis}}{{/apiInfo}}
+}
+
+export abstract class VmMethods {
+  abstract readonly id: string;
+  /** @internal */
+  abstract _call<T>(method: string, path: string, options?: CallOptions): Promise<T>;
+{{#apiInfo}}{{#apis}}{{#operations}}{{#operation}}{{#vendorExtensions.x-typescript-vm}}{{>typescript_method}}{{/vendorExtensions.x-typescript-vm}}{{/operation}}{{/operations}}{{/apis}}{{/apiInfo}}
+}
