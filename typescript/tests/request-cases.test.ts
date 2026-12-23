@@ -179,7 +179,7 @@ for (const wanted of waits.cases) {
   test(`a call waits as long as in every SDK: ${wanted.name}`, async () => {
     const { at, queueing } = await timesOf(wanted);
     const want = [...wanted.sent_at, wanted.ends_at];
-    assert.deepEqual([at.length, queueing], [want.length, wanted.queueing_sent ?? []], String(at));
+    assert.deepEqual([at.length, at[0], queueing], [want.length, want[0], wanted.queueing_sent ?? []], String(at));
     for (let i = 1; i < at.length; i++) {
       const longer = at[i]! - at[i - 1]! - (want[i]! - want[i - 1]!);
       assert.ok(longer >= 0 && longer <= waits.jitter_ms, `sent at ${at}, want ${want} and up to ${waits.jitter_ms} ms more for each wait`);

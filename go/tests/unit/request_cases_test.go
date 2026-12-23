@@ -307,8 +307,14 @@ func (tc waitCase) waits(t *testing.T, answers map[string]answer) (sentAt []floa
 		t.Fatalf("no call named %q", tc.Call)
 	}
 	var got *arker.Error
-	// A request without an answer ends in the error of net/http, which has no code.
-	if (err != nil) != (tc.Error != "") || errors.As(err, &got) && got.Code != tc.Error {
+	code := ""
+	if errors.As(err, &got) {
+		code = got.Code
+	} else if errors.Is(err, context.DeadlineExceeded) {
+		// Go gives a request without an answer the error of net/http.
+		code = "unavailable"
+	}
+	if code != tc.Error {
 		t.Errorf("ended with %v, want %q", err, tc.Error)
 	}
 	if tc.Recovery != nil && !reflect.DeepEqual(got.Recovery, tc.Recovery) {
@@ -323,7 +329,7 @@ func TestCallsWaitAsLongAsInEverySDK(t *testing.T) {
 		t.Run(tc.Name, func(t *testing.T) {
 			got, queueing := tc.waits(t, shared.Answers)
 			want := append(slices.Clone(tc.SentAt), tc.EndsAt)
-			if len(got) != len(want) || !slices.Equal(queueing, tc.QueueingSent) {
+			if len(got) != len(want) || got[0] != want[0] || !slices.Equal(queueing, tc.QueueingSent) {
 				t.Fatalf("sent at %v with %v s to queue\nwant    %v with %v", got, queueing, want, tc.QueueingSent)
 			}
 			for i := 1; i < len(got); i++ {

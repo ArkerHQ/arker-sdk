@@ -222,7 +222,7 @@ def waits(case: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> tuple[list[f
 def test_calls_wait_as_long_as_in_every_sdk(case: dict[str, Any], monkeypatch) -> None:
     got, queueing = waits(case, monkeypatch)
     want = [*case["sent_at"], case["ends_at"]]
-    assert (len(got), queueing) == (len(want), case.get("queueing_sent", [])), got
+    assert (len(got), got[0], queueing) == (len(want), want[0], case.get("queueing_sent", [])), got
     longer = [(b - a) - (d - c) for a, b, c, d in zip(got, got[1:], want, want[1:], strict=False)]
     assert all(-0.001 <= more <= REQUEST_CASES["waits"]["jitter_ms"] + 0.001 for more in longer), got
 
