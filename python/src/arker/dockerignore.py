@@ -20,7 +20,7 @@ _WILDCARDS = {r"\*\*/": "(?:.*/)?", r"\*\*": ".*", r"\*": "[^/]*", r"\?": "[^/]"
 def load_dockerignore(context_root: str) -> Callable[[str], bool]:
     """Read `<context_root>/.dockerignore` into a test of a context-relative path."""
     try:
-        with open(os.path.join(context_root, ".dockerignore"), encoding="utf-8") as handle:
+        with open(os.path.join(context_root, ".dockerignore"), encoding="utf-8", errors="replace") as handle:
             lines = [line.strip() for line in handle]
     except FileNotFoundError:
         lines = []

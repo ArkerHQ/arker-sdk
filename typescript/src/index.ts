@@ -833,7 +833,11 @@ export class Arker extends ClientMethods {
     if (!fs.existsSync(contextRoot) || !fs.statSync(contextRoot).isDirectory()) {
       throw new ArkerError("bad_request", `fork: context is not a directory: ${contextRoot}`, 400);
     }
-    loadDockerignore(contextRoot); // one that cannot be read must not cost a VM
+    try {
+      loadDockerignore(contextRoot); // one that cannot be read must not cost a VM
+    } catch (cause) {
+      throw new ArkerError("bad_request", `fork: cannot read .dockerignore: ${String(cause)}`, 400, undefined, undefined, { cause });
+    }
 
     const client = this._forCall();
     const vm = await client._fork(

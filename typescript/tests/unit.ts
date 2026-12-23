@@ -2731,7 +2731,9 @@ async function testADockerfileForkThatCannotStartMakesNoVm(): Promise<void> {
   const dir = fs.mkdtempSync(nodePath.join(os.tmpdir(), "arker-ignore-"));
   try {
     fs.mkdirSync(nodePath.join(dir, ".dockerignore"));
-    await assert.rejects(() => client(fetch).fork({ dockerfile: "FROM ubuntu\n", context: dir }));
+    await assert.rejects(() => client(fetch).fork({ dockerfile: "FROM ubuntu\n", context: dir }), {
+      code: "bad_request", message: /cannot read \.dockerignore/,
+    });
   } finally {
     fs.rmSync(dir, { recursive: true });
   }
