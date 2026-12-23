@@ -8,14 +8,17 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 // ReadFile reads a file out of this VM.
@@ -47,7 +50,12 @@ func (v *VM) ReadFile(ctx context.Context, path string) ([]byte, error) {
 	}
 	resp, err := v.client.http.Do(req)
 	if err != nil {
-		return nil, err
+		// The signed URL in the *url.Error is a credential.
+		var failed *url.Error
+		if errors.As(err, &failed) {
+			err = failed.Err
+		}
+		return nil, fmt.Errorf("arker: download %s: %w", path, err)
 	}
 	status, raw, err := drain(resp)
 	if err != nil {
@@ -115,7 +123,7 @@ func (v *VM) writeChunk(ctx context.Context, entry map[string]any) (complete boo
 		}
 		failure := result.Error.decode(http.StatusOK)
 		again := failure.Code == "unavailable" && (failure.work == "" || failure.work == "not_started")
-		if !again || attempt+1 >= v.client.retry.Attempts || !v.client.backoff(ctx, attempt, failure) {
+		if !again || !v.client.backoff(ctx, attempt, failure, time.Time{}) {
 			return false, failure
 		}
 	}

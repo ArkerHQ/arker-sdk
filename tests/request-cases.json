@@ -1,5 +1,5 @@
 {
-  "description": "When an SDK sends a request again. Every SDK's unit tests run every case: the API gives `answer` once and then succeeds, and `requests` is how many requests each kind of call makes. A read or a fork can always be repeated, because the fork's idempotency key returns the VM it already made. Any other call is repeated only when the API says the work did not start, or when the caller gave it a key and the API does not say the work may have started.",
+  "description": "When an SDK sends a request again. Every SDK's unit tests run every case: the API gives `answer` once and then succeeds, and `requests` is how many requests each kind of call makes. A read or a fork can always be repeated, because the fork's idempotency key returns the VM it already made. Any other call is repeated only after an error answer from the API: one that says the work did not start, or, when the caller gave the call a key, one that does not say the work may have started. If no complete answer arrives, it is not repeated, even with a key.",
   "cases": [
     {
       "name": "the connection drops",
