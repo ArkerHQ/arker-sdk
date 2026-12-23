@@ -14,9 +14,11 @@ MANAGED_PATHS = (
     Path("openapi.json"),
     Path("typescript/src/generated/api-types.ts"),
     Path("python/src/arker/generated/api_models.py"),
+    Path("go/generated.go"),
 )
 TYPESCRIPT_PATH = MANAGED_PATHS[1]
 PYTHON_PATH = MANAGED_PATHS[2]
+GO_PATH = MANAGED_PATHS[3]
 
 
 def run(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -29,7 +31,7 @@ def run(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     )
 
 
-def test_generation_is_deterministic_for_both_languages() -> None:
+def test_generation_is_deterministic_for_every_language() -> None:
     with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
         for output in (first, second):
             run(
@@ -40,7 +42,7 @@ def test_generation_is_deterministic_for_both_languages() -> None:
                 output,
             )
 
-        for relative_path in (TYPESCRIPT_PATH, PYTHON_PATH):
+        for relative_path in (TYPESCRIPT_PATH, PYTHON_PATH, GO_PATH):
             first_bytes = (Path(first) / relative_path).read_bytes()
             second_bytes = (Path(second) / relative_path).read_bytes()
             assert first_bytes == second_bytes
@@ -332,7 +334,7 @@ FAST_TESTS = (
 )
 
 ALL_TESTS = (
-    test_generation_is_deterministic_for_both_languages,
+    test_generation_is_deterministic_for_every_language,
     *FAST_TESTS,
     test_sync_from_local_contract_regenerates_all_managed_files,
     test_sync_requires_an_explicit_local_contract,
