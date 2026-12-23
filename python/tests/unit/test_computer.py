@@ -5,7 +5,6 @@ import contextlib
 import hashlib
 import json
 import re
-import time
 import urllib.parse
 from contextlib import contextmanager
 from pathlib import Path
@@ -1457,35 +1456,6 @@ def test_canonical_error_response_parses() -> None:
     assert caught.value.status == 503
 
 
-def test_retry_on_503_then_success(monkeypatch) -> None:
-    monkeypatch.setattr(sdk.time, "sleep", lambda *_: None)
-    t = FakeTransport()
-    predicate = lambda method, url: method == "POST" and url.endswith("/sync")
-    t.add_raw(predicate, 503, b"service unavailable")
-    t.add_json(
-        predicate,
-        200,
-        {
-            "ok": True,
-            "op": "read",
-            "path": "/home/user/x",
-            "size": 2,
-            "content": "ok",
-            "encoding": "utf-8",
-        },
-    )
-
-    with use_transport(t):
-        assert (
-            sdk.Arker(api_key="k", base_url="https://test.invalid/api", retry={"attempts": 2})
-            .vm("vm")
-            .sync("/home/user/x")
-            == b"ok"
-        )
-
-    assert len(t.calls) == 2
-
-
 def test_sync_write_does_not_retry_an_ambiguous_network_failure() -> None:
     t = FakeTransport()
     predicate = lambda method, url: method == "POST" and url.endswith("/sync")
@@ -1769,45 +1739,6 @@ def test_run_status_defaults_retry_count_when_missing() -> None:
         status = client().vm("vm_1").get_run("run_1")
 
     assert status.retry_count == 0
-
-
-def test_per_entry_unavailable_error_retries(monkeypatch) -> None:
-    monkeypatch.setattr(sdk.time, "sleep", lambda *_: None)
-    t = FakeTransport()
-    transient = {
-        "path": "/home/user/x",
-        "size": 5,
-        "complete": False,
-        "written": False,
-        "error": {"code": "unavailable", "message": "try later"},
-    }
-    predicate = lambda method, url: method == "POST" and url.endswith("/sync")
-    t.add_json(predicate, 200, {"ok": True, "op": "write", "results": [transient]})
-    t.add_json(
-        predicate,
-        200,
-        {
-            "ok": True,
-            "op": "write",
-            "results": [
-                {
-                    "path": "/home/user/x",
-                    "size": 5,
-                    "received_bytes": 5,
-                    "ranges": [{"start": 0, "end": 5}],
-                    "complete": True,
-                    "written": True,
-                }
-            ],
-        },
-    )
-
-    with use_transport(t):
-        sdk.Arker(api_key="k", base_url="https://test.invalid/api", retry={"attempts": 2}).vm("vm").sync(
-            "/home/user/x", b"hello"
-        )
-
-    assert len(t.calls) == 2
 
 
 def test_restart_posts_and_returns_none_on_no_content() -> None:
@@ -2360,24 +2291,6 @@ def test_fork_omits_disk_so_nodisk_sources_work() -> None:
     assert json.loads(t.calls[2]["body"])["disk"] is True
 
 
-def test_retry_delay_honours_server_retry_after() -> None:
-    # A hint beats backoff when the caller left max_delay_s at its default:
-    # the default exists to shape backoff, and capping the hint with it would
-    # neuter real capacity waits.
-    retry = sdk.RetryOptions(attempts=4, base_delay_s=0.2, jitter_s=0.0)
-    assert sdk._retry_delay(retry, 0, sdk._extract_error(_unavailable_body(30))) == 30.0
-
-    # Without a hint the existing backoff is untouched.
-    assert sdk._retry_delay(retry, 0) == pytest.approx(0.2)
-    assert sdk._retry_delay(retry, 2) == pytest.approx(0.8)
-    assert sdk._retry_delay(retry, 1, sdk.ArkerError("unavailable", "try later", 503)) == pytest.approx(0.4)
-
-    # An explicitly configured max_delay_s is the caller's latency budget, and
-    # it caps the hint too.
-    capped = sdk.RetryOptions(attempts=4, base_delay_s=0.2, max_delay_s=2.0, jitter_s=0.0)
-    assert sdk._retry_delay(capped, 0, sdk._extract_error(_unavailable_body(30))) == 2.0
-
-
 def test_wire_retry_after_rejects_what_the_decoder_lets_through() -> None:
     # The response decoder passes scalars through unchecked, so anything the
     # server sent lands here; a non-number must not reach the delay math.
@@ -2385,151 +2298,6 @@ def test_wire_retry_after_rejects_what_the_decoder_lets_through() -> None:
         assert sdk._wire_retry_after(bad) is None
     assert sdk._wire_retry_after(30) == 30.0
     assert sdk._wire_retry_after(0) == 0
-
-
-def test_retry_after_hint_drives_the_actual_sleep() -> None:
-    # The one test of the wiring: the request loop must hand the parsed error
-    # to the delay, or the hint silently never applies. Lower bound only.
-    t = FakeTransport()
-    predicate = lambda method, url: method == "POST" and url.endswith("/v1/fork")
-    t.add_json(
-        predicate,
-        503,
-        {
-            "error": {
-                "code": "unavailable",
-                "message": "cold",
-                "retry_after_seconds": 1,
-                "request_id": "req-test",
-                "request": {"kind": "unmatched", "method": "POST"},
-                "recovery": {"work": "not_started"},
-                "timestamp": "2026-01-01T00:00:00.000Z",
-            }
-        },
-    )
-    t.add_json(
-        predicate,
-        200,
-        {
-            "vm_id": "vm_child",
-            "owner_org_id": "owner",
-            "created_at": "now",
-            "description": None,
-            "public": False,
-            "state": "idle",
-            "sessions": [session()],
-            "network": {},
-            "resources": {},
-        },
-    )
-
-    started = time.monotonic()
-    with use_transport(t):
-        sdk.Arker(
-            api_key="ark_live_test",
-            base_url="https://test.invalid/api",
-            retry={"attempts": 2, "base_delay_s": 0.001, "jitter_s": 0.0},
-        ).fork(source_vm_name="source-vm")
-    assert time.monotonic() - started >= 0.95
-    assert len(t.calls) == 2
-
-
-def _unavailable_body(retry_after_s: float) -> dict[str, Any]:
-    return {
-        "error": {
-            "code": "unavailable",
-            "message": "at capacity",
-            "retry_after_seconds": retry_after_s,
-            "request_id": "req-test",
-            "request": {"kind": "unmatched", "method": "POST"},
-            "recovery": {"work": "not_started"},
-            "timestamp": "2026-01-01T00:00:00.000Z",
-        }
-    }
-
-
-def _completed_run_body() -> dict[str, Any]:
-    return {
-        "run_id": "run_q",
-        "state": "completed",
-        "exit_code": 0,
-        "stdout": "ok",
-        "stdout_encoding": "utf-8",
-        "stderr": "",
-        "stderr_encoding": "utf-8",
-    }
-
-
-def _queueing_client(**retry: Any) -> sdk.Arker:
-    return sdk.Arker(
-        api_key="ark_live_test",
-        base_url="https://test.invalid/api",
-        retry={"base_delay_s": 0.001, "jitter_s": 0.0, **retry},
-    )
-
-
-def test_queueing_timeout_retries_past_the_attempt_cap() -> None:
-    # The window is the budget: three failures exceed attempts=2, still succeeds.
-    t = FakeTransport()
-    predicate = lambda method, url: method == "POST" and url.endswith("/v1/vms/vm_1/runs")
-    for _ in range(3):
-        t.add_json(predicate, 503, _unavailable_body(0))
-    t.add_json(predicate, 200, _completed_run_body())
-
-    with use_transport(t):
-        result = _queueing_client(attempts=2).vm("vm_1").run("echo ok", queueing_timeout=30)
-    assert result.exit_code == 0
-    assert len(t.calls) == 4, "the window must outlast attempts=2"
-
-
-def test_queueing_window_drains_then_surfaces_unavailable() -> None:
-    # 3s window, 1s hints: bodies re-send the remaining window (3, 2, 1),
-    # then the error surfaces without sleeping past the deadline.
-    t = FakeTransport()
-    predicate = lambda method, url: method == "POST" and url.endswith("/v1/vms/vm_1/runs")
-    for _ in range(3):
-        t.add_json(predicate, 503, _unavailable_body(1))
-
-    started = time.monotonic()
-    with use_transport(t), pytest.raises(sdk.ArkerError) as error:
-        _queueing_client(attempts=4).vm("vm_1").run("true", queueing_timeout=3)
-    elapsed = time.monotonic() - started
-    assert error.value.code == "unavailable"
-    assert error.value.status == 503
-    assert [json.loads(c["body"])["queueing_timeout"] for c in t.calls] == [3, 2, 1]
-    assert 2.0 <= elapsed < 5.0, f"waited {elapsed}s"
-
-
-@pytest.mark.parametrize(
-    ("hint", "recovery", "sent"),
-    [(0, {"work": "not_started"}, 2), (None, {"work": "not_started"}, 1)],
-)
-def test_a_409_that_started_no_work_is_retried_only_with_a_hint(
-    hint: int | None, recovery: dict[str, str], sent: int
-) -> None:
-    body = _unavailable_body(0)
-    body["error"].update(code="resource_busy", details={"resource": "vm"}, retry_after_seconds=hint, recovery=recovery)
-    body["error"] = {key: value for key, value in body["error"].items() if value is not None}
-    t = FakeTransport()
-    for _ in range(sent):
-        t.add_json(lambda method, url: method == "POST" and url.endswith("/v1/vms/vm_1/runs"), 409, body)
-
-    with use_transport(t), pytest.raises(sdk.ArkerError) as error:
-        _queueing_client(attempts=2).vm("vm_1").run("true")
-    assert (error.value.status, error.value.code) == (409, "resource_busy")
-    assert len(t.calls) == sent
-
-
-def test_queueing_timeout_respects_retry_false() -> None:
-    # retry=False = exactly one request, window or not.
-    t = FakeTransport()
-    predicate = lambda method, url: method == "POST" and url.endswith("/v1/vms/vm_1/runs")
-    t.add_json(predicate, 503, _unavailable_body(0))
-
-    with use_transport(t), pytest.raises(sdk.ArkerError) as error:
-        client().vm("vm_1").run("true", queueing_timeout=30)
-    assert error.value.code == "unavailable"
-    assert len(t.calls) == 1
 
 
 def test_fork_forwards_queueing_timeout() -> None:
@@ -2561,22 +2329,6 @@ def test_backoff_survives_an_unbounded_attempt_count() -> None:
     # limit; base_delay_s * 2**attempt must not overflow the float multiply.
     retry = sdk.RetryOptions(attempts=4, base_delay_s=0.2, jitter_s=0.0)
     assert sdk._retry_delay(retry, 5000) == sdk.DEFAULT_RETRY_MAX_DELAY_S
-
-
-def test_run_poll_budget_is_unbounded_without_a_caller_timeout() -> None:
-    # The poll budget exists to outlive the server-side kill and report its
-    # outcome. There is no server-side kill without a caller ``timeout``
-    # (absent and ``0`` are both unbounded), so there is nothing to outlive and
-    # the poll must not invent a deadline - abandoning a run that is still
-    # going is worse than waiting.
-    assert sdk.run_poll_budget_s(None) is None
-    assert sdk.run_poll_budget_s(0) is None
-    # A caller-set bound still gets the kill bound plus the 30s margin.
-    assert sdk.run_poll_budget_s(5) == 5 + sdk.RUN_POLL_MARGIN_S
-    assert sdk.run_poll_budget_s(3600) == 3600 + sdk.RUN_POLL_MARGIN_S
-    # Negative is nonsense the API would reject; treat it as unbounded rather
-    # than as an instantly-expired deadline.
-    assert sdk.run_poll_budget_s(-1) is None
 
 
 # ── Run timeout behavior ───────────────────────────────────────────
@@ -2629,123 +2381,6 @@ def test_unset_timeout_never_gives_up_on_a_still_running_run(monkeypatch) -> Non
     assert result.stdout == "bye\n"
     # It really did keep polling rather than bailing early.
     assert sum(1 for c in t.calls if c["method"] == "GET") == 26
-
-
-def test_explicit_timeout_still_bounds_the_wait(monkeypatch) -> None:
-    """Setting `timeout` must still produce a bounded wait and a `timeout` error.
-
-    Removing the default must not remove the knob - without this, "no timeouts"
-    could be implemented by never timing out at all and nothing would notice.
-    """
-    monkeypatch.setattr(sdk.time, "sleep", lambda _s: None)
-    clock = {"t": 0.0}
-
-    def fake_monotonic() -> float:
-        clock["t"] += 5.0
-        return clock["t"]
-
-    monkeypatch.setattr(sdk.time, "monotonic", fake_monotonic)
-
-    t = FakeTransport()
-    t.add_json(
-        lambda method, url: method == "POST" and url.endswith("/v1/vms/vm_1/runs"),
-        200,
-        {"run_id": "run_bound", "state": "running"},
-    )
-    for _ in range(60):
-        t.add_json(
-            lambda method, url: method == "GET" and url.endswith("/v1/vms/vm_1/runs/run_bound"),
-            200,
-            {
-                "run_id": "run_bound",
-                "state": "running",
-                "started_at": "now",
-                "exit_code": None,
-                "stdout": "",
-                "stdout_encoding": "utf-8",
-                "stderr": "",
-                "stderr_encoding": "utf-8",
-            },
-        )
-
-    with use_transport(t), pytest.raises(sdk.ArkerError) as excinfo:
-        client().vm("vm_1").run("sleep 999", timeout=10)
-
-    assert excinfo.value.code == "timeout"
-    # The message must tell the caller the run survives server-side.
-    assert "run_bound" in str(excinfo.value)
-    assert excinfo.value.recovery == sdk.RecoveryContext(
-        "unknown", sdk.RecoveryDetails(vm_id="vm_1", run_id="run_bound")
-    )
-
-
-def test_polling_gives_up_when_the_service_stops_answering(monkeypatch) -> None:
-    """An unbounded wait still ends if the SERVICE goes away - but only then."""
-    monkeypatch.setattr(sdk.time, "sleep", lambda _s: None)
-    t = FakeTransport()
-    t.add_json(
-        lambda method, url: method == "POST" and url.endswith("/v1/vms/vm_1/runs"),
-        200,
-        {"run_id": "run_gone", "state": "running"},
-    )
-    for _ in range(sdk.RUN_POLL_MAX_CONSECUTIVE_FAILURES + 2):
-        t.add_json(
-            lambda method, url: method == "GET" and url.endswith("/v1/vms/vm_1/runs/run_gone"),
-            503,
-            {
-                "error": {
-                    "code": "unavailable",
-                    "message": "service temporarily unavailable",
-                }
-            },
-        )
-
-    with use_transport(t), pytest.raises(sdk.ArkerError) as excinfo:
-        client().vm("vm_1").run("node server.js")
-
-    assert excinfo.value.code == "unavailable"
-    assert "consecutive poll failures" in str(excinfo.value)
-    assert excinfo.value.recovery == sdk.RecoveryContext(
-        "unknown", sdk.RecoveryDetails(vm_id="vm_1", run_id="run_gone")
-    )
-
-
-def test_a_poll_blip_does_not_end_an_unbounded_wait(monkeypatch) -> None:
-    """A 200 resets the failure count, so a blip mid-run is survivable.
-
-    This is the difference between "the service is gone" and "one request lost".
-    """
-    monkeypatch.setattr(sdk.time, "sleep", lambda _s: None)
-    t = FakeTransport()
-    t.add_json(
-        lambda method, url: method == "POST" and url.endswith("/v1/vms/vm_1/runs"),
-        200,
-        {"run_id": "run_blip", "state": "running"},
-    )
-    is_get = lambda method, url: method == "GET" and url.endswith("/v1/vms/vm_1/runs/run_blip")
-    running = {
-        "run_id": "run_blip",
-        "state": "running",
-        "started_at": "now",
-        "exit_code": None,
-        "stdout": "",
-        "stdout_encoding": "utf-8",
-        "stderr": "",
-        "stderr_encoding": "utf-8",
-    }
-    # Blip, recover, blip again - never MAX consecutive - then finish.
-    for _ in range(sdk.RUN_POLL_MAX_CONSECUTIVE_FAILURES - 1):
-        t.add_json(is_get, 503, {"error": {"code": "unavailable", "message": "blip"}})
-    t.add_json(is_get, 200, running)
-    for _ in range(sdk.RUN_POLL_MAX_CONSECUTIVE_FAILURES - 1):
-        t.add_json(is_get, 503, {"error": {"code": "unavailable", "message": "blip"}})
-    t.add_json(is_get, 200, {**running, "state": "completed", "exit_code": 0, "stdout": "ok\n"})
-
-    with use_transport(t):
-        result = client().vm("vm_1").run("node server.js")
-
-    assert result.state == "completed"
-    assert result.stdout == "ok\n"
 
 
 def test_time_to_background_zero_matches_background_true(monkeypatch) -> None:
@@ -2889,30 +2524,6 @@ def test_a_dockerfile_build_inherits_the_fork_queueing_window(tmp_path, monkeypa
     )
 
     assert seen.get("queueing_timeout") == 900
-
-
-def test_a_failed_build_retries_a_cleanup_delete_that_fails(tmp_path, monkeypatch) -> None:
-    import arker.build as build_module
-
-    attempts: list[int] = []
-
-    def failing_apply_steps(vm, steps, context_root, **kwargs):
-        raise RuntimeError("build step failed")
-
-    def flaky_delete():
-        attempts.append(1)
-        if len(attempts) < 3:
-            raise sdk.ArkerError("unavailable", "service temporarily unavailable", 503)
-
-    monkeypatch.setattr(build_module, "apply_steps", failing_apply_steps)
-    monkeypatch.setattr(sdk.time, "sleep", lambda _s: None)
-    arker = client()
-    monkeypatch.setattr(type(arker), "_fork", lambda self, options, *, base_url: SimpleNamespace(delete=flaky_delete))
-
-    with pytest.raises(RuntimeError, match="build step failed"):
-        arker._fork_dockerfile(_dockerfile(tmp_path), None, {}, base_url="https://test.invalid/api")
-
-    assert len(attempts) == 3
 
 
 def test_the_shared_client_does_not_multiplex_requests_over_one_socket() -> None:

@@ -2,6 +2,7 @@ package arker
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,10 +14,13 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/ArkerHQ/arker-sdk/go/internal/clock"
 )
 
-// Retry bounds the client. Attempts is the total wire attempts; 1 disables it.
-// MaxDelay, when set, also caps the wait the server asks for.
+// Retry bounds the client. A field left at zero keeps its default. Attempts is
+// the total wire attempts; 1 disables it. MaxDelay, when set, also caps the wait
+// the server asks for.
 type Retry struct {
 	Attempts  int
 	BaseDelay time.Duration
@@ -81,11 +85,16 @@ func New(opts Options) (*Client, error) {
 	if httpClient == nil {
 		httpClient = defaultHTTPClient()
 	}
-	retry, hintCap := Retry{defaultAttempts, defaultBaseDelay, defaultMaxDelay, defaultJitter}, time.Duration(0)
+	var retry Retry
 	if opts.Retry != nil {
 		retry = *opts.Retry
-		retry.Attempts = max(retry.Attempts, 1)
-		hintCap = retry.MaxDelay
+	}
+	hintCap := retry.MaxDelay
+	retry = Retry{
+		Attempts:  max(cmp.Or(retry.Attempts, defaultAttempts), 1),
+		BaseDelay: cmp.Or(retry.BaseDelay, defaultBaseDelay),
+		MaxDelay:  cmp.Or(retry.MaxDelay, defaultMaxDelay),
+		Jitter:    cmp.Or(retry.Jitter, defaultJitter),
 	}
 	return &Client{
 		apiKey:     key,
@@ -159,7 +168,7 @@ func (c *Client) do(ctx context.Context, cl call) (int, error) {
 	repeatable := cl.repeatable || cl.method == http.MethodGet || cl.method == http.MethodHead
 	var window time.Time
 	if cl.queueing != nil && *cl.queueing > 0 && c.retry.Attempts > 1 {
-		window = time.Now().Add(time.Duration(*cl.queueing) * time.Second)
+		window = clock.Now().Add(time.Duration(*cl.queueing) * time.Second)
 	}
 
 	for attempt := 0; ; attempt++ {
@@ -198,7 +207,7 @@ func (c *Client) do(ctx context.Context, cl call) (int, error) {
 		if !window.IsZero() {
 			// The next attempt queues for what is left of the window. The API
 			// leaves this field out of what an idempotency key names.
-			left := max(1, int(math.Ceil(time.Until(window).Seconds())))
+			left := max(1, int(math.Ceil(window.Sub(clock.Now()).Seconds())))
 			if payload, err = withField(payload, "queueing_timeout", left); err != nil {
 				return status, err
 			}
@@ -299,13 +308,13 @@ func (c *Client) backoff(ctx context.Context, attempt int, err *Error, window ti
 	if c.retry.Jitter > 0 {
 		delay += rand.N(c.retry.Jitter)
 	}
-	if window.IsZero() && attempt+1 >= c.retry.Attempts || !window.IsZero() && time.Now().Add(delay).After(window) {
+	if window.IsZero() && attempt+1 >= c.retry.Attempts || !window.IsZero() && !clock.Now().Add(delay).Before(window) {
 		return false
 	}
 	select {
 	case <-ctx.Done():
 		return false
-	case <-time.After(delay):
+	case <-clock.After(delay):
 		return true
 	}
 }
@@ -322,6 +331,9 @@ type errorBody struct {
 }
 
 func (b errorBody) decode(status int) *Error {
+	if after := b.RetryAfter; after != nil && (*after < 0 || *after != math.Trunc(*after)) {
+		b.RetryAfter = nil // the API sends whole seconds
+	}
 	return &Error{
 		StatusCode: status, Code: b.Code, Message: b.Message, Details: b.Details,
 		Retryable: b.Retryable, RetryAfter: b.RetryAfter, RequestID: b.RequestID, Recovery: b.Recovery,

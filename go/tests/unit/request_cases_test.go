@@ -7,14 +7,17 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ArkerHQ/arker-sdk/go"
+	"github.com/ArkerHQ/arker-sdk/go/internal/clock"
 )
 
 // answer is what the API does with one request in tests/request-cases.json.
@@ -23,6 +26,7 @@ type answer struct {
 	Body     json.RawMessage
 	Text     string
 	Drop     bool
+	Silent   bool
 	CutShort bool `json:"cut_short"`
 }
 
@@ -64,6 +68,27 @@ type requestCases struct {
 			Requests int
 		}
 	} `json:"file_errors"`
+	Waits struct {
+		JitterMS float64 `json:"jitter_ms"`
+		Answers  map[string]answer
+		Cases    []waitCase
+	}
+}
+
+type waitCase struct {
+	Name, Call string
+	Retry      *struct {
+		Attempts   int
+		MaxDelayMS int `json:"max_delay_ms"`
+	}
+	QueueingTimeout *int `json:"queueing_timeout"`
+	Timeout         *int
+	Answers         [][2]any
+	SentAt          []float64 `json:"sent_at"`
+	QueueingSent    []int     `json:"queueing_sent"`
+	EndsAt          float64   `json:"ends_at"`
+	Error           string
+	Recovery        *arker.RecoveryContext
 }
 
 func readRequestCases(t *testing.T) (cases requestCases) {
@@ -72,7 +97,7 @@ func readRequestCases(t *testing.T) (cases requestCases) {
 	if err == nil {
 		err = json.Unmarshal(raw, &cases)
 	}
-	if err != nil || len(cases.Cases) == 0 || len(cases.FailedForks.Cases) == 0 || len(cases.FailedRuns.Cases) == 0 || len(cases.FileErrors.Cases) == 0 {
+	if err != nil || len(cases.Cases) == 0 || len(cases.FailedForks.Cases) == 0 || len(cases.FailedRuns.Cases) == 0 || len(cases.FileErrors.Cases) == 0 || len(cases.Waits.Cases) == 0 {
 		t.Fatalf("no request cases: %v", err)
 	}
 	return cases
@@ -208,5 +233,112 @@ func TestAFileThatIsUnavailableIsSentAgain(t *testing.T) {
 				t.Fatalf("made %d requests, want %d (error: %v)", len(keys()), tc.Requests, err)
 			}
 		})
+	}
+}
+
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// waits makes the call of a case on a clock that only the call's own waits move.
+// It gives the time of each request and of the end, in milliseconds.
+func (tc waitCase) waits(t *testing.T, answers map[string]answer) (sentAt []float64, queueing []int) {
+	t.Helper()
+	start := time.Now()
+	now := start
+	elapsed := func() float64 { return float64(now.Sub(start)) / float64(time.Millisecond) }
+	realNow, realAfter, transport := clock.Now, clock.After, http.DefaultTransport
+	defer func() { clock.Now, clock.After, http.DefaultTransport = realNow, realAfter, transport }()
+	clock.Now = func() time.Time { return now }
+	clock.After = func(wait time.Duration) <-chan time.Time {
+		now = now.Add(wait)
+		return time.After(0)
+	}
+	var next []answer
+	for _, named := range tc.Answers {
+		for range int(named[1].(float64)) {
+			next = append(next, answers[named[0].(string)])
+		}
+	}
+	// The default client uses this transport, so its own time limit applies.
+	http.DefaultTransport = roundTripper(func(r *http.Request) (*http.Response, error) {
+		sentAt = append(sentAt, elapsed())
+		if r.Body != nil {
+			var body struct {
+				QueueingTimeout *int `json:"queueing_timeout"`
+			}
+			if json.NewDecoder(r.Body).Decode(&body) == nil && body.QueueingTimeout != nil {
+				queueing = append(queueing, *body.QueueingTimeout)
+			}
+		}
+		a := next[0]
+		if len(next) > 1 {
+			next = next[1:]
+		}
+		if a.Silent {
+			deadline, _ := r.Context().Deadline()
+			now = now.Add(time.Until(deadline).Round(time.Second))
+			return nil, context.DeadlineExceeded
+		}
+		w := httptest.NewRecorder()
+		a.ServeHTTP(w, r)
+		return w.Result(), nil
+	})
+
+	opts := arker.Options{APIKey: "k", BaseURL: "http://region.invalid"}
+	if tc.Retry != nil {
+		opts.Retry = &arker.Retry{Attempts: tc.Retry.Attempts, MaxDelay: time.Duration(tc.Retry.MaxDelayMS) * time.Millisecond}
+	}
+	c, err := arker.New(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	switch tc.Call {
+	case "read":
+		_, _, err = c.GetVM(ctx, "vm_1")
+	case "run":
+		_, err = c.VM("vm_1").Run(ctx, arker.RunRequest{Command: "true", QueueingTimeout: tc.QueueingTimeout, Timeout: tc.Timeout})
+	case "write":
+		err = c.VM("vm_1").WriteFile(ctx, "/f", []byte("x"))
+	case "build":
+		_, err = c.Fork(ctx, arker.ForkRequest{Dockerfile: "FROM ubuntu\nRUN false\n"})
+	default:
+		t.Fatalf("no call named %q", tc.Call)
+	}
+	var got *arker.Error
+	// A request without an answer ends in the error of net/http, which has no code.
+	if (err != nil) != (tc.Error != "") || errors.As(err, &got) && got.Code != tc.Error {
+		t.Errorf("ended with %v, want %q", err, tc.Error)
+	}
+	if tc.Recovery != nil && !reflect.DeepEqual(got.Recovery, tc.Recovery) {
+		t.Errorf("got recovery %+v, want %+v", got.Recovery, tc.Recovery)
+	}
+	return append(sentAt, elapsed()), queueing
+}
+
+func TestCallsWaitAsLongAsInEverySDK(t *testing.T) {
+	shared := readRequestCases(t).Waits
+	for _, tc := range shared.Cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			got, queueing := tc.waits(t, shared.Answers)
+			want := append(slices.Clone(tc.SentAt), tc.EndsAt)
+			if len(got) != len(want) || !slices.Equal(queueing, tc.QueueingSent) {
+				t.Fatalf("sent at %v with %v s to queue\nwant    %v with %v", got, queueing, want, tc.QueueingSent)
+			}
+			for i := 1; i < len(got); i++ {
+				if more := got[i] - got[i-1] - (want[i] - want[i-1]); more < 0 || more > shared.JitterMS {
+					t.Fatalf("sent at %v\nwant    %v, and up to %v ms more for each wait", got, want, shared.JitterMS)
+				}
+			}
+		})
+	}
+	most := 0.0
+	for range 100 {
+		got, _ := shared.Cases[0].waits(t, shared.Answers)
+		most = max(most, got[1]-shared.Cases[0].SentAt[1])
+	}
+	if most < shared.JitterMS*0.8 || most > shared.JitterMS {
+		t.Errorf("the longest of 100 waits was %v ms longer, want up to %v", most, shared.JitterMS)
 	}
 }

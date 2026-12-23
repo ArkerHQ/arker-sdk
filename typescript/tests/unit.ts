@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import nodePath from "node:path";
 import { createHash } from "node:crypto";
+import { withFakeClock } from "./fake-clock";
 
 import {
   Arker,
@@ -13,7 +14,6 @@ import {
   type CompletedRunResult,
   type PtyWebSocketFactory,
 } from "../src/index.js";
-import { runPollBudgetMs } from "../src/internal/run-poll.js";
 import { parseDockerfile, DockerfileError, type Step } from "../src/buildSpec.js";
 import { applySteps, BuildError, START, type BuildTarget } from "../src/build.js";
 import { loadDockerignore } from "../src/dockerignore.js";
@@ -122,9 +122,6 @@ function regionClient(fetch: FakeFetch): Arker {
   });
 }
 
-// Every other client() in this file hardcodes retry:false, so the retry
-// loop itself (index.ts's `for (attempt < this.retry.attempts)`) had zero
-// coverage. Near-zero delays keep the retry tests fast.
 function clientWithRetry(fetch: FakeFetch, attempts: number): Arker {
   return new Arker({
     apiKey: "ark_live_test",
@@ -133,10 +130,6 @@ function clientWithRetry(fetch: FakeFetch, attempts: number): Arker {
     retry: { attempts, baseDelayMs: 1, maxDelayMs: 1, jitterMs: 0 },
   });
 }
-
-const RETRYABLE_ERROR_BODY = {
-  error: { code: "unavailable", message: "temporarily unavailable", timestamp: "2026-01-01T00:00:00.000Z" },
-};
 
 function decode(bytes: Uint8Array): string {
   return new TextDecoder().decode(bytes);
@@ -600,23 +593,6 @@ async function testSyncRunPollsBackgroundedRunToCompletion(): Promise<void> {
   assert.equal(fetch.calls[0]!.method, "POST");
   assert.equal(fetch.calls[1]!.method, "GET");
   assert.equal(fetch.calls[2]!.method, "GET");
-}
-
-async function testRunPollBudgetIsUnboundedWithoutACallerTimeout(): Promise<void> {
-  // The poll budget exists to outlive the server-side kill and report its
-  // outcome. There is no server-side kill without a caller `timeout` (absent
-  // and `0` are both unbounded), so there is nothing to outlive and the poll
-  // must not invent a deadline - abandoning a run that is still going is worse
-  // than waiting.
-  assert.equal(runPollBudgetMs(undefined), null);
-  assert.equal(runPollBudgetMs(null), null);
-  assert.equal(runPollBudgetMs(0), null);
-  // A caller-set bound still gets the kill bound plus the 30s margin.
-  assert.equal(runPollBudgetMs(5), 5_000 + 30_000);
-  assert.equal(runPollBudgetMs(3_600), 3_600_000 + 30_000);
-  // Negative is nonsense the API would reject; treat it as unbounded rather
-  // than as an instantly-expired deadline.
-  assert.equal(runPollBudgetMs(-1), null);
 }
 
 async function testExplicitZeroReturnsAckWithoutPolling(): Promise<void> {
@@ -1093,24 +1069,6 @@ async function testRunStatusReturnsRetryCount(): Promise<void> {
   assert.equal(status.retry_count, 2);
 }
 
-async function testRetryGivesUpAfterExhaustingAttempts(): Promise<void> {
-  const fetch = new FakeFetch();
-  const matchListVms = (method: string, url: string) => method === "GET" && url === "https://arker.ai/api/v1/vms";
-  // Every attempt sees a 503 - script exactly `attempts` of them so the
-  // FakeFetch throws "no scripted response" if the client ever calls one
-  // extra time (an off-by-one in the retry loop).
-  fetch.addJson(matchListVms, 503, RETRYABLE_ERROR_BODY);
-  fetch.addJson(matchListVms, 503, RETRYABLE_ERROR_BODY);
-
-  await assert.rejects(
-    () => clientWithRetry(fetch, 2).listVms(),
-    // The final attempt's parsed error code/message must surface, not a
-    // generic "internal" - the caller can still branch on `unavailable`.
-    (error) => error instanceof ArkerError && error.code === "unavailable" && error.status === 503,
-  );
-  assert.equal(fetch.calls.length, 2, "should stop retrying once attempts are exhausted, not call again");
-}
-
 async function testSyncWriteDoesNotRetryAmbiguousNetworkFailure(): Promise<void> {
   const fetch = new FakeFetch();
   const match = (method: string, url: string) => method === "POST" && url.endsWith("/sync");
@@ -1457,7 +1415,6 @@ await testUpdateSendsPolicies();
 await testNestedErrorWithoutOkStillParses();
 await testCompletedRunDecodesOutput();
 await testSyncRunPollsBackgroundedRunToCompletion();
-await testRunPollBudgetIsUnboundedWithoutACallerTimeout();
 await testExplicitZeroReturnsAckWithoutPolling();
 await testRunSendsEndAfterAllSubprocessesOnlyWhenSet();
 await testRunAppliesPoliciesWithUpdateBeforeTheCommand();
@@ -1701,7 +1658,6 @@ await testConnectPtyCreatesSessionAndUsesBearerHeader();
 await testConnectPtyUsesTicketForBrowserWebSocket();
 await testConnectPtyDeliversDataAndCloseEvents();
 testSurfaceStubClassificationUsesStructuredErrorCodes();
-await testRetryGivesUpAfterExhaustingAttempts();
 await testSyncWriteDoesNotRetryAmbiguousNetworkFailure();
 await testSyncWriteSendsMiddleChunksInParallel();
 await testSyncWriteStopsAfterAFailedChunk();
@@ -1719,128 +1675,6 @@ await testRunAndGetRunAgreeOnStateForKilledRun();
 
 await testRunReturnsImageBytesIntactAndTextIsLossy();
 await testGetRunReturnsImageBytesIntact();
-async function testRetryHonoursServerRetryAfter(): Promise<void> {
-  // A hint beats backoff when the caller left maxDelayMs at its default: the
-  // default exists to shape backoff, and capping the hint with it would
-  // neuter real capacity waits.
-  const client = new Arker({ apiKey: "k", baseUrl: "http://x", retry: { attempts: 4, baseDelayMs: 200, jitterMs: 0 } });
-  assert.equal(client._retryDelay(0, new ArkerError("unavailable", "wait", 503, { ...unavailableBody(30).error, code: "unavailable" })), 30_000);
-
-  // Without a hint the existing backoff is untouched.
-  assert.equal(client._retryDelay(0), 200);
-  assert.equal(client._retryDelay(2), 800);
-  assert.equal(client._retryDelay(1, new ArkerError("unavailable", "wait", 503)), 400);
-
-  // An explicitly configured maxDelayMs is the caller's latency budget, and
-  // it caps the hint too.
-  const capped = new Arker({ apiKey: "k", baseUrl: "http://x", retry: { attempts: 4, baseDelayMs: 200, maxDelayMs: 2_000, jitterMs: 0 } });
-  assert.equal(capped._retryDelay(0, new ArkerError("unavailable", "wait", 503, { ...unavailableBody(30).error, code: "unavailable" })), 2_000);
-}
-
-async function testRetryAfterHintDrivesTheActualSleep(): Promise<void> {
-  // The one test of the wiring: the request loop must hand the parsed error
-  // to retryDelay, or the hint silently never applies. Lower bound only.
-  const fetchImpl = new FakeFetch();
-  fetchImpl.addJson((m, u) => m === "POST" && u.includes("/fork"), 503, {
-    ...unavailableBody(1),
-  });
-  fetchImpl.addJson((m, u) => m === "POST" && u.includes("/fork"), 200, { vm_id: "vm-1", state: "running" });
-  const client = new Arker({
-    apiKey: "k",
-    baseUrl: "http://x",
-    fetch: fetchImpl.fetch,
-    retry: { attempts: 2, baseDelayMs: 1, jitterMs: 0 },
-  });
-  const started = Date.now();
-  const vm = await client.fork({ source_vm_name: "source-vm" });
-  assert.equal(vm.id, "vm-1");
-  assert.ok(Date.now() - started >= 950, "the one-second hint must drive the sleep");
-  assert.equal(fetchImpl.calls.length, 2);
-}
-
-await testRetryHonoursServerRetryAfter();
-await testRetryAfterHintDrivesTheActualSleep();
-
-function unavailableBody(retryAfterS: number) {
-  return {
-    error: {
-      code: "unavailable",
-      message: "at capacity",
-      retry_after_seconds: retryAfterS,
-      request_id: "req-test",
-      request: { kind: "unmatched" as const, method: "POST" },
-      recovery: { work: "not_started" as const },
-      timestamp: new Date().toISOString(),
-    },
-  };
-}
-
-async function testQueueingTimeoutRetriesPastTheAttemptCap(): Promise<void> {
-  // The window is the budget: three failures exceed attempts=2, still succeeds.
-  const runs = (m: string, u: string) => m === "POST" && u.includes("/runs");
-  const fetchImpl = new FakeFetch();
-  fetchImpl.addJson(runs, 503, unavailableBody(0));
-  fetchImpl.addJson(runs, 503, unavailableBody(0));
-  fetchImpl.addJson(runs, 503, unavailableBody(0));
-  fetchImpl.addJson(runs, 200, { run_id: "run_q", state: "completed", exit_code: 0, stdout: "ok", stdout_encoding: "utf-8", stderr: "", stderr_encoding: "utf-8" });
-  const client = new Arker({
-    apiKey: "k",
-    baseUrl: "http://x",
-    fetch: fetchImpl.fetch,
-    retry: { attempts: 2, baseDelayMs: 1, jitterMs: 0 },
-  });
-  const vm = client.vm("vm-1");
-  const result = await vm.run("echo ok", { queueing_timeout: 30 });
-  assert.equal(result.type, "completed");
-  assert.equal(fetchImpl.calls.length, 4, "the window must outlast attempts=2");
-}
-
-async function testQueueingWindowDrainsThenSurfacesUnavailable(): Promise<void> {
-  // 3s window, 1s hints: bodies re-send the remaining window (3, 2, 1),
-  // then the error surfaces without sleeping past the deadline.
-  const runs = (m: string, u: string) => m === "POST" && u.includes("/runs");
-  const fetchImpl = new FakeFetch();
-  fetchImpl.addJson(runs, 503, unavailableBody(1));
-  fetchImpl.addJson(runs, 503, unavailableBody(1));
-  fetchImpl.addJson(runs, 503, unavailableBody(1));
-  const client = new Arker({
-    apiKey: "k",
-    baseUrl: "http://x",
-    fetch: fetchImpl.fetch,
-    retry: { attempts: 4, baseDelayMs: 1, jitterMs: 0 },
-  });
-  const elapsed = await withFakeClock(async () => {
-    const started = Date.now();
-    await assert.rejects(
-      client.vm("vm-1").run("true", { queueing_timeout: 3 }),
-      (error: unknown) => error instanceof ArkerError && error.code === "unavailable" && error.status === 503,
-    );
-    return Date.now() - started;
-  });
-  const sent = fetchImpl.calls.map(
-    (call) => (JSON.parse(call.body ?? "{}") as { queueing_timeout?: number }).queueing_timeout,
-  );
-  assert.deepEqual(sent, [3, 2, 1]);
-  assert.equal(elapsed, 2_000);
-}
-
-async function testQueueingTimeoutRespectsRetryFalse(): Promise<void> {
-  // retry: false = exactly one request, window or not.
-  const runs = (m: string, u: string) => m === "POST" && u.includes("/runs");
-  const fetchImpl = new FakeFetch();
-  fetchImpl.addJson(runs, 503, unavailableBody(0));
-  const client = new Arker({
-    apiKey: "k",
-    baseUrl: "http://x",
-    fetch: fetchImpl.fetch,
-    retry: false,
-  });
-  await assert.rejects(
-    client.vm("vm-1").run("true", { queueing_timeout: 30 }),
-    (error: unknown) => error instanceof ArkerError && error.code === "unavailable",
-  );
-  assert.equal(fetchImpl.calls.length, 1);
-}
 
 async function testForkForwardsQueueingTimeout(): Promise<void> {
   // fork() passes the caller's retry window to the shared transport.
@@ -1852,9 +1686,6 @@ async function testForkForwardsQueueingTimeout(): Promise<void> {
   assert.equal(body.queueing_timeout, 30);
 }
 
-await testQueueingTimeoutRetriesPastTheAttemptCap();
-await testQueueingWindowDrainsThenSurfacesUnavailable();
-await testQueueingTimeoutRespectsRetryFalse();
 await testForkForwardsQueueingTimeout();
 await testRunAndGetRunAgreeOnBinaryOutput();
 await testEveryByteValueRoundTrips();
@@ -2377,54 +2208,7 @@ await testStatCacheIsBestEffortWhenUnwritable();
 await testStatCacheNotWrittenWhenUploadFails();
 await testCallerSuppliedCacheBypassesDisk();
 
-// ── run() wait contract ──────────────────────────────────────────────────────
-// Mirrors the Python suite. `timeout` is a SERVER-side kill bound; omitting it
-// means the run is unbounded, so this client must not impose a deadline of its
-// own. What still ends an unbounded wait is the SERVICE going unreachable.
-//
-// These drive real polling loops, so they run on a virtual clock: whenever the
-// code waits, Date.now() jumps to the next timer still set. Without it,
-// asserting "still waiting after 3600s" would take an hour.
-async function withFakeClock<T>(fn: () => Promise<T>): Promise<T> {
-  const { setTimeout, clearTimeout } = globalThis;
-  const realNow = Date.now;
-  let now = realNow();
-  let lastId = 0;
-  const timers = new Map<number, { at: number; fire: () => void }>();
-  Object.assign(globalThis, {
-    setTimeout: (fire: () => void, ms = 0) => {
-      timers.set(++lastId, { at: now + ms, fire });
-      return lastId;
-    },
-    clearTimeout: (id: number) => timers.delete(id),
-  });
-  Date.now = () => now;
-  let running = true;
-  const tick = () => {
-    const [next] = [...timers].sort(([, a], [, b]) => a.at - b.at);
-    if (next) {
-      timers.delete(next[0]);
-      now = next[1].at;
-      next[1].fire();
-    }
-    if (running) setImmediate(tick);
-  };
-  setImmediate(tick);
-  try {
-    return await fn();
-  } finally {
-    running = false;
-    Object.assign(globalThis, { setTimeout, clearTimeout });
-    Date.now = realNow;
-  }
-}
-
-// A COMPLETE error envelope. `timestamp` is not decoration: without it the
-// SDK cannot parse the wire code and reports `internal`, so a fixture missing
-// it would silently exercise a path the real service never produces.
-const UNAVAILABLE_ENVELOPE = { error: { code: "unavailable", message: "slot busy", timestamp: "2026-08-21T00:00:00.000Z", retry_after: 1, retryable: true } };
 const RUNNING_RUN = { run_id: "run_bg", state: "running", started_at: "now", exit_code: null, stdout: "", stdout_encoding: "utf-8", stderr: "", stderr_encoding: "utf-8" };
-const LEFT_RUNNING = { work: "unknown", context: { vm_id: "vm_1", run_id: "run_bg" } };
 const COMPLETED_RUN = { run_id: "run_bg", state: "completed", started_at: "now", exit_code: 0, stdout: "done\n", stdout_encoding: "utf-8", stderr: "", stderr_encoding: "utf-8" };
 
 /** A fetch whose Nth poll response is decided by `plan` - no per-call scripting. */
@@ -2532,51 +2316,6 @@ async function testUnsetTimeoutNeverGivesUpOnAStillRunningRun(): Promise<void> {
   assert.ok(stub.polls > 1500, `expected more than 1500 polls, got ${stub.polls}`);
 }
 
-async function testExplicitTimeoutStillBoundsTheWait(): Promise<void> {
-  // Opting IN to a bound must still work: timeout=2 gives a 2s kill bound plus
-  // the 30s margin, and a run that never terminates has to throw "timeout".
-  const stub = pollingFetch(() => ({ status: 200, body: RUNNING_RUN }));
-  await assert.rejects(
-    withFakeClock(() => pollingClient(stub.fetch).vm("vm_1").run("sleep 999", { timeout: 2 })),
-    (error: unknown) => {
-      assert.ok(error instanceof ArkerError);
-      assert.equal((error as ArkerError).code, "timeout");
-      assert.match((error as ArkerError).message, /continues server-side/);
-      assert.deepEqual((error as ArkerError).recovery, LEFT_RUNNING);
-      return true;
-    },
-  );
-}
-
-async function testPollingGivesUpWhenTheServiceStopsAnswering(): Promise<void> {
-  // An unbounded wait is not an infinite one. If the status checks themselves
-  // stop answering, waiting forever helps nobody - bail after 10 consecutive.
-  const stub = pollingFetch(() => ({ status: 503, body: UNAVAILABLE_ENVELOPE }));
-  await assert.rejects(
-    withFakeClock(() => pollingClient(stub.fetch).vm("vm_1").run("sleep 999")),
-    (error: unknown) => {
-      assert.ok(error instanceof ArkerError);
-      assert.equal((error as ArkerError).code, "unavailable");
-      assert.match((error as ArkerError).message, /10 consecutive poll failures/);
-      assert.deepEqual((error as ArkerError).recovery, LEFT_RUNNING);
-      assert.match((error as ArkerError).message, /last: unavailable/, "the wire code must survive into the summary");
-      return true;
-    },
-  );
-  assert.equal(stub.polls, 10, `must stop at exactly 10 failures, polled ${stub.polls}`);
-}
-
-async function testAPollBlipDoesNotEndAnUnboundedWait(): Promise<void> {
-  // A successful poll resets the consecutive-failure counter.
-  const stub = pollingFetch((n) => {
-    if (n < 3 || (n > 3 && n < 7)) return { status: 503, body: UNAVAILABLE_ENVELOPE };
-    return { status: 200, body: n < 20 ? RUNNING_RUN : COMPLETED_RUN };
-  });
-  const result = await withFakeClock(() => pollingClient(stub.fetch).vm("vm_1").run("long job"));
-  assert.equal(result.type, "completed");
-  assert.equal((result as CompletedRunResult).exitCode, 0);
-}
-
 async function testTimeToBackgroundZeroReturnsTheAckWithoutPolling(): Promise<void> {
   // A zero sync window returns the background acknowledgement without polling.
   const stub = pollingFetch(() => ({ status: 200, body: RUNNING_RUN }));
@@ -2593,9 +2332,6 @@ await testWaitForRunReportsReplacedCaptureWithoutFailingTheRun();
 await testWaitForRunPreservesFailureWithTruncatedTerminalOutput();
 await testARunEndedByAPromptHasNoExitCode();
 await testUnsetTimeoutNeverGivesUpOnAStillRunningRun();
-await testExplicitTimeoutStillBoundsTheWait();
-await testPollingGivesUpWhenTheServiceStopsAnswering();
-await testAPollBlipDoesNotEndAnUnboundedWait();
 await testTimeToBackgroundZeroReturnsTheAckWithoutPolling();
 
 // ── Dockerfile builds ────────────────────────────────────────────────────
@@ -2884,23 +2620,6 @@ async function testRunResultsMatchTheSharedContractFixtures(): Promise<void> {
   }
 }
 
-async function testRetryHintIsHonouredOnAnUnvalidatedErrorBody(): Promise<void> {
-  // A code this SDK's schema does not know yet still carries the hint.
-  const fetchImpl = new FakeFetch();
-  const getVm = (m: string, u: string) => m === "GET" && u.endsWith("/v1/vms/vm-1");
-  fetchImpl.addJson(getVm, 503, { error: { code: "unavailable", message: "busy", retry_after_seconds: 1 } });
-  fetchImpl.addJson(getVm, 200, { vm_id: "vm-1", state: "running" });
-  const arker = new Arker({
-    apiKey: "k",
-    baseUrl: "http://x",
-    fetch: fetchImpl.fetch,
-    retry: { attempts: 2, baseDelayMs: 1, jitterMs: 0 },
-  });
-  const started = Date.now();
-  await arker.getVm("vm-1");
-  assert.ok(Date.now() - started >= 950, "the one-second hint must drive the sleep");
-}
-
 async function testNonObjectSuccessBodyIsRejected(): Promise<void> {
   const fetch = new FakeFetch();
   fetch.addJson((m, u) => m === "GET" && u.endsWith("/v1/vms/vm-1"), 200, ["not", "an", "object"]);
@@ -2911,6 +2630,5 @@ async function testNonObjectSuccessBodyIsRejected(): Promise<void> {
 }
 
 await testRunResultsMatchTheSharedContractFixtures();
-await testRetryHintIsHonouredOnAnUnvalidatedErrorBody();
 await testNonObjectSuccessBodyIsRejected();
 await testAFailedBuildWarnsWithTheVmIdWhenCleanupNeverSucceeds();

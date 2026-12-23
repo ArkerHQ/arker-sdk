@@ -163,6 +163,7 @@ async function saveStatCache(
 /** Org id for callers that explicitly select an Arker-owned public source. */
 export const ARKER_ORG_ID = "ArkerHQ";
 
+// Retries and waits take the same time in every SDK: tests/request-cases.json checks it.
 const DEFAULT_RETRY_ATTEMPTS = 4;
 const DEFAULT_RETRY_BASE_DELAY_MS = 200;
 const DEFAULT_RETRY_MAX_DELAY_MS = 2_000;
@@ -856,7 +857,7 @@ export class Arker extends ClientMethods {
       await client._limits().run((signal) => applySteps(vm, parsed.steps, contextRoot, { queueingTimeout, signal }));
     } catch (error) {
       // What stopped the build must not stop the cleanup. Wait for it: nobody else knows the VM.
-      await deleteAfterFailedBuild(vm.withOptions({ callTimeoutMs: Infinity, signal: AbortSignal.timeout(20_000) }));
+      await deleteAfterFailedBuild(vm.withOptions({ callTimeoutMs: 20_000, signal: new AbortController().signal }));
       throw error;
     }
     return vm.withOptions({});
@@ -936,8 +937,8 @@ export class Arker extends ClientMethods {
   }
 
   /** @internal */
-  _retryDelay(attempt: number, error?: ArkerError): number {
-    return retryDelay(this.retry, attempt, error);
+  _retryDelay(attempt: number): number {
+    return retryDelay(this.retry, attempt);
   }
 
   /** @internal */
@@ -1205,7 +1206,7 @@ export class VM extends VmMethods {
       }
     };
     let consecutiveFailures = 0;
-    for (let delay = 0; ; delay = delay ? Math.min(RUN_POLL_MAX_MS, Math.ceil(delay * RUN_POLL_BACKOFF)) : RUN_POLL_INITIAL_MS) {
+    for (let delay = 0; ; delay = Math.min(RUN_POLL_MAX_MS, Math.max(RUN_POLL_INITIAL_MS, delay * RUN_POLL_BACKOFF))) {
       let run: RunRecord;
       try {
         await call.sleep(delay);

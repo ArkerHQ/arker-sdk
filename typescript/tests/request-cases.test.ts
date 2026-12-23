@@ -6,17 +6,26 @@ import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import http2 from 'node:http2';
 import type { AddressInfo, Socket } from 'node:net';
-import { Arker, ArkerError } from '../src/index';
+import { Arker, ArkerError, type ArkerOptions } from '../src/index';
+import { withFakeClock } from './fake-clock';
 
 type Answer = { status?: number; body?: unknown; text?: string; drop?: boolean; cut_short?: boolean };
 type Kind = keyof typeof calls;
-const { cases, failed_forks, failed_runs, file_errors } = JSON.parse(
+const { cases, failed_forks, failed_runs, file_errors, waits } = JSON.parse(
   readFileSync(new URL('../../tests/request-cases.json', import.meta.url), 'utf8'),
 ) as {
   cases: { name: string; answer: Answer; requests: Record<Kind, number> }[];
   failed_forks: { cases: { name: string; answer: Answer }[] };
   failed_runs: { cases: { name: string; answer: { status: number; body: { error: { code: string; recovery: unknown } } } }[] };
   file_errors: { cases: { name: string; error: unknown; requests: number }[] };
+  waits: { jitter_ms: number; answers: Record<string, Answer & { silent?: boolean }>; cases: WaitCase[] };
+};
+
+type WaitCase = {
+  name: string; call: 'read' | 'run' | 'write' | 'build'; answers: [string, number][];
+  retry?: { attempts?: number; max_delay_ms?: number }; queueing_timeout?: number; timeout?: number;
+  sent_at: number[]; queueing_sent?: number[]; ends_at: number; error: string | null;
+  recovery?: ArkerError['recovery'];
 };
 
 const calls = {
@@ -127,3 +136,59 @@ for (const { name, error, requests } of file_errors.cases) {
     });
   });
 }
+
+/** Makes the call of a case on a clock that only the call's own waits move.
+ * Gives the time of each request and of the end, in milliseconds. */
+async function timesOf(wanted: WaitCase): Promise<{ at: number[]; queueing: number[] }> {
+  const { call, retry, queueing_timeout, timeout, error } = wanted;
+  const answers = wanted.answers.flatMap(([name, times]) => Array<Answer & { silent?: boolean }>(times).fill(waits.answers[name]!));
+  const at: number[] = [];
+  const queueing: number[] = [];
+  await withFakeClock(async () => {
+    const started = Date.now();
+    const options: ArkerOptions = {
+      apiKey: 'k', baseUrl: 'http://region.invalid',
+      fetch: (async (_url: unknown, init?: RequestInit) => {
+        at.push(Date.now() - started);
+        const sent = JSON.parse(String(init?.body ?? '{}'));
+        if ('queueing_timeout' in sent) queueing.push(sent.queueing_timeout);
+        const { silent, status, body } = answers.length > 1 ? answers.shift()! : answers[0]!;
+        return silent ? new Promise<never>(() => {}) : Response.json(body, { status });
+      }) as typeof fetch,
+      ...(retry && { retry: {
+        ...(retry.attempts && { attempts: retry.attempts }),
+        ...(retry.max_delay_ms && { maxDelayMs: retry.max_delay_ms }),
+      } }),
+    };
+    const arker = new Arker(options);
+    const make = {
+      read: () => arker.getVm('vm_1'),
+      run: () => arker.vm('vm_1').run('true', { queueing_timeout, timeout }),
+      write: () => arker.vm('vm_1').sync('/f', 'x'),
+      build: () => arker.fork({ dockerfile: 'FROM ubuntu\nRUN false\n' }),
+    };
+    const failure = await make[call]().then(() => null, (reason: unknown) => reason);
+    assert.equal(failure instanceof ArkerError ? failure.code : failure, error);
+    if (wanted.recovery) assert.deepEqual((failure as ArkerError).recovery, wanted.recovery);
+    at.push(Date.now() - started);
+  });
+  return { at, queueing };
+}
+
+for (const wanted of waits.cases) {
+  test(`a call waits as long as in every SDK: ${wanted.name}`, async () => {
+    const { at, queueing } = await timesOf(wanted);
+    const want = [...wanted.sent_at, wanted.ends_at];
+    assert.deepEqual([at.length, queueing], [want.length, wanted.queueing_sent ?? []], String(at));
+    for (let i = 1; i < at.length; i++) {
+      const longer = at[i]! - at[i - 1]! - (want[i]! - want[i - 1]!);
+      assert.ok(longer >= 0 && longer <= waits.jitter_ms, `sent at ${at}, want ${want} and up to ${waits.jitter_ms} ms more for each wait`);
+    }
+  });
+}
+
+test('waits use the jitter of every SDK', async () => {
+  let most = 0;
+  for (let i = 0; i < 100; i++) most = Math.max(most, (await timesOf(waits.cases[0]!)).at[1]! - waits.cases[0]!.sent_at[1]!);
+  assert.ok(most >= waits.jitter_ms * 0.8 && most <= waits.jitter_ms, `the longest was ${most} ms longer`);
+});

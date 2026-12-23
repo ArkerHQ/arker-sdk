@@ -167,6 +167,72 @@ def test_a_file_that_is_unavailable_is_sent_again(case: dict[str, Any]) -> None:
     assert (error is None) == (case["requests"] == 2), error
 
 
+def waits(case: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> tuple[list[float], list[int]]:
+    """Makes the call of a case on a clock that only the call's own waits move.
+    Gives the time of each request and of the end, in milliseconds."""
+    now, sent_at, queueing = 0.0, [], []
+
+    def wait(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr(sdk.time, "monotonic", lambda: now)
+    monkeypatch.setattr(sdk.time, "sleep", wait)
+    answers = [REQUEST_CASES["waits"]["answers"][name] for name, times in case["answers"] for _ in range(times)]
+
+    def answer(request: sdk.httpx.Request) -> sdk.httpx.Response:
+        sent_at.append(now * 1000)
+        body = json.loads(request.content or "{}")
+        if "queueing_timeout" in body:
+            queueing.append(body["queueing_timeout"])
+        given = answers.pop(0) if len(answers) > 1 else answers[0]
+        if given.get("silent"):
+            wait(request.extensions["timeout"]["read"])
+            raise sdk.httpx.ReadTimeout("no answer", request=request)
+        return sdk.httpx.Response(given["status"], json=given["body"])
+
+    monkeypatch.setattr(sdk, "_http_client", sdk.httpx.Client(transport=sdk.httpx.MockTransport(answer)))
+    options: dict[str, Any] = {}
+    if retry := dict(case.get("retry", {})):
+        if "max_delay_ms" in retry:
+            retry["max_delay_s"] = retry.pop("max_delay_ms") / 1000
+        options["retry"] = retry
+    arker = sdk.Arker(api_key="k", base_url="http://region.invalid", **options)
+    calls: dict[str, Callable[[], Any]] = {
+        "read": lambda: arker.get_vm("vm_1"),
+        "run": lambda: arker.vm("vm_1").run(
+            "true", queueing_timeout=case.get("queueing_timeout"), timeout=case.get("timeout")
+        ),
+        "write": lambda: arker.vm("vm_1").sync("/f", b"x"),
+        "build": lambda: arker.fork(dockerfile="FROM ubuntu\nRUN false\n"),
+    }
+    error = None
+    try:
+        calls[case["call"]]()
+    except sdk.ArkerError as raised:
+        error = raised
+    assert (error and error.code) == case["error"], error
+    if "recovery" in case:
+        assert error.recovery == sdk._decode_model(sdk.RecoveryContext, case["recovery"])
+    return [*sent_at, now * 1000], queueing
+
+
+@pytest.mark.filterwarnings("ignore:build failed")
+@pytest.mark.parametrize("case", REQUEST_CASES["waits"]["cases"], ids=lambda case: case["name"])
+def test_calls_wait_as_long_as_in_every_sdk(case: dict[str, Any], monkeypatch) -> None:
+    got, queueing = waits(case, monkeypatch)
+    want = [*case["sent_at"], case["ends_at"]]
+    assert (len(got), queueing) == (len(want), case.get("queueing_sent", [])), got
+    longer = [(b - a) - (d - c) for a, b, c, d in zip(got, got[1:], want, want[1:], strict=False)]
+    assert all(-0.001 <= more <= REQUEST_CASES["waits"]["jitter_ms"] + 0.001 for more in longer), got
+
+
+def test_waits_use_the_jitter_of_every_sdk(monkeypatch) -> None:
+    case, jitter = REQUEST_CASES["waits"]["cases"][0], REQUEST_CASES["waits"]["jitter_ms"]
+    most = max(waits(case, monkeypatch)[0][1] - case["sent_at"][1] for _ in range(100))
+    assert jitter * 0.8 <= most <= jitter + 0.001
+
+
 # ── call_timeout ────────────────────────────────────────────────────
 
 LIMIT_S = 0.4

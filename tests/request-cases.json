@@ -376,6 +376,69 @@
       }
     },
     {
+      "name": "the resource is busy, no work started, and the server says when to retry",
+      "answer": {
+        "status": 409,
+        "body": {
+          "error": {
+            "code": "resource_busy",
+            "message": "resource busy",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "request_id": "req_1",
+            "request": {
+              "kind": "matched",
+              "operation_id": "fork"
+            },
+            "details": {
+              "resource": "vm"
+            },
+            "retry_after_seconds": 0,
+            "recovery": {
+              "work": "not_started"
+            }
+          }
+        }
+      },
+      "requests": {
+        "read": 2,
+        "fork": 2,
+        "run": 2,
+        "run_with_key": 2,
+        "delete": 2
+      }
+    },
+    {
+      "name": "the resource is busy and no work started",
+      "answer": {
+        "status": 409,
+        "body": {
+          "error": {
+            "code": "resource_busy",
+            "message": "resource busy",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "request_id": "req_1",
+            "request": {
+              "kind": "matched",
+              "operation_id": "fork"
+            },
+            "details": {
+              "resource": "vm"
+            },
+            "recovery": {
+              "work": "not_started"
+            }
+          }
+        }
+      },
+      "requests": {
+        "read": 1,
+        "fork": 1,
+        "run": 1,
+        "run_with_key": 1,
+        "delete": 1
+      }
+    },
+    {
       "name": "the request is refused",
       "answer": {
         "status": 400,
@@ -580,6 +643,150 @@
             }
           }
         }
+      }
+    ]
+  },
+  "waits": {
+    "description": "When each request of a call is sent, in milliseconds from the start of the call. Every SDK's unit tests run every case on a clock they control. The API gives the named `answers` in order, each as many times as its number says, and then repeats the last one. `retry` is what the caller sets; everything else is the SDK's default. A wait between attempts may be up to `jitter_ms` longer than it is here. `queueing_sent` is the `queueing_timeout` in each request. `error` is the code the call ends with, and `recovery` what its error says of the run.",
+    "jitter_ms": 50,
+    "answers": {
+      "busy": {"status": 503, "body": {"error": {"code": "unavailable", "message": "busy", "recovery": {"work": "not_started"}}}},
+      "busy for 5 s": {"status": 503, "body": {"error": {"code": "unavailable", "message": "busy", "recovery": {"work": "not_started"}, "retry_after_seconds": 5}}},
+      "busy for 1.5 s": {"status": 503, "body": {"error": {"code": "unavailable", "message": "busy", "recovery": {"work": "not_started"}, "retry_after_seconds": 1.5}}},
+      "busy for -5 s": {"status": 503, "body": {"error": {"code": "unavailable", "message": "busy", "recovery": {"work": "not_started"}, "retry_after_seconds": -5}}},
+      "silent": {"silent": true},
+      "file busy": {"status": 200, "body": {"results": [{"complete": false, "written": false, "error": {"code": "unavailable", "message": "busy"}}]}},
+      "in the background": {"status": 202, "body": {"run_id": "run_1", "state": "running"}},
+      "running": {"status": 200, "body": {"run_id": "run_1", "state": "running", "started_at": "2026-01-01T00:00:00Z", "exit_code": null, "stdout": "", "stdout_encoding": "utf-8", "stderr": "", "stderr_encoding": "utf-8"}},
+      "done": {"status": 200, "body": {"run_id": "run_1", "state": "completed", "started_at": "2026-01-01T00:00:00Z", "exit_code": 0, "stdout": "", "stdout_encoding": "utf-8", "stderr": "", "stderr_encoding": "utf-8"}},
+      "no such run": {"status": 404, "body": {"error": {"code": "not_found", "message": "no such run"}}},
+      "forked": {"status": 200, "body": {"vm_id": "vm_1", "state": "idle", "owner_org_id": "org", "created_at": "2026-01-01T00:00:00Z", "description": null, "public": false, "sessions": [], "resources": {}, "network": {}}},
+      "refused": {"status": 400, "body": {"error": {"code": "bad_request", "message": "refused"}}},
+      "busy after it may have started": {"status": 503, "body": {"error": {"code": "unavailable", "message": "busy", "recovery": {"work": "unknown"}}}}
+    },
+    "cases": [
+      {
+        "name": "the API stays busy",
+        "call": "read",
+        "answers": [["busy", 1]],
+        "sent_at": [0, 200, 600, 1400],
+        "ends_at": 1400,
+        "error": "unavailable"
+      },
+      {
+        "name": "the API never answers",
+        "call": "read",
+        "answers": [["silent", 1]],
+        "sent_at": [0, 360200, 720600, 1081400],
+        "ends_at": 1441400,
+        "error": "unavailable"
+      },
+      {
+        "name": "the API says how long to wait",
+        "call": "read",
+        "answers": [["busy for 5 s", 1]],
+        "sent_at": [0, 5000, 10000, 15000],
+        "ends_at": 15000,
+        "error": "unavailable"
+      },
+      {
+        "name": "the wait it asks for is not a whole number of seconds",
+        "call": "read",
+        "answers": [["busy for 1.5 s", 1], ["busy for -5 s", 1]],
+        "sent_at": [0, 200, 600, 1400],
+        "ends_at": 1400,
+        "error": "unavailable"
+      },
+      {
+        "name": "the caller sets the longest wait",
+        "call": "read",
+        "retry": {"max_delay_ms": 1000},
+        "answers": [["busy for 5 s", 1]],
+        "sent_at": [0, 1000, 2000, 3000],
+        "ends_at": 3000,
+        "error": "unavailable"
+      },
+      {
+        "name": "the caller sets the number of attempts",
+        "call": "read",
+        "retry": {"attempts": 2},
+        "answers": [["busy", 1]],
+        "sent_at": [0, 200],
+        "ends_at": 200,
+        "error": "unavailable"
+      },
+      {
+        "name": "a run may queue for longer than the attempts last",
+        "call": "run",
+        "queueing_timeout": 11,
+        "answers": [["busy", 1]],
+        "sent_at": [0, 200, 600, 1400, 3000, 5000, 7000, 9000],
+        "queueing_sent": [11, 11, 11, 10, 8, 6, 4, 2],
+        "ends_at": 9000,
+        "error": "unavailable"
+      },
+      {
+        "name": "a run may queue, but the caller turned retries off",
+        "call": "run",
+        "queueing_timeout": 11,
+        "retry": {"attempts": 1},
+        "answers": [["busy", 1]],
+        "sent_at": [0],
+        "queueing_sent": [11],
+        "ends_at": 0,
+        "error": "unavailable"
+      },
+      {
+        "name": "a file stays busy",
+        "call": "write",
+        "answers": [["file busy", 1]],
+        "sent_at": [0, 200, 600, 1400],
+        "ends_at": 1400,
+        "error": "unavailable"
+      },
+      {
+        "name": "a run outlives its request, and checks on it fail for a while",
+        "call": "run",
+        "timeout": 0,
+        "answers": [["in the background", 1], ["no such run", 9], ["running", 1], ["no such run", 9], ["done", 1]],
+        "sent_at": [0, 0, 500, 1250, 2375, 4062, 6593, 9593, 12593, 15593, 18593, 21593, 24593, 27593, 30593, 33593, 36593, 39593, 42593, 45593, 48593],
+        "ends_at": 48593,
+        "error": null
+      },
+      {
+        "name": "every check on a run fails",
+        "call": "run",
+        "answers": [["in the background", 1], ["no such run", 1]],
+        "sent_at": [0, 0, 500, 1250, 2375, 4062, 6593, 9593, 12593, 15593, 18593],
+        "ends_at": 18593,
+        "error": "unavailable",
+        "recovery": {"work": "unknown", "context": {"vm_id": "vm_1", "run_id": "run_1"}}
+      },
+      {
+        "name": "a run outlives its own timeout",
+        "call": "run",
+        "timeout": 2,
+        "answers": [["in the background", 1], ["running", 1]],
+        "sent_at": [0, 0, 500, 1250, 2375, 4062, 6593, 9593, 12593, 15593, 18593, 21593, 24593, 27593, 30593, 33593],
+        "ends_at": 33593,
+        "error": "timeout",
+        "recovery": {"work": "unknown", "context": {"vm_id": "vm_1", "run_id": "run_1"}}
+      },
+      {
+        "name": "a build fails, and its VM cannot be deleted",
+        "call": "build",
+        "answers": [["forked", 1], ["refused", 1], ["busy after it may have started", 1]],
+        "sent_at": [0, 0, 0, 1000, 3000],
+        "ends_at": 3000,
+        "error": "bad_request"
+      },
+      {
+        "name": "a build fails, and the API stops answering",
+        "call": "build",
+        "answers": [["forked", 1], ["refused", 1], ["silent", 1]],
+        "sent_at": [0, 0, 0, 21000, 43000],
+        "ends_at": 63000,
+        "error": "bad_request"
       }
     ]
   }

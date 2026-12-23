@@ -57,6 +57,14 @@ Fix description wording upstream, or the next sync reverts it. Do not edit
 When a sync adds a field to a call written by hand, each SDK's hand-written-calls
 test fails until its method sends it.
 
+## Behaviour every SDK shares
+
+`tests/request-cases.json` says when a request is sent again, how long each wait
+is, and what an error reports. Every SDK's unit tests run every case, with the
+SDK's own defaults and on a clock the test controls. To change a retry or a wait,
+change the case and all three SDKs in one pull request: a change to only one of
+them fails its tests.
+
 ## Validation
 
 Run `scripts/check-local` before opening a pull request.

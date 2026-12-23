@@ -875,25 +875,6 @@ func TestDiscoverRegionsSendsNoAuthorization(t *testing.T) {
 	}
 }
 
-func TestExhaustedTransportRetriesDoNotSleepPastTheLastAttempt(t *testing.T) {
-	// Only waits between attempts count toward the retry delay.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hj, _ := w.(http.Hijacker)
-		conn, _, _ := hj.Hijack()
-		_ = conn.Close()
-	}))
-	defer srv.Close()
-	c, _ := arker.New(arker.Options{APIKey: "k", BaseURL: srv.URL,
-		Retry: &arker.Retry{Attempts: 3, BaseDelay: 300 * time.Millisecond, MaxDelay: time.Second}})
-
-	start := time.Now()
-	_, _, _ = c.GetVM(context.Background(), "vm_1")
-	// Two sleeps (300ms + 600ms) between three attempts, not three.
-	if elapsed := time.Since(start); elapsed > 1500*time.Millisecond {
-		t.Fatalf("exhausted retries took %v; it slept after the final attempt", elapsed)
-	}
-}
-
 func TestForkedVMStaysOnTheConfiguredEndpoint(t *testing.T) {
 	// The configured endpoint remains authoritative after a fork response.
 	c := twoPlane(t, func(w http.ResponseWriter, r *http.Request) {

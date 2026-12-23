@@ -26,6 +26,9 @@ const (
 	// ArkerOrgID selects an Arker-owned public source in a ForkRequest.
 	ArkerOrgID = "ArkerHQ"
 
+	// Retries and waits take the same time in every SDK: tests/request-cases.json checks
+	// it.
+	//
 	// maxSyncWindow is the longest a run can hold its request open once the VM
 	// has it. The request must outlive that and the wait for a VM that is being
 	// recovered, or it is abandoned just as the background ack arrives, and Run
