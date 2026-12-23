@@ -14,15 +14,23 @@ export interface CallOptions {
 
 const segment = encodeURIComponent;
 
-async function* pages<Options extends { cursor?: string }, Page extends { next_cursor?: string | null }, Row>(
-  opts: Options, fetch: (opts: Options) => Promise<Page>, rows: (page: Page) => Row[],
+interface PageOptions {
+  cursor?: string | null;
+  limit?: number | null;
+}
+
+async function* pages<Options extends PageOptions, Page extends { next_cursor?: string | null }, Row>(
+  opts: Options, fetch: (opts: Options | PageOptions) => Promise<Page>, rows: (page: Page) => Row[],
+  queryInCursor = false,
 ): AsyncGenerator<Row, void, undefined> {
-  let cursor = opts.cursor;
+  let next: Options | PageOptions = opts;
   while (true) {
-    const page = await fetch({ ...opts, cursor });
+    const page = await fetch(next);
     yield* rows(page);
-    if (!page.next_cursor || page.next_cursor === cursor) return;
-    cursor = page.next_cursor;
+    const cursor = page.next_cursor;
+    if (!cursor || cursor === next.cursor) return;
+    // A cursor can hold the query it continues, and is then sent without it.
+    next = queryInCursor ? { limit: opts.limit, cursor } : { ...opts, cursor };
   }
 }
 
@@ -290,7 +298,7 @@ export abstract class ClientMethods {
 
   /** Walk every page of the listing above, from `cursor` on. */
   allEvents(opts: ListEventsOptions = {}): AsyncGenerator<Schemas["Event"], void, undefined> {
-    return pages(opts, (page) => this.listEvents(page), (page) => page.events);
+    return pages(opts, (page) => this.listEvents(page), (page) => page.events, true);
   }
 
   /** List shared filesystems visible to the authenticated caller. */

@@ -436,5 +436,37 @@
         }
       }
     ]
+  },
+  "file_errors": {
+    "description": "A file write can fail inside a successful answer. The API gives `error` for the file once and then succeeds, and `requests` is how many requests the write makes.",
+    "cases": [
+      {
+        "name": "the file is unavailable",
+        "error": {
+          "code": "unavailable",
+          "message": "unavailable"
+        },
+        "requests": 2
+      },
+      {
+        "name": "the file is unavailable and the write may have started",
+        "error": {
+          "code": "unavailable",
+          "message": "unavailable",
+          "recovery": {
+            "work": "unknown"
+          }
+        },
+        "requests": 1
+      },
+      {
+        "name": "the write is refused",
+        "error": {
+          "code": "bad_request",
+          "message": "bad request"
+        },
+        "requests": 1
+      }
+    ]
   }
 }

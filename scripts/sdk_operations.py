@@ -14,6 +14,7 @@ WRAPPED = {"getRun", "getVm", "listVms", "patchVm"}
 
 CONTROL_PLANE = {"listEvents", "listOrgRuns", "listPools", "listRegions", "listVms", "whoami"}
 CONTROL_PLANE_TAGS = {"API keys"}
+QUERY_IN_CURSOR = {"listEvents"}  # the next page takes its cursor and `limit`, no filters
 COMMA_SEPARATED = {"listOrgRuns": {"vms", "actions", "status"}}
 
 # Names that differ from the contract's.

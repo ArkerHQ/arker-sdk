@@ -8,7 +8,7 @@ import re
 import textwrap
 from collections.abc import Callable
 
-from sdk_operations import ARGUMENTS, COMMA_SEPARATED, WRAPPED, Operation, require, resolve
+from sdk_operations import ARGUMENTS, COMMA_SEPARATED, QUERY_IN_CURSOR, WRAPPED, Operation, require, resolve
 
 # Bodies passed as one object in the API's own field names, not as named arguments.
 PYTHON_REQUEST_BODIES = {"createPool": "request", "updatePool": "request", "putVmPolicies": "doc"}
@@ -111,6 +111,8 @@ class PythonMethods:
         if op.rows:
             schema = self.contract["components"]["schemas"][op.answer]["properties"][op.rows]
             passed = ", ".join(f"{option.split(':')[0]}={option.split(':')[0]}" for option in options)
+            if op.id in QUERY_IN_CURSOR:
+                passed += ", query_in_cursor=True"
             out["pages"] = {
                 "name": snake(rows_method(op)),
                 "item": "VM" if op.id == "listVms" else schema["items"]["$ref"].rsplit("/", 1)[1],
@@ -181,6 +183,7 @@ class TypeScriptMethods:
                 "list": op.name,
                 "item": "VM" if op.id == "listVms" else f'Schemas["{item.rsplit("/", 1)[1]}"]',
                 "rows": op.rows,
+                "query_in_cursor": op.id in QUERY_IN_CURSOR,
             }
         return out
 

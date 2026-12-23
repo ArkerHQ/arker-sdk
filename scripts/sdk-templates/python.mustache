@@ -15,13 +15,17 @@ def _segment(value: str) -> str:
     return urllib.parse.quote(value, safe="")
 
 
-def _pages(fetch: Callable[..., Any], rows: str, *, cursor: str | None, **options: Any) -> Iterator[Any]:
+def _pages(
+    fetch: Callable[..., Any], rows: str, *, cursor: str | None, query_in_cursor: bool = False, **options: Any
+) -> Iterator[Any]:
     while True:
         page = fetch(cursor=cursor, **options)
         yield from getattr(page, rows)
         if not page.next_cursor or page.next_cursor == cursor:
             return
         cursor = page.next_cursor
+        if query_in_cursor:  # the cursor holds the query it continues
+            options = {"limit": options["limit"]}
 
 
 class ClientMethods:

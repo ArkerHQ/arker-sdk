@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 import textwrap
 
-from sdk_operations import ARGUMENTS, COMMA_SEPARATED, WRAPPED, Operation, require, resolve
+from sdk_operations import ARGUMENTS, COMMA_SEPARATED, QUERY_IN_CURSOR, WRAPPED, Operation, require, resolve
 
 # What the contract does not say about the Go client.
 ABSENT_OK = {"deleteFilesystem", "deleteMount", "deleteSession", "deleteVm", "listSessions"}  # gone reads as done
@@ -291,6 +291,7 @@ class GoContract:
                 "rows": go_name(op.rows),
                 "item": self.shaped[item]["x-type"],
                 "next": "valueOf(page.NextCursor)" if pointer else "page.NextCursor",
+                "query_in_cursor": op.id in QUERY_IN_CURSOR,
             }
         return out
 

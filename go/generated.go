@@ -1501,8 +1501,12 @@ func (c *Client) ListEvents(ctx context.Context, opts ListEventsOptions) (*Event
 // after the first error.
 func (c *Client) AllEvents(ctx context.Context, opts ListEventsOptions) iter.Seq2[Event, error] {
 	return pages(opts.Cursor, func(cursor string) ([]Event, string, error) {
-		opts.Cursor = cursor
-		page, err := c.ListEvents(ctx, opts)
+		next := opts
+		if cursor != opts.Cursor { // the cursor holds the query it continues
+			next = ListEventsOptions{Limit: opts.Limit}
+		}
+		next.Cursor = cursor
+		page, err := c.ListEvents(ctx, next)
 		if err != nil {
 			return nil, "", err
 		}
@@ -1540,8 +1544,9 @@ func (c *Client) ListFilesystems(ctx context.Context, opts ListFilesystemsOption
 // after the first error.
 func (c *Client) AllFilesystems(ctx context.Context, opts ListFilesystemsOptions) iter.Seq2[Filesystem, error] {
 	return pages(opts.Cursor, func(cursor string) ([]Filesystem, string, error) {
-		opts.Cursor = cursor
-		page, err := c.ListFilesystems(ctx, opts)
+		next := opts
+		next.Cursor = cursor
+		page, err := c.ListFilesystems(ctx, next)
 		if err != nil {
 			return nil, "", err
 		}
@@ -1580,8 +1585,9 @@ func (v *VM) ListMounts(ctx context.Context, opts ListMountsOptions) (*MountList
 // after the first error.
 func (v *VM) AllMounts(ctx context.Context, opts ListMountsOptions) iter.Seq2[Mount, error] {
 	return pages(opts.Cursor, func(cursor string) ([]Mount, string, error) {
-		opts.Cursor = cursor
-		page, err := v.ListMounts(ctx, opts)
+		next := opts
+		next.Cursor = cursor
+		page, err := v.ListMounts(ctx, next)
 		if err != nil {
 			return nil, "", err
 		}
@@ -1703,8 +1709,9 @@ func (c *Client) ListPools(ctx context.Context, opts ListPoolsOptions) (*PoolLis
 // after the first error.
 func (c *Client) AllPools(ctx context.Context, opts ListPoolsOptions) iter.Seq2[Pool, error] {
 	return pages(opts.Cursor, func(cursor string) ([]Pool, string, error) {
-		opts.Cursor = cursor
-		page, err := c.ListPools(ctx, opts)
+		next := opts
+		next.Cursor = cursor
+		page, err := c.ListPools(ctx, next)
 		if err != nil {
 			return nil, "", err
 		}
@@ -1767,8 +1774,9 @@ func (v *VM) ListRuns(ctx context.Context, opts ListRunsOptions) (*RunList, erro
 // after the first error.
 func (v *VM) AllRuns(ctx context.Context, opts ListRunsOptions) iter.Seq2[RunSummary, error] {
 	return pages(opts.Cursor, func(cursor string) ([]RunSummary, string, error) {
-		opts.Cursor = cursor
-		page, err := v.ListRuns(ctx, opts)
+		next := opts
+		next.Cursor = cursor
+		page, err := v.ListRuns(ctx, next)
 		if err != nil {
 			return nil, "", err
 		}
@@ -1809,8 +1817,9 @@ func (v *VM) ListSessions(ctx context.Context, opts ListSessionsOptions) (*Sessi
 // after the first error.
 func (v *VM) AllSessions(ctx context.Context, opts ListSessionsOptions) iter.Seq2[Session, error] {
 	return pages(opts.Cursor, func(cursor string) ([]Session, string, error) {
-		opts.Cursor = cursor
-		page, err := v.ListSessions(ctx, opts)
+		next := opts
+		next.Cursor = cursor
+		page, err := v.ListSessions(ctx, next)
 		if err != nil {
 			return nil, "", err
 		}

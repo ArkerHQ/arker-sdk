@@ -83,8 +83,14 @@ func ({{x-receiver}}) {{x-name}}(ctx context.Context{{#x-args}}, {{{.}}}{{/x-arg
 // after the first error.
 func ({{x-receiver}}) All{{rows}}(ctx context.Context, opts {{x-options}}) iter.Seq2[{{item}}, error] {
 	return pages(opts.Cursor, func(cursor string) ([]{{item}}, string, error) {
-		opts.Cursor = cursor
-		page, err := {{x-self}}.{{x-name}}(ctx, opts)
+		next := opts
+{{#query_in_cursor}}
+		if cursor != opts.Cursor { // the cursor holds the query it continues
+			next = {{x-options}}{Limit: opts.Limit}
+		}
+{{/query_in_cursor}}
+		next.Cursor = cursor
+		page, err := {{x-self}}.{{x-name}}(ctx, next)
 		if err != nil {
 			return nil, "", err
 		}

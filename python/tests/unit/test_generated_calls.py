@@ -76,3 +76,14 @@ def test_only_a_dict_update_can_clear_a_field(api) -> None:
         with pytest.raises(sdk.ArkerError):
             client.update_pool("p1", request)
     assert [json.loads(request.content) for request in asked] == [{"name": None}, {}]
+
+
+def test_a_walk_over_events_sends_only_the_limit_with_a_cursor(api) -> None:
+    client, asked, answers = api
+    answers += [httpx.Response(200, json={"events": [], "next_cursor": cursor}) for cursor in ("two", "three", None)]
+    assert list(client.all_events(states=["failed"], limit=1)) == []
+    assert [str(request.url.query, "ascii") for request in asked] == [
+        "states=failed&limit=1",
+        "limit=1&cursor=two",
+        "limit=1&cursor=three",
+    ]
