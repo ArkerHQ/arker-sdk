@@ -10,6 +10,7 @@ import glob
 import hashlib
 import os
 import posixpath
+import re
 import urllib.parse
 import urllib.request
 from shlex import quote
@@ -34,11 +35,10 @@ class _VM(Protocol):
 
 
 def _env_value(value: str) -> str:
-    """Quote an ENV or ARG value while preserving shell expansion."""
+    """The shell word for an ENV or ARG value, where ``$$`` is a literal dollar."""
     if "$" not in value:
         return quote(value)
-    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("`", "\\`")
-    return f'"{escaped}"'
+    return '"' + re.sub(r'\$\$|[\\"`]', lambda match: "\\" + match[0][0], value) + '"'
 
 
 def _find(source: str, root: str) -> list[tuple[str, str]]:
