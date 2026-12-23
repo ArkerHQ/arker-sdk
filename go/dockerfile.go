@@ -30,6 +30,10 @@ func (c *Client) forkDockerfile(ctx context.Context, req ForkRequest) (*VM, erro
 		return nil, refuse("IdempotencyKey is not supported with Dockerfile: a build is many requests, so a key " +
 			"cannot make it repeatable. Fork without a key, or fork the image with the key")
 	}
+	if req.Image != "" || req.SourceVMID != "" || req.SourceVMName != "" {
+		return nil, refuse("a Dockerfile names its own image: leave out Image, SourceVMID and SourceVMName, " +
+			"and use Client.Fork, not VM.Fork")
+	}
 	text, root := req.Dockerfile, req.Context
 	if info, err := os.Stat(req.Dockerfile); err == nil && info.Mode().IsRegular() {
 		raw, err := os.ReadFile(req.Dockerfile)
@@ -137,7 +141,10 @@ func (b *build) run(ctx context.Context, command string) error {
 	if err != nil {
 		return err
 	}
-	problem := "no exit status: a program an earlier instruction started may be holding the session"
+	problem := "ended with no exit status"
+	if result.FailReason == "" {
+		problem += ": a program an earlier step started may be holding the session"
+	}
 	if result.ExitCode != nil {
 		if *result.ExitCode == 0 {
 			return nil
