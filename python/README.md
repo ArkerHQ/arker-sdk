@@ -48,7 +48,8 @@ vm.delete()
 The SDK sends a request again only when that cannot do the work twice. Every
 `fork` carries an idempotency key, so a fork whose answer is lost still makes one
 VM. If it fails for good, `ArkerError.idempotency_key` is the key it sent: fork
-again with it to get the same VM.
+again with it to get the same VM. When a Dockerfile build fails, its VM
+is deleted, so that error has no key.
 
 `call_timeout` limits a whole call in seconds, with its retries and polling. A
 call that reaches it raises `ArkerError` with code `timeout`. Set it on `Arker()`,
