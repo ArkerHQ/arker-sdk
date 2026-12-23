@@ -268,6 +268,24 @@ func TestAFailedBuildDeletesItsVM(t *testing.T) {
 	}
 }
 
+func TestABuildThatCannotFindItsDirectoryFails(t *testing.T) {
+	for _, exit := range []string{"1", "null"} {
+		deleted := false
+		c, done := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+			if deleted = r.Method == http.MethodDelete; deleted || r.URL.Path == "/v1/fork" {
+				fmt.Fprint(w, forkVM)
+				return
+			}
+			fmt.Fprintf(w, `{"state":"completed","exit_code":%s,"stderr":"gone"}`, exit)
+		})
+		defer done()
+		_, err := c.Fork(context.Background(), arker.ForkRequest{Dockerfile: "FROM ubuntu\n"})
+		if wantError(t, err, "FROM step"); !deleted {
+			t.Errorf("exit %s: the VM was left", exit)
+		}
+	}
+}
+
 func TestABuildThatCannotStartForksNothing(t *testing.T) {
 	c, calls := buildServer(t, "", nil, succeed)
 	for name, req := range map[string]arker.ForkRequest{

@@ -1809,17 +1809,19 @@ async function testQueueingWindowDrainsThenSurfacesUnavailable(): Promise<void> 
     fetch: fetchImpl.fetch,
     retry: { attempts: 4, baseDelayMs: 1, jitterMs: 0 },
   });
-  const started = Date.now();
-  await assert.rejects(
-    client.vm("vm-1").run("true", { queueing_timeout: 3 }),
-    (error: unknown) => error instanceof ArkerError && error.code === "unavailable" && error.status === 503,
-  );
-  const elapsed = Date.now() - started;
+  const elapsed = await withFakeClock(async () => {
+    const started = Date.now();
+    await assert.rejects(
+      client.vm("vm-1").run("true", { queueing_timeout: 3 }),
+      (error: unknown) => error instanceof ArkerError && error.code === "unavailable" && error.status === 503,
+    );
+    return Date.now() - started;
+  });
   const sent = fetchImpl.calls.map(
     (call) => (JSON.parse(call.body ?? "{}") as { queueing_timeout?: number }).queueing_timeout,
   );
   assert.deepEqual(sent, [3, 2, 1]);
-  assert.ok(elapsed >= 2_000 && elapsed < 5_000, `waited ${elapsed}ms`);
+  assert.equal(elapsed, 2_000);
 }
 
 async function testQueueingTimeoutRespectsRetryFalse(): Promise<void> {
