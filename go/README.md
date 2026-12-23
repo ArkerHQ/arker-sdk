@@ -93,11 +93,27 @@ A key remains bound to its request. Reusing it for a different request returns
 
 ```go
 var apiErr *arker.Error
-if errors.As(err, &apiErr) { /* branch on apiErr.Code, never on Message */ }
+if errors.As(err, &apiErr) {
+	// Branch on apiErr.Code, never on Message. Details says which limit or resource.
+	if left := apiErr.Recovery; left != nil && left.Context != nil && left.Context.RunID != "" {
+		// What became of the run. ctx may have ended, so this takes a fresh one.
+		run, err := vm.GetRun(context.Background(), left.Context.RunID)
+	}
+}
 
 arker.IsNotFound(err)   // 404
 arker.IsConflict(err)   // 409
 ```
+
+`Recovery` is also there when `Run` stops waiting for a run it started: the context
+ended, `Timeout` passed, or the API stopped answering. `Recovery.Work` is
+`not_started`, `stopped`, `continuing` or `unknown`. With `unknown`, the command may
+have done some of its work, and may still be going.
+
+A run that starts and then fails can come back as a result, not an error: check
+`State` and `FailReason`. A failed run keeps its key, so running the command again
+takes a new key. The SDK never does that for you, because only you know whether the
+command is safe to run twice. `RequestID` is what to give Arker's support.
 
 `UnknownOutcomeError` means a **mutation** got no usable answer, so whether the
 server acted is unknown. Except for a fork, whose key makes it safe

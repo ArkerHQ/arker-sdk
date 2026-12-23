@@ -2674,6 +2674,9 @@ def test_explicit_timeout_still_bounds_the_wait(monkeypatch) -> None:
     assert excinfo.value.code == "timeout"
     # The message must tell the caller the run survives server-side.
     assert "run_bound" in str(excinfo.value)
+    assert excinfo.value.recovery == sdk.RecoveryContext(
+        "unknown", sdk.RecoveryDetails(vm_id="vm_1", run_id="run_bound")
+    )
 
 
 def test_polling_gives_up_when_the_service_stops_answering(monkeypatch) -> None:
@@ -2702,6 +2705,9 @@ def test_polling_gives_up_when_the_service_stops_answering(monkeypatch) -> None:
 
     assert excinfo.value.code == "unavailable"
     assert "consecutive poll failures" in str(excinfo.value)
+    assert excinfo.value.recovery == sdk.RecoveryContext(
+        "unknown", sdk.RecoveryDetails(vm_id="vm_1", run_id="run_gone")
+    )
 
 
 def test_a_poll_blip_does_not_end_an_unbounded_wait(monkeypatch) -> None:

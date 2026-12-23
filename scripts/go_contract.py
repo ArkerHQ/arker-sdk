@@ -124,7 +124,8 @@ class GoContract:
     def variants(self, schema: dict) -> list[dict]:
         """The objects a schema can be, or [] when it is not an object."""
         schema = self.resolve(schema)
-        require("allOf" not in schema, "allOf is not supported")
+        # A condition says which values go together, and adds no field.
+        require(all("if" in part for part in schema.get("allOf", [])), "allOf is not supported")
         if "properties" in schema:
             return [schema]
         return [found for branch in schema.get("oneOf", []) for found in self.variants(branch)]

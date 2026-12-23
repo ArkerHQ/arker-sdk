@@ -593,6 +593,7 @@ interface RetryConfig {
 }
 
 export type ErrorBody = ApiSchema<"ErrorBody">;
+export type RecoveryContext = ApiSchema<"RecoveryContext">;
 
 export class ArkerError extends Error {
   readonly code: string;
@@ -600,13 +601,19 @@ export class ArkerError extends Error {
   /** The idempotency key the failed call sent, if any. Retry with it to get the
    * result of the first call rather than a second one. */
   idempotencyKey?: string;
+  /** Whether the work was done, and which VM and run the call left, if known. */
+  readonly recovery?: RecoveryContext;
 
   constructor(code: string, message: string, status: number,
-    readonly body?: ErrorBody | SyncFileError, readonly raw?: unknown, options?: { cause?: unknown }) {
+    readonly body?: ErrorBody | SyncFileError, readonly raw?: unknown,
+    options?: { cause?: unknown; recovery?: RecoveryContext }) {
     super(`${code}: ${message}`, options);
     this.name = "ArkerError";
     this.code = code;
     this.status = status;
+    // From raw, because an error this version does not know has no body.
+    const sent = isObject(raw) && isObject(raw.recovery) ? raw.recovery as RecoveryContext : undefined;
+    this.recovery = options?.recovery ?? sent;
   }
 }
 
@@ -1185,6 +1192,7 @@ export class VM extends VmMethods {
     const stdoutCursor: RunOutputCursor = { emitted: new Uint8Array(0), replaced: false };
     const stderrCursor: RunOutputCursor = { emitted: new Uint8Array(0), replaced: false };
     const deadline = budgetMs === null ? null : Date.now() + budgetMs;
+    const recovery: RecoveryContext = { work: "unknown", context: { vm_id: this.id, run_id: runId } };
     const checkBudget = () => {
       // Both are null together; naming both spares a non-null assertion.
       if (budgetMs !== null && deadline !== null && Date.now() >= deadline) {
@@ -1192,7 +1200,7 @@ export class VM extends VmMethods {
           "timeout",
           `run ${runId} did not reach a terminal state within ${Math.round(budgetMs / 1000)}s; ` +
             `it continues server-side - poll getRun(${JSON.stringify(runId)}) to retrieve it`,
-          0,
+          0, undefined, undefined, { recovery },
         );
       }
     };
@@ -1208,7 +1216,7 @@ export class VM extends VmMethods {
             call.ended.code,
             `stopped waiting for run ${runId}; it continues server-side - poll ` +
               `getRun(${JSON.stringify(runId)}) to retrieve it`,
-            0, undefined, undefined, { cause: call.ended.cause },
+            0, undefined, undefined, { cause: call.ended.cause, recovery },
           );
         }
         consecutiveFailures += 1;
@@ -1219,7 +1227,7 @@ export class VM extends VmMethods {
             `run ${runId}: ${consecutiveFailures} consecutive poll failures ` +
               `(last: ${code}); the run may still be going server-side - poll ` +
               `getRun(${JSON.stringify(runId)}) to retrieve it`,
-            0,
+            0, undefined, undefined, { cause: error, recovery },
           );
         }
         checkBudget();
@@ -1666,7 +1674,7 @@ export class VM extends VmMethods {
       const error = result.error ?? undefined;
       if (!error) return result;
       lastError = serverError(error, 200, true);
-      const work = recoveryWork(lastError);
+      const work = lastError.recovery?.work;
       const again = lastError.code === "unavailable" && (work === undefined || work === "not_started");
       if (!again || attempt === attempts - 1) break;
       await this._client._limits().sleep(this._client._retryDelay(attempt));
@@ -2231,7 +2239,7 @@ async function requestJson<T>(
       );
       // Every SDK follows this rule; tests/request-cases.json is the shared definition.
       sendAgain = isRetryable(error)
-        && (repeatable || neverStarted(error) || (Boolean(key) && recoveryWork(error) === undefined));
+        && (repeatable || neverStarted(error) || (Boolean(key) && error.recovery?.work === undefined));
     } catch (cause) {
       if (call.ended) throw cause;
       error = unansweredError(method, url, repeatable, key, cause);
@@ -2306,15 +2314,10 @@ function isRetryable(error: ArkerError): boolean {
   return error.status === 408 || error.status >= 500;
 }
 
-/** The API's word on whether the failed request did any work, if it says. */
-function recoveryWork({ raw }: ArkerError): unknown {
-  return isObject(raw) && isObject(raw.recovery) ? raw.recovery.work : undefined;
-}
-
 /** Whether the API says the request did no work. */
 function neverStarted(error: ArkerError): boolean {
   const details = isObject(error.raw) && isObject(error.raw.details) ? error.raw.details : {};
-  return recoveryWork(error) === "not_started"
+  return error.recovery?.work === "not_started"
     || error.code === "request_timeout"
     || (error.code === "rate_limited" && details.limiter === "arker");
 }

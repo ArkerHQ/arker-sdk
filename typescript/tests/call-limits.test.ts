@@ -24,7 +24,7 @@ function client(reply: (request: string, init: RequestInit) => Reply): { arker: 
   return { arker, requests };
 }
 
-const stopped: { name: string; reply: (request: string) => Reply; call: (arker: Arker) => Promise<unknown>; sent: string[]; key?: string; message?: RegExp }[] = [
+const stopped: { name: string; reply: (request: string) => Reply; call: (arker: Arker) => Promise<unknown>; sent: string[]; key?: string; message?: RegExp; recovery?: ArkerError['recovery'] }[] = [
   {
     name: 'a request', reply: silence,
     call: (arker) => arker.fork({ source_vm_name: 'base', idempotencyKey: 'fork-1' }), sent: ['POST /fork'], key: 'fork-1',
@@ -38,6 +38,7 @@ const stopped: { name: string; reply: (request: string) => Reply; call: (arker: 
     reply: (request) => json({ ...COMPLETED, ...(request.startsWith('POST') && { stdout: undefined }), run_id: 'run_1', state: 'running' }),
     call: (arker) => arker.vm('vm_1').run('true', { idempotencyKey: 'run-1' }),
     sent: ['POST /vms/vm_1/runs', 'GET /vms/vm_1/runs/run_1'], key: 'run-1', message: /getRun\("run_1"\)/,
+    recovery: { work: 'unknown', context: { vm_id: 'vm_1', run_id: 'run_1' } },
   },
   {
     name: 'a download',
@@ -46,7 +47,7 @@ const stopped: { name: string; reply: (request: string) => Reply; call: (arker: 
   },
 ];
 
-for (const { name, reply, call, sent, key, message } of stopped) {
+for (const { name, reply, call, sent, key, message, recovery } of stopped) {
   test(`the time limit and a cancel stop ${name} at once`, async () => {
     const reason = new Error('the user left');
     const controller = new AbortController();
@@ -60,6 +61,7 @@ for (const { name, reply, call, sent, key, message } of stopped) {
       assert.deepEqual([error.code, error.status, error.idempotencyKey], [code, 0, key]);
       assert.equal(error.cause, code === 'cancelled' ? reason : undefined);
       if (message) assert.match(error.message, message);
+      assert.deepEqual(error.recovery, recovery);
       assert.deepEqual(requests, sent);
     }
   });

@@ -58,6 +58,8 @@ from .generated.api_models import (
     Pool,
     PoolCommitment,
     PtyTicketResponse,
+    RecoveryContext,
+    RecoveryDetails,
     ResourcesAutoscalingUpdate,
     ResourcesInput,
     Run,
@@ -277,8 +279,14 @@ class ArkerError(Exception):
     # The key the failed call sent, if any. A fork sent again with it returns
     # the VM the first one made.
     idempotency_key: str | None = None
+    # Whether the work was done, and which VM and run the call left, if known.
+    recovery: RecoveryContext | None = None
 
     def __post_init__(self) -> None:
+        # From raw, because an error this version does not know has no body.
+        sent = _object(self.raw).get("recovery")
+        if self.recovery is None and "work" in _object(sent):
+            self.recovery = _decode_model(RecoveryContext, sent)
         Exception.__init__(self, f"{self.code}: {self.message}")
 
 
@@ -822,6 +830,7 @@ class VM(VmMethods):
         budget_s = run_poll_budget_s(timeout)
         deadline = None if budget_s is None else time.monotonic() + budget_s
         limit = self._client._deadline
+        left_running = RecoveryContext("unknown", RecoveryDetails(vm_id=self.id, run_id=run_id))
         delay = RUN_POLL_INITIAL_S
         consecutive_failures = 0
         while True:
@@ -837,6 +846,7 @@ class VM(VmMethods):
                         f"failures (last: {e.code}); the run may still be going "
                         f'server-side - poll get_run("{run_id}") to retrieve it',
                         0,
+                        recovery=left_running,
                     ) from e
             else:
                 consecutive_failures = 0
@@ -848,6 +858,7 @@ class VM(VmMethods):
                     f"run {run_id} did not reach a terminal state in time; it "
                     f'continues server-side - poll get_run("{run_id}") to retrieve it',
                     0,
+                    recovery=left_running,
                 )
             delay = min(RUN_POLL_MAX_S, delay * RUN_POLL_BACKOFF)
 
@@ -1979,7 +1990,7 @@ def _is_retryable(error: ArkerError) -> bool:
 
 def _work(error: ArkerError) -> str | None:
     """What the API says became of the work, if it says."""
-    return _object(_object(error.raw).get("recovery")).get("work")
+    return error.recovery.work if error.recovery else None
 
 
 def _never_started(error: ArkerError) -> bool:

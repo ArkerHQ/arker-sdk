@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -50,6 +51,12 @@ type requestCases struct {
 			Answer answer
 		}
 	} `json:"failed_forks"`
+	FailedRuns struct {
+		Cases []struct {
+			Name   string
+			Answer answer
+		}
+	} `json:"failed_runs"`
 	FileErrors struct {
 		Cases []struct {
 			Name     string
@@ -65,7 +72,7 @@ func readRequestCases(t *testing.T) (cases requestCases) {
 	if err == nil {
 		err = json.Unmarshal(raw, &cases)
 	}
-	if err != nil || len(cases.Cases) == 0 || len(cases.FailedForks.Cases) == 0 || len(cases.FileErrors.Cases) == 0 {
+	if err != nil || len(cases.Cases) == 0 || len(cases.FailedForks.Cases) == 0 || len(cases.FailedRuns.Cases) == 0 || len(cases.FileErrors.Cases) == 0 {
 		t.Fatalf("no request cases: %v", err)
 	}
 	return cases
@@ -143,6 +150,37 @@ func TestAFailedForkReportsItsKey(t *testing.T) {
 			_, err := c.Fork(context.Background(), arker.ForkRequest{SourceVMName: "base"})
 			if got := reportedKey(err); got == "" || got != keys()[0] {
 				t.Fatalf("sent key %q, reported %q: %v", keys()[0], got, err)
+			}
+		})
+	}
+}
+
+func TestARunTheAPIEndsSaysWhy(t *testing.T) {
+	for _, tc := range readRequestCases(t).FailedRuns.Cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			c, keys := answering(t, tc.Answer, 100)
+			_, err := c.VM("vm_1").Run(context.Background(), arker.RunRequest{Command: "true", IdempotencyKey: "run-1"})
+			var got *arker.Error
+			if !errors.As(err, &got) || !slices.Equal(keys(), []string{"run-1"}) {
+				t.Fatalf("sent keys %q, got %v", keys(), err)
+			}
+			var want struct {
+				Error struct {
+					Code      string
+					RequestID string `json:"request_id"`
+					Details   json.RawMessage
+					Recovery  *arker.RecoveryContext
+				}
+			}
+			if err := json.Unmarshal(tc.Answer.Body, &want); err != nil {
+				t.Fatal(err)
+			}
+			if got.Code != want.Error.Code || got.RequestID != want.Error.RequestID || string(got.Details) != string(want.Error.Details) {
+				t.Errorf("got %+v, want %+v", got, want.Error)
+			}
+			if got.Recovery == nil || got.Recovery.Context == nil || got.Recovery.Context.RunID != "run_1" ||
+				!reflect.DeepEqual(got.Recovery, want.Error.Recovery) {
+				t.Errorf("got recovery %+v, want %+v", got.Recovery, want.Error.Recovery)
 			}
 		})
 	}
