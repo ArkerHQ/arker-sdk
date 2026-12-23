@@ -281,34 +281,36 @@ func (c *Client) backoff(ctx context.Context, attempt int, err *Error) bool {
 	}
 }
 
+// errorBody is an API error on the wire.
+type errorBody struct {
+	Details    json.RawMessage `json:"details"`
+	Code       string          `json:"code"`
+	Message    string          `json:"message"`
+	Retryable  *bool           `json:"retryable"`
+	RetryAfter *float64        `json:"retry_after_seconds"`
+	Recovery   struct {
+		Work string `json:"work"`
+	} `json:"recovery"`
+}
+
+func (b errorBody) decode(status int) *Error {
+	return &Error{
+		StatusCode: status, Code: b.Code, Message: b.Message, Details: b.Details,
+		Retryable: b.Retryable, RetryAfter: b.RetryAfter, work: b.Recovery.Work,
+	}
+}
+
 func decodeError(status int, raw []byte) *Error {
-	out := &Error{StatusCode: status, Code: "internal"}
 	var envelope struct {
-		Error struct {
-			Details    json.RawMessage `json:"details"`
-			Code       string          `json:"code"`
-			Message    string          `json:"message"`
-			Retryable  *bool           `json:"retryable"`
-			RetryAfter *float64        `json:"retry_after_seconds"`
-			Recovery   *struct {
-				Work string `json:"work"`
-			} `json:"recovery"`
-		} `json:"error"`
+		Error errorBody `json:"error"`
 	}
-	if json.Unmarshal(raw, &envelope) == nil && envelope.Error.Code != "" {
-		out.Details = envelope.Error.Details
-		out.Code = envelope.Error.Code
-		out.Message = envelope.Error.Message
-		out.Retryable = envelope.Error.Retryable
-		out.RetryAfter = envelope.Error.RetryAfter
-		if envelope.Error.Recovery != nil {
-			out.work = envelope.Error.Recovery.Work
-		}
+	if json.Unmarshal(raw, &envelope) != nil || envelope.Error.Code == "" {
+		envelope.Error = errorBody{Code: "internal"}
 	}
-	if out.Message == "" {
-		out.Message = strings.TrimSpace(string(raw))
+	if envelope.Error.Message == "" {
+		envelope.Error.Message = strings.TrimSpace(string(raw))
 	}
-	return out
+	return envelope.Error.decode(status)
 }
 
 func firstNonEmpty(values ...string) string {
