@@ -193,6 +193,15 @@ def test_a_failing_run_aborts_the_build(context):
     assert vm.commands == ["ok-one", "boom"], "the step after the failure must not run"
 
 
+def test_a_step_the_platform_ended_gives_its_reason(context, monkeypatch):
+    lost = SimpleNamespace(
+        exit_code=None, state="failed", stdout="", stderr="", fail_reason="the VM became unavailable"
+    )
+    monkeypatch.setattr(FakeVM, "run", lambda *_, **__: lost)
+    with pytest.raises(BuildError, match="the VM became unavailable"):
+        apply_steps(FakeVM(), parse_dockerfile("FROM x\nRUN make\n").steps, str(context))
+
+
 def test_a_failing_copy_chown_aborts_the_build(context):
     """The chown after a COPY is a real command and can fail like any other."""
     vm = FakeVM(exit_codes={"chown": 1})
