@@ -119,7 +119,8 @@ export async function applySteps(
     return several || dest.endsWith("/") || path === workdir ? nodePath.posix.join(path, name) : path;
   };
 
-  for (const { instruction, args, chown, checksum } of [{ instruction: "FROM", args: [] } as Step, ...steps]) {
+  const start: Step = { instruction: "FROM", args: [] };
+  for (const { instruction, args, chown, checksum } of [start, ...steps]) {
     const run = async (command: string): Promise<string | undefined> => {
       const result = (await vm.run(command, { queueing_timeout: options.queueingTimeout })) as {
         exitCode?: number | null;
