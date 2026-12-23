@@ -30,9 +30,9 @@ export type BuildTarget = {
   syncDir(localDir: string, remoteDir: string, options?: Record<string, unknown>): Promise<unknown>;
 };
 
-/** Quote an ENV or ARG value while preserving shell expansion. */
+/** The shell word for an `ENV` or `ARG` value, where `$$` is a literal dollar. */
 function envValue(value: string): string {
-  return value.includes("$") ? `"${value.replace(/[\\"`]/g, "\\$&")}"` : shellQuote(value);
+  return value.includes("$") ? `"${value.replace(/\$\$|[\\"`]/g, (match) => `\\${match[0]}`)}"` : shellQuote(value);
 }
 
 /** What a COPY source names, relative to the context root, and the file or directory each one leads to. */

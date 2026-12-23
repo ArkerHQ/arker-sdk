@@ -17,7 +17,8 @@ import (
 //
 // Args are its words. RUN, ENTRYPOINT and CMD have one, a shell command line.
 // ENV, ARG and LABEL have NAME=value pairs, and an ARG with no default is a
-// bare NAME.
+// bare NAME. In the value of an ENV or ARG, ${NAME...} expands and $$ is a
+// literal dollar.
 type Step struct {
 	Instruction string
 	Args        []string
@@ -60,10 +61,13 @@ func Parse(text string) (image string, steps []Step, err error) {
 				return "", nil, errors.New("multi-stage dockerfiles are not supported (found more than one FROM): " +
 					"flatten to a single stage, or fork from an already-built image reference")
 			}
-			_, arg = lex.flags(arg)
+			_, arg, err = lex.flags(arg, name)
 			words := strings.Fields(arg)
-			if len(words) != 1 && (len(words) != 3 || !strings.EqualFold(words[1], "as")) {
+			if err == nil && len(words) != 1 && (len(words) != 3 || !strings.EqualFold(words[1], "as")) {
 				return "", nil, errors.New("FROM requires an image reference, with nothing after it but `AS <name>`")
+			}
+			if err != nil {
+				return "", nil, fmt.Errorf("%s %w", name, err)
 			}
 			if image = words[0]; strings.Contains(image, "$") {
 				return "", nil, fmt.Errorf("FROM referencing a build ARG (`%s`) is not supported: give a literal "+
@@ -87,8 +91,8 @@ func Parse(text string) (image string, steps []Step, err error) {
 		case "COPY", "ADD":
 			err = step.readTransfer(lex, arg)
 		case "ENV", "LABEL", "ARG":
-			if lex.unclosed(arg) {
-				err = errUnclosed
+			if strings.TrimSpace(lex.word.ReplaceAllString(arg, "")) != "" {
+				err = errUnparseable
 				break
 			}
 			step.Args = lex.word.FindAllString(arg, -1)
@@ -97,16 +101,18 @@ func Parse(text string) (image string, steps []Step, err error) {
 				step.Args = []string{key + "=" + value}
 			}
 			for i, pair := range step.Args {
-				if step.Args[i] = lex.unquote(pair); !pairs[name].MatchString(step.Args[i]) {
+				if step.Args[i], err = lex.unquote(pair, name); err != nil {
+					break
+				}
+				if !pairs[name].MatchString(step.Args[i]) {
 					key, _, _ := strings.Cut(pair, "=") // the value may be a secret
 					err = fmt.Errorf("%s is not NAME=value with a valid environment variable name (letters, digits "+
 						"and underscore, not starting with a digit)", key)
+					break
 				}
 			}
 		case "WORKDIR", "USER":
-			if step.Args[0] = lex.unquote(arg); lex.unclosed(arg) {
-				err = errUnclosed
-			}
+			step.Args[0], err = lex.unquote(arg, name)
 		case "EXPOSE":
 		default:
 			return "", nil, fmt.Errorf("`%s` is not supported; supported directives are %s (single-stage only)", name, supported)
@@ -123,23 +129,27 @@ func Parse(text string) (image string, steps []Step, err error) {
 }
 
 var (
-	errUnclosed = errors.New("is not parseable: a quote is not closed, or nothing follows an escape character")
-	errHeredoc  = errors.New("with a heredoc (`<<EOF`) is not supported: join the lines with `&&`, or COPY a file")
+	errUnparseable = errors.New("is not parseable: a quote or `${` is not closed, `${...}` holds a quoted `}` or is not a " +
+		"substitution Docker supports, or nothing follows an escape character")
+	errHeredoc = errors.New("with a heredoc (`<<EOF`) is not supported: join the lines with `&&`, or COPY a file")
 )
 
 // readTransfer reads `[--flag=value]... <source>... <dest>`, or the words as a
 // JSON array.
 func (s *Step) readTransfer(lex lexer, arg string) error {
-	flags, words := lex.flags(arg)
+	flags, words, err := lex.flags(arg, s.Instruction)
+	if err != nil {
+		return err
+	}
 	if lex.heredoc(words) {
 		return errHeredoc
 	}
 	if s.Args = execForm(words); s.Args == nil {
 		for _, word := range strings.Fields(words) {
-			if lex.unclosed(word) {
-				return errUnclosed
+			if word, err = lex.unquote(word, s.Instruction); err != nil {
+				return err
 			}
-			s.Args = append(s.Args, lex.unquote(word))
+			s.Args = append(s.Args, word)
 		}
 	}
 	if s.Instruction == "ADD" {
@@ -178,8 +188,8 @@ func cutSpace(s string) (word, rest string) {
 
 // lexer reads quotes and continued lines with the file's escape character.
 type lexer struct {
-	continuation, word, quoted, escaped *regexp.Regexp
-	special                             string
+	continuation, word, quoted, part *regexp.Regexp
+	escape                           string
 }
 
 var (
@@ -196,13 +206,16 @@ func newLexer(text string) lexer {
 		return regexp.MustCompile(strings.ReplaceAll(pattern, "ESC", regexp.QuoteMeta(escape)))
 	}
 	const quoted = `'[^']*'|"([^"ESC]|ESC.)*"|ESC.`
+	// What a $ can start; any other, as in $(id), is literal. A shell sets the
+	// ones in the third group, such as $$ and $1, and Docker leaves them empty.
+	const dollar = `(\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\}))|(\$\{[A-Za-z_]\w*(?::?[-+?]|[#%/]))|(\$(?:\d+|[@*#?$!-]))`
 	return lexer{
 		// A doubled escape character does not continue the line.
 		continuation: compile(`(?m)(^|[^ESC])ESC[ \t\r]*\n`),
 		word:         compile(`([^'"\sESC]|` + quoted + `)+`),
 		quoted:       compile(quoted),
-		escaped:      compile(`ESC(["ESC])`),
-		special:      `'"` + escape,
+		part:         compile(`(?s)^(?:` + dollar + `|\$\{|ESC.|[^$'"}ESC]+|.)`),
+		escape:       escape,
 	}
 }
 
@@ -223,35 +236,76 @@ func (l lexer) instructions(text string) (found []string) {
 }
 
 // flags peels leading `--name=value` words off.
-func (l lexer) flags(arg string) (flags map[string]string, rest string) {
+func (l lexer) flags(arg, instruction string) (flags map[string]string, rest string, err error) {
 	flags = map[string]string{}
 	for strings.HasPrefix(arg, "--") {
 		var flag string
 		flag, arg = cutSpace(arg)
-		name, value, _ := strings.Cut(l.unquote(flag), "=")
+		if flag, err = l.unquote(flag, instruction); err != nil {
+			return nil, "", err
+		}
+		name, value, _ := strings.Cut(flag, "=")
 		flags[name] = value
 	}
-	return flags, arg
+	return flags, arg, nil
 }
 
 func (l lexer) heredoc(arg string) bool {
 	return heredoc.MatchString(l.quoted.ReplaceAllString(arg, "x"))
 }
 
-func (l lexer) unclosed(arg string) bool {
-	return strings.ContainsAny(l.quoted.ReplaceAllString(arg, ""), l.special)
-}
-
-func (l lexer) unquote(arg string) string {
-	return l.quoted.ReplaceAllStringFunc(arg, func(part string) string {
-		switch part[0] {
-		case '\'':
-			return part[1 : len(part)-1]
-		case '"':
-			return l.escaped.ReplaceAllString(part[1:len(part)-1], "$1")
+// unquote returns the value Docker's shell lexer reads, in the form Step gives.
+func (l lexer) unquote(text, instruction string) (string, error) {
+	expands := instruction == "ENV" || instruction == "ARG"
+	var value strings.Builder
+	var inside []string // the open `"` and `${`
+	for text != "" {
+		match := l.part.FindStringSubmatch(text)
+		part, name, open, unset := match[0], match[1], match[2], match[3]
+		text = text[len(part):]
+		last := ""
+		if len(inside) > 0 {
+			last = inside[len(inside)-1]
 		}
-		return part[1:]
-	})
+		switch {
+		case part == `"` && last == `"`:
+			inside = inside[:len(inside)-1]
+		case part == `"`:
+			inside = append(inside, part)
+		case part == "}" && last == "${":
+			inside = inside[:len(inside)-1]
+			value.WriteString(part)
+		case name != "" && expands:
+			value.WriteString("${" + strings.Trim(part, "${}") + "}")
+		case name != "":
+			value.WriteString(part)
+		case open != "":
+			inside = append(inside, "${")
+			value.WriteString(part)
+		case unset != "":
+		default:
+			bad := part == "${"
+			if part == "'" && last != `"` {
+				var closed bool
+				part, text, closed = strings.Cut(text, "'")
+				bad = !closed
+			} else if after, escaped := strings.CutPrefix(part, l.escape); escaped &&
+				(last != `"` || after == `"` || after == "$" || after == l.escape) {
+				part, bad = after, after == ""
+			}
+			if bad || strings.Contains(part, "}") && slices.Contains(inside, "${") {
+				return "", errUnparseable
+			}
+			if expands {
+				part = strings.ReplaceAll(part, "$", "$$")
+			}
+			value.WriteString(part)
+		}
+	}
+	if len(inside) > 0 {
+		return "", errUnparseable
+	}
+	return value.String(), nil
 }
 
 var special = regexp.MustCompile(`[^\w@%+=:,./-]`)

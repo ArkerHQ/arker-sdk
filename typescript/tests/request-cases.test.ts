@@ -63,6 +63,9 @@ async function answering(
     await use(new Arker({
       apiKey: 'k', baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`,
       retry: { baseDelayMs: 1, jitterMs: 0 },
+      // A given fetch is used as it is. Without one, Bun 1.3 throws while it
+      // tries HTTP/2 on a server that has only HTTP/1.1.
+      ...(protocol === 'HTTP/1.1' && { fetch: (url: Parameters<typeof fetch>[0], init?: RequestInit) => fetch(url, init) }),
     }), keys);
   } finally {
     for (const socket of sockets) socket.destroy();

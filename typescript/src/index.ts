@@ -18,6 +18,12 @@ type ApiQuery<Name extends keyof operations> = NonNullable<
 >;
 
 export const CHUNK_SIZE = 4 * 1024 * 1024;
+/**
+ * Chunks in flight at once for a file uploaded on its own. Uploads share an HTTP/2 session, and Bun
+ * fails requests when too much is queued on it, which happens with 8.
+ */
+const UPLOAD_CONCURRENCY = 4;
+let uploadsInProgress = 0;
 
 export const STREAM_MAX_BYTES = 64 * 1024 * 1024;
 
@@ -596,7 +602,7 @@ export class ArkerError extends Error {
   idempotencyKey?: string;
 
   constructor(code: string, message: string, status: number,
-    readonly body?: ErrorBody | SyncFileError, readonly raw?: unknown, options?: ErrorOptions) {
+    readonly body?: ErrorBody | SyncFileError, readonly raw?: unknown, options?: { cause?: unknown }) {
     super(`${code}: ${message}`, options);
     this.name = "ArkerError";
     this.code = code;
@@ -829,11 +835,8 @@ export class Arker extends ClientMethods {
     try {
       await client._limits().run((signal) => applySteps(vm, parsed.steps, contextRoot, { queueingTimeout, signal }));
     } catch (error) {
-      // What stopped the build must not stop the cleanup, nor the cleanup delay a stopped call.
-      const cleanup = deleteAfterFailedBuild(
-        vm.withOptions({ callTimeoutMs: Infinity, signal: new AbortController().signal }),
-      );
-      if (!client._limits().ended) await cleanup;
+      // What stopped the build must not stop the cleanup. Wait for it: nobody else knows the VM.
+      await deleteAfterFailedBuild(vm.withOptions({ callTimeoutMs: Infinity, signal: AbortSignal.timeout(20_000) }));
       throw error;
     }
     return vm.withOptions({});
@@ -1169,8 +1172,17 @@ export class VM extends VmMethods {
     const stdoutCursor: RunOutputCursor = { emitted: new Uint8Array(0), replaced: false };
     const stderrCursor: RunOutputCursor = { emitted: new Uint8Array(0), replaced: false };
     const deadline = budgetMs === null ? null : Date.now() + budgetMs;
-    // budgetMs and deadline are null together, so the throw below can read
-    // budgetMs without a non-null assertion.
+    const checkBudget = () => {
+      // Both are null together; naming both spares a non-null assertion.
+      if (budgetMs !== null && deadline !== null && Date.now() >= deadline) {
+        throw new ArkerError(
+          "timeout",
+          `run ${runId} did not reach a terminal state within ${Math.round(budgetMs / 1000)}s; ` +
+            `it continues server-side - poll getRun(${JSON.stringify(runId)}) to retrieve it`,
+          0,
+        );
+      }
+    };
     let consecutiveFailures = 0;
     for (let delay = 0; ; delay = delay ? Math.min(RUN_POLL_MAX_MS, Math.ceil(delay * RUN_POLL_BACKOFF)) : RUN_POLL_INITIAL_MS) {
       let run: RunRecord;
@@ -1197,6 +1209,7 @@ export class VM extends VmMethods {
             0,
           );
         }
+        checkBudget();
         continue;
       }
       consecutiveFailures = 0;
@@ -1214,14 +1227,7 @@ export class VM extends VmMethods {
         }
       }
       if (terminal) return runToCompletedResult(run);
-      if (budgetMs !== null && deadline !== null && Date.now() >= deadline) {
-        throw new ArkerError(
-          "timeout",
-          `run ${runId} did not reach a terminal state within ${Math.round(budgetMs / 1000)}s; ` +
-            `it continues server-side - poll getRun(${JSON.stringify(runId)}) to retrieve it`,
-          0,
-        );
-      }
+      checkBudget();
     }
   }
 
@@ -1596,16 +1602,41 @@ export class VM extends VmMethods {
     path: string, size: number, read: (start: number, length: number) => Promise<Uint8Array>, isSecret = false,
   ): Promise<void> {
     const uploadId = ulid();
-    let result: SyncWriteResult | undefined;
-    for (let start = 0; start < Math.max(size, 1); start += CHUNK_SIZE) {
+    const sendChunk = async (start: number): Promise<SyncWriteResult> => {
       const end = Math.min(start + CHUNK_SIZE, size);
       const data = await read(start, end - start);
-      result = await this.sendOneWrite({
+      return this.sendOneWrite({
         path, size, upload_id: uploadId, content: bytesToBase64(data),
         start, end, is_secret: isSecret,
       });
+    };
+
+    uploadsInProgress++;
+    try {
+      // The first chunk creates the upload, so the others start once it is accepted.
+      let result = await sendChunk(0);
+      if (size > CHUNK_SIZE) {
+        const lastStart = (Math.ceil(size / CHUNK_SIZE) - 1) * CHUNK_SIZE;
+        const inFlight = new Set<Promise<void>>();
+        const errors: unknown[] = [];
+        for (let start = CHUNK_SIZE; start < lastStart; start += CHUNK_SIZE) {
+          // Several uploads at once are already parallel, so each then sends one chunk at a time.
+          while (inFlight.size >= (uploadsInProgress > 1 ? 1 : UPLOAD_CONCURRENCY)) await Promise.race(inFlight);
+          if (errors.length > 0) break;
+          const chunk: Promise<void> = sendChunk(start)
+            .then(() => {}, (error: unknown) => { errors.push(error); })
+            .finally(() => inFlight.delete(chunk));
+          inFlight.add(chunk);
+        }
+        await Promise.all(inFlight);
+        if (errors.length > 0) throw errors[0];
+        // The last chunk completes the file, so it is sent only when every other chunk is stored.
+        result = await sendChunk(lastStart);
+      }
+      assertWriteComplete(result, "inline write");
+    } finally {
+      uploadsInProgress--;
     }
-    assertWriteComplete(result!, "inline write");
   }
 
   private async sendOneWrite(entry: SyncWriteEntry): Promise<SyncWriteResult> {
@@ -1722,7 +1753,11 @@ export class VM extends VmMethods {
     }
     const url = buildPtyWebSocketUrl(this.baseUrl, this.id, sessionId, { ...params, ticket });
     const factory = options.webSocketFactory ?? (useTicket ? browserPtyWebSocketFactory : nodePtyWebSocketFactory);
-    const socket = await factory(url, useTicket ? {} : { headers: this._client._authHeaders() });
+    const socket = await vm._client._limits().run(async (signal) => {
+      const opened = await factory(url, useTicket ? {} : { headers: this._client._authHeaders() });
+      if (signal.aborted) opened.close();
+      return opened;
+    });
     return new PtyConnectionImpl(sessionId, socket);
   }
 }

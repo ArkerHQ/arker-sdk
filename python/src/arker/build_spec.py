@@ -3,7 +3,7 @@
 ``tests/dockerfile-cases.json`` is the definition every SDK shares, and what
 ``docker build`` does is what it follows. Multi-stage builds, heredocs, a local
 ``ADD``, an ``ARG`` in ``FROM`` and every directive with no equivalent on a VM
-are refused by name. A ``$VAR`` is left as written: the shell expands it in
+are refused by name. ``$NAME`` is left as written: the shell expands it in
 ``RUN``, ``ENV`` and ``ARG``, and nothing does elsewhere.
 """
 
@@ -27,7 +27,8 @@ class Step:
 
     ``args`` are its words. ``RUN``, ``ENTRYPOINT`` and ``CMD`` have one, a
     shell command line. ``ENV``, ``ARG`` and ``LABEL`` have ``NAME=value``
-    pairs, and an ``ARG`` with no default is a bare ``NAME``.
+    pairs, and an ``ARG`` with no default is a bare ``NAME``. In the value of an
+    ``ENV`` or ``ARG``, ``${NAME...}`` expands and ``$$`` is a literal dollar.
     """
 
     instruction: str
@@ -71,6 +72,21 @@ _ESCAPE_DIRECTIVE = re.compile(
 )
 _HEREDOC = re.compile(r"(^|\s)\d*<<-?\s*[^<\s]")
 
+#: What a ``$`` can start; any other, as in ``$(id)``, is literal. A shell sets
+#: the ``unset`` ones, such as ``$$`` and ``$1``, and Docker leaves them empty.
+_DOLLAR = (
+    r"(?P<name>\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\}))"
+    r"|(?P<open>\$\{[A-Za-z_]\w*(?::?[-+?]|[#%/]))"
+    r"|(?P<unset>\$(?:\d+|[@*#?$!-]))"
+)
+
+
+def _unparseable(name: str) -> DockerfileError:
+    return DockerfileError(
+        f"{name} is not parseable: a quote or `${{` is not closed, `${{...}}` holds a quoted `}}` or is not a "
+        "substitution Docker supports, or nothing follows an escape character"
+    )
+
 
 class _Lexer:
     """Reads quotes and continued lines with the file's escape character."""
@@ -82,6 +98,7 @@ class _Lexer:
         quoted = rf"""'[^']*'|"(?:[^"{esc}]|{esc}.)*"|{esc}."""
         self.quoted = re.compile(quoted)
         self.word = re.compile(rf"""(?:[^'"\s{esc}]|{quoted})+""")
+        self.part = re.compile(rf"""{_DOLLAR}|\$\{{|{esc}.|[^$'"}}{esc}]+|.""", re.A)
         # A doubled escape character does not continue the line.
         self.continuation = re.compile(rf"(^|[^{esc}]){esc}[ \t\r]*\n", re.M)
 
@@ -91,20 +108,14 @@ class _Lexer:
         joined = self.continuation.sub(r"\1", "\n".join(lines) + "\n")
         return [line.strip() for line in joined.split("\n") if line.strip()]
 
-    def flags(self, arg: str) -> tuple[dict[str, str], str]:
+    def flags(self, arg: str, instruction: str) -> tuple[dict[str, str], str]:
         """Peel leading ``--name=value`` words off."""
         flags = {}
         while arg.startswith("--"):
             flag, arg = _cut(arg)
-            name, _, value = self.unquote(flag).partition("=")
+            name, _, value = self.unquote(flag, instruction).partition("=")
             flags[name] = value
         return flags, arg
-
-    def check(self, arg: str, name: str) -> None:
-        if any(char in self.quoted.sub("", arg) for char in ("'", '"', self.escape)):
-            raise DockerfileError(
-                f"{name} is not parseable: a quote is not closed, or nothing follows an escape character"
-            )
 
     def check_heredoc(self, arg: str, name: str) -> None:
         if _HEREDOC.search(self.quoted.sub("x", arg)):
@@ -112,14 +123,39 @@ class _Lexer:
                 f"{name} with a heredoc (`<<EOF`) is not supported: join the lines with `&&`, or COPY a file"
             )
 
-    def unquote(self, arg: str) -> str:
-        def plain(match: re.Match[str]) -> str:
-            part = match[0]
-            if part[0] == '"':
-                return re.sub(rf'{re.escape(self.escape)}(["{re.escape(self.escape)}])', r"\1", part[1:-1])
-            return part[1:-1] if part[0] == "'" else part[1:]
-
-        return self.quoted.sub(plain, arg)
+    def unquote(self, text: str, name: str) -> str:
+        """The value Docker's shell lexer reads, in the form :class:`Step` gives."""
+        expands = name in ("ENV", "ARG")
+        value = ""
+        inside = [""]  # the open `"` and `${`
+        while text:
+            match = self.part.match(text)
+            part, text = match[0], text[match.end() :]
+            quoted = inside[-1] == '"'
+            if part == '"':
+                inside.pop() if quoted else inside.append(part)
+            elif part == "}" and inside[-1] == "${":
+                inside.pop()
+                value += part
+            elif match["name"]:
+                value += "${" + part.strip("${}") + "}" if expands else part
+            elif match["open"]:
+                inside.append("${")
+                value += part
+            elif not match["unset"]:
+                bad = part == "${"
+                if part == "'" and not quoted:
+                    part, closing, text = text.partition("'")
+                    bad = not closing
+                elif part[0] == self.escape and (not quoted or part[1:] in ('"', "$", self.escape)):
+                    part = part[1:]
+                    bad = not part
+                if bad or ("}" in part and "${" in inside):
+                    raise _unparseable(name)
+                value += part.replace("$", "$$") if expands else part
+        if len(inside) > 1:
+            raise _unparseable(name)
+        return value
 
 
 def _cut(text: str) -> tuple[str, str]:
@@ -139,13 +175,11 @@ def _exec_form(arg: str) -> list[str] | None:
 
 def _transfer(name: str, arg: str, lexer: _Lexer) -> Step:
     """Read ``[--flag=value]... <source>... <dest>``, or the words as a JSON array."""
-    flags, words = lexer.flags(arg)
+    flags, words = lexer.flags(arg, name)
     lexer.check_heredoc(words, name)
     args = _exec_form(words)
     if args is None:
-        for word in words.split():
-            lexer.check(word, name)
-        args = [lexer.unquote(word) for word in words.split()]
+        args = [lexer.unquote(word, name) for word in words.split()]
     if name == "ADD":
         if len(args) != 2 or not args[0].startswith(("http://", "https://")):
             raise DockerfileError(
@@ -163,13 +197,14 @@ def _transfer(name: str, arg: str, lexer: _Lexer) -> Step:
 
 
 def _pairs(name: str, arg: str, lexer: _Lexer) -> list[str]:
-    lexer.check(arg, name)
     words = lexer.word.findall(arg)
+    if lexer.word.sub("", arg).strip():
+        raise _unparseable(name)
     key, value = _cut(arg)
     if name != "ARG" and value and "=" not in words[0]:
         # In the older form, `ENV NAME a value`, the rest is the value.
         words = [f"{key}={value}"]
-    pairs = [lexer.unquote(word) for word in words]
+    pairs = [lexer.unquote(word, name) for word in words]
     for pair in pairs:
         if not _PAIR[name].match(pair):
             # Only the name: the value may be a secret.
@@ -198,7 +233,7 @@ def parse_dockerfile(text: str) -> ParsedDockerfile:
                     "multi-stage dockerfiles are not supported (found more than one FROM): flatten to a single "
                     "stage, or fork from an already-built image reference"
                 )
-            words = lexer.flags(arg)[1].split()
+            words = lexer.flags(arg, name)[1].split()
             if len(words) != 1 and (len(words) != 3 or words[1].lower() != "as"):
                 raise DockerfileError("FROM requires an image reference, with nothing after it but `AS <name>`")
             image = words[0]
@@ -226,8 +261,7 @@ def parse_dockerfile(text: str) -> ParsedDockerfile:
         elif name in _PAIR:
             steps.append(Step(name, _pairs(name, arg, lexer)))
         elif name in ("WORKDIR", "USER"):
-            lexer.check(arg, name)
-            steps.append(Step(name, [lexer.unquote(arg)]))
+            steps.append(Step(name, [lexer.unquote(arg, name)]))
         elif name == "EXPOSE":
             steps.append(Step(name, [arg]))
         else:

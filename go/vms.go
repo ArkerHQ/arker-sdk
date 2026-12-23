@@ -158,6 +158,7 @@ func (c *Client) Fork(ctx context.Context, req ForkRequest) (*VM, error) {
 	var info VMInfo
 	_, err = c.do(ctx, call{
 		method: http.MethodPost, path: "/v1/fork", base: base, body: req, key: key, out: &info, repeatable: true,
+		queueing: req.QueueingTimeout,
 	})
 	if err == nil && strings.TrimSpace(info.VMID) == "" {
 		err = errors.New("arker: fork returned no vm_id")
@@ -209,8 +210,9 @@ func (c *Client) ListVMs(ctx context.Context, opts ListVMsOptions) (*VMList, err
 // first error.
 func (c *Client) AllVMs(ctx context.Context, opts ListVMsOptions) iter.Seq2[*VM, error] {
 	return pages(opts.Cursor, func(cursor string) ([]*VM, string, error) {
-		opts.Cursor = cursor
-		page, err := c.ListVMs(ctx, opts)
+		next := opts
+		next.Cursor = cursor
+		page, err := c.ListVMs(ctx, next)
 		if err != nil {
 			return nil, "", err
 		}

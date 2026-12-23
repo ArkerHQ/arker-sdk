@@ -4,7 +4,7 @@
  * `tests/dockerfile-cases.json` is the definition every SDK shares, and what
  * `docker build` does is what it follows. Multi-stage builds, heredocs, a local
  * `ADD`, an `ARG` in `FROM` and every directive with no equivalent on a VM are
- * refused by name. A `$VAR` is left as written: the shell expands it in `RUN`,
+ * refused by name. `$NAME` is left as written: the shell expands it in `RUN`,
  * `ENV` and `ARG`, and nothing does elsewhere.
  */
 
@@ -21,7 +21,8 @@ export class DockerfileError extends Error {
  *
  * `args` are its words. `RUN`, `ENTRYPOINT` and `CMD` have one, a shell command
  * line. `ENV`, `ARG` and `LABEL` have `NAME=value` pairs, and an `ARG` with no
- * default is a bare `NAME`.
+ * default is a bare `NAME`. In the value of an `ENV` or `ARG`, `${NAME...}`
+ * expands and `$$` is a literal dollar.
  */
 export type Step = { instruction: string; args: string[]; chown?: string; checksum?: string };
 
@@ -55,6 +56,22 @@ const ESCAPE_DIRECTIVE =
   /^(?:[ \t]*#[ \t]*(?:syntax|check)[ \t]*=.*\n)*[ \t]*#[ \t]*escape[ \t]*=[ \t]*([\\`])[ \t\r]*\n/i;
 const HEREDOC = /(^|\s)\d*<<-?\s*[^<\s]/;
 
+/**
+ * What a `$` can start; any other, as in `$(id)`, is literal. A shell sets the
+ * `unset` ones, such as `$$` and `$1`, and Docker leaves them empty.
+ */
+const DOLLAR =
+  "(?<name>\\$(?:[A-Za-z_]\\w*|\\{[A-Za-z_]\\w*\\}))" +
+  "|(?<open>\\$\\{[A-Za-z_]\\w*(?::?[-+?]|[#%/]))" +
+  "|(?<unset>\\$(?:\\d+|[@*#?$!-]))";
+
+function unparseable(name: string): DockerfileError {
+  return new DockerfileError(
+    `${name} is not parseable: a quote or \`\${\` is not closed, \`\${...}\` holds a quoted \`}\` or is not a ` +
+      "substitution Docker supports, or nothing follows an escape character",
+  );
+}
+
 /** Quote words for a shell command line, only where they need it. */
 export function shellQuote(...words: string[]): string {
   return words
@@ -66,7 +83,7 @@ export function shellQuote(...words: string[]): string {
 class Lexer {
   private readonly escape: string;
   private readonly quoted: RegExp;
-  private readonly escaped: RegExp;
+  private readonly part: RegExp;
   readonly word: RegExp;
   private readonly continuation: RegExp;
 
@@ -75,7 +92,7 @@ class Lexer {
     const esc = this.escape === "\\" ? "\\\\" : this.escape;
     const quoted = `'[^']*'|"(?:[^"${esc}]|${esc}.)*"|${esc}.`;
     this.quoted = new RegExp(quoted, "g");
-    this.escaped = new RegExp(`${esc}(["${esc}])`, "g");
+    this.part = new RegExp(`${DOLLAR}|\\$\\{|${esc}.|[^$'"}${esc}]+|.`, "sy");
     this.word = new RegExp(`(?:[^'"\\s${esc}]|${quoted})+`, "g");
     // A doubled escape character does not continue the line.
     this.continuation = new RegExp(`(^|[^${esc}])${esc}[ \\t\\r]*\\n`, "gm");
@@ -89,24 +106,15 @@ class Lexer {
   }
 
   /** Peel leading `--name=value` words off. */
-  flags(arg: string): { flags: Map<string, string>; rest: string } {
+  flags(arg: string, instruction: string): { flags: Map<string, string>; rest: string } {
     const flags = new Map<string, string>();
     while (arg.startsWith("--")) {
       const [flag, rest] = cut(arg);
-      const [name, ...value] = this.unquote(flag).split("=");
+      const [name, ...value] = this.unquote(flag, instruction).split("=");
       flags.set(name!, value.join("="));
       arg = rest;
     }
     return { flags, rest: arg };
-  }
-
-  check(arg: string, name: string): void {
-    const rest = arg.replace(this.quoted, "");
-    if (["'", '"', this.escape].some((char) => rest.includes(char))) {
-      throw new DockerfileError(
-        `${name} is not parseable: a quote is not closed, or nothing follows an escape character`,
-      );
-    }
   }
 
   checkHeredoc(arg: string, name: string): void {
@@ -117,11 +125,45 @@ class Lexer {
     }
   }
 
-  unquote(arg: string): string {
-    return arg.replace(this.quoted, (part) => {
-      if (part.startsWith('"')) return part.slice(1, -1).replace(this.escaped, "$1");
-      return part.startsWith("'") ? part.slice(1, -1) : part.slice(1);
-    });
+  /** The value Docker's shell lexer reads, in the form {@link Step} gives. */
+  unquote(text: string, name: string): string {
+    const expands = name === "ENV" || name === "ARG";
+    let value = "";
+    const inside: string[] = []; // the open `"` and `${`
+    this.part.lastIndex = 0;
+    while (this.part.lastIndex < text.length) {
+      const match = this.part.exec(text)!;
+      let part = match[0];
+      const quoted = inside.at(-1) === '"';
+      if (part === '"') {
+        if (quoted) inside.pop();
+        else inside.push(part);
+      } else if (part === "}" && inside.at(-1) === "${") {
+        inside.pop();
+        value += part;
+      } else if (match.groups!.name) {
+        value += expands ? `\${${part.replace(/[${}]/g, "")}}` : part;
+      } else if (match.groups!.open) {
+        inside.push("${");
+        value += part;
+      } else if (!match.groups!.unset) {
+        let bad = part === "${";
+        if (part === "'" && !quoted) {
+          const start = this.part.lastIndex;
+          const end = text.indexOf("'", start);
+          bad = end < 0;
+          part = text.slice(start, end);
+          this.part.lastIndex = end + 1;
+        } else if (part[0] === this.escape && (!quoted || ['"', "$", this.escape].includes(part.slice(1)))) {
+          part = part.slice(1);
+          bad = !part;
+        }
+        if (bad || (part.includes("}") && inside.includes("${"))) throw unparseable(name);
+        value += expands ? part.replace(/\$/g, "$$$$") : part;
+      }
+    }
+    if (inside.length) throw unparseable(name);
+    return value;
   }
 }
 
@@ -145,14 +187,11 @@ function execForm(arg: string): string[] | undefined {
 
 /** Read `[--flag=value]... <source>... <dest>`, or the words as a JSON array. */
 function transfer(name: string, arg: string, lexer: Lexer): Step {
-  const { flags, rest } = lexer.flags(arg);
+  const { flags, rest } = lexer.flags(arg, name);
   lexer.checkHeredoc(rest, name);
   const args =
     execForm(rest) ??
-    (rest.match(/\S+/g) ?? []).map((word) => {
-      lexer.check(word, name);
-      return lexer.unquote(word);
-    });
+    (rest.match(/\S+/g) ?? []).map((word) => lexer.unquote(word, name));
   if (name === "ADD") {
     if (args.length !== 2 || !/^https?:\/\//.test(args[0]!)) {
       throw new DockerfileError(
@@ -176,13 +215,13 @@ function transfer(name: string, arg: string, lexer: Lexer): Step {
 }
 
 function pairs(name: string, arg: string, lexer: Lexer): string[] {
-  lexer.check(arg, name);
   let words = arg.match(lexer.word) ?? [];
+  if (arg.replace(lexer.word, "").trim()) throw unparseable(name);
   const [key, value] = cut(arg);
   // In the older form, `ENV NAME a value`, the rest is the value.
   if (name !== "ARG" && value && !words[0]!.includes("=")) words = [`${key}=${value}`];
   return words.map((word) => {
-    const pair = lexer.unquote(word);
+    const pair = lexer.unquote(word, name);
     if (PAIR[name]!.test(pair)) return pair;
     // Only the name: the value may be a secret.
     throw new DockerfileError(
@@ -213,7 +252,7 @@ export function parseDockerfile(text: string): ParsedDockerfile {
               "flatten to a single stage, or fork from an already-built image reference",
           );
         }
-        const image = /^(\S+)(\s+as\s+\S+)?$/i.exec(lexer.flags(arg).rest)?.[1];
+        const image = /^(\S+)(\s+as\s+\S+)?$/i.exec(lexer.flags(arg, name).rest)?.[1];
         if (!image) {
           throw new DockerfileError("FROM requires an image reference, with nothing after it but `AS <name>`");
         }
@@ -254,8 +293,7 @@ export function parseDockerfile(text: string): ParsedDockerfile {
         break;
       case "WORKDIR":
       case "USER":
-        lexer.check(arg, name);
-        steps.push({ instruction: name, args: [lexer.unquote(arg)] });
+        steps.push({ instruction: name, args: [lexer.unquote(arg, name)] });
         break;
       case "EXPOSE":
         steps.push({ instruction: name, args: [arg] });

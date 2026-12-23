@@ -76,10 +76,11 @@ func (c *Client) forkDockerfile(ctx context.Context, req ForkRequest) (*VM, erro
 
 // deleteAfterFailedBuild runs even when ctx has ended: nobody else knows the VM.
 func (v *VM) deleteAfterFailedBuild(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	window := time.Now().Add(time.Minute)
+	ctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), window)
 	defer cancel()
 	err := v.Delete(ctx)
-	for retry := 0; err != nil && retry < 2 && v.client.backoff(ctx, retry, nil); retry++ {
+	for retry := 0; err != nil && retry < 2 && v.client.backoff(ctx, retry, nil, window); retry++ {
 		err = v.Delete(ctx)
 	}
 	return err
@@ -149,12 +150,13 @@ func (b *build) run(ctx context.Context, command string) error {
 	return errors.New(problem)
 }
 
-// envValue quotes a value but lets the shell expand a $VAR in it.
+// envValue is the shell word for an ENV or ARG value, where $$ is a literal
+// dollar.
 func envValue(value string) string {
 	if !strings.Contains(value, "$") {
 		return dockerfile.Quote(value)
 	}
-	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "`", "\\`").Replace(value) + `"`
+	return `"` + strings.NewReplacer(`$$`, `\$`, `\`, `\\`, `"`, `\"`, "`", "\\`").Replace(value) + `"`
 }
 
 // resolve makes a path in the VM absolute, from the current WORKDIR.

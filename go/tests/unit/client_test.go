@@ -98,8 +98,6 @@ func TestTwoForksDoNotShareAGeneratedKey(t *testing.T) {
 	}
 }
 
-// ── arker.Retry safety ────────────────────────────────────────────────────────
-
 // ── Error shape ─────────────────────────────────────────────────────────
 
 func TestDeleteTreatsAbsentAsSuccess(t *testing.T) {
