@@ -3303,8 +3303,10 @@ def test_sync_dir_reports_the_links_and_empty_folders_it_omits(tmp_path, monkeyp
     (tmp_path / "broken-link").symlink_to("missing")
     (tmp_path / "src-link").symlink_to("src")
     (tmp_path / "refs/heads").mkdir(parents=True)
-    (tmp_path / "cache/empty").mkdir(parents=True)
-    (tmp_path / "cache/link").symlink_to("empty")
+    (tmp_path / "cache").mkdir()
+
+    def ignore(rel: str) -> bool:
+        return rel.startswith("cache/") or (tmp_path / rel).stat().st_size > 1_000_000
 
     uploaded: list[list[str]] = []
     vm = client().vm("vm_1")
@@ -3319,7 +3321,7 @@ def test_sync_dir_reports_the_links_and_empty_folders_it_omits(tmp_path, monkeyp
     )
 
     with use_transport(t):
-        result = vm.sync_dir(str(tmp_path), "/app", ignore=lambda rel: rel.startswith("cache/"))
+        result = vm.sync_dir(str(tmp_path), "/app", ignore=ignore)
 
     assert result.omitted == ["app-link", "broken-link", "refs/heads/", "src-link"]
     assert (result.sent, result.skipped) == (1, 0)

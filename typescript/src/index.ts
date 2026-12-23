@@ -1319,8 +1319,10 @@ export class VM {
    * never cause a stale or missing upload - worst case it re-hashes a file it
    * didn't need to.
    *
-   * Only regular files are sent. Symbolic links and empty folders are not; the
-   * result's `omitted` lists them.
+   * Only regular files are sent. The result's `omitted` lists the symbolic
+   * links, special files and empty folders that are not. `options.ignore` is
+   * called with those paths too, and drops them from the list. If it throws for
+   * one, the path is listed and the sync goes on.
    *
    * A Windows VM takes a Windows path such as `C:\Users\me\project`, and its
    * files are extracted with the guest's own `tar.exe`.
@@ -1362,19 +1364,25 @@ export class VM {
     const localFiles: Array<{ rel: string; abs: string; sig: StatSignature }> = [];
     const omitted: string[] = [];
     const relative = (abs: string) => nodePath.relative(localRoot, abs).split(nodePath.sep).join("/") || ".";
+    const omit = (rel: string): void => {
+      try {
+        if (options.ignore?.(rel)) return;
+      } catch { /* a filter that stats its path fails on a broken link */ }
+      omitted.push(rel);
+    };
     const walk = async (dir: string): Promise<void> => {
       const dirents = await fsp.readdir(dir, { withFileTypes: true });
-      if (dirents.length === 0 && !options.ignore?.(relative(dir))) omitted.push(`${relative(dir)}/`);
+      if (dirents.length === 0) omit(`${relative(dir)}/`);
       for (const dirent of dirents) {
         const abs = nodePath.join(dir, dirent.name);
         if (dirent.isDirectory()) { await walk(abs); continue; }
         const rel = relative(abs);
+        if (!dirent.isFile()) { omit(rel); continue; }
+        // bigint stats: nanosecond timestamps, and ino/dev without precision loss.
+        const st = await fsp.stat(abs, { bigint: true });
         // Filtered BEFORE hashing, so an ignored file cannot perturb the
         // incremental diff - not merely skipped at upload time.
         if (options.ignore?.(rel)) continue;
-        if (!dirent.isFile()) { omitted.push(rel); continue; }
-        // bigint stats: nanosecond timestamps, and ino/dev without precision loss.
-        const st = await fsp.stat(abs, { bigint: true });
         localFiles.push({
           rel, abs,
           sig: {
@@ -2553,8 +2561,8 @@ export interface SyncDirResult {
   bytesSent: number;
   /**
    * Paths that were not sent because they are not regular files, relative to
-   * the local directory and sorted: symbolic links, and empty folders with a
-   * trailing `/`. Paths that `ignore` drops are not listed.
+   * the local directory and sorted: symbolic links, special files such as
+   * sockets, and empty folders with a trailing `/`. Paths that `ignore` drops are not listed.
    */
   omitted: string[];
   /**

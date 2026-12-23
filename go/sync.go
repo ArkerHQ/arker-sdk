@@ -115,8 +115,8 @@ type SyncDirResult struct {
 	// delta sync silently degrades to a full one.
 	ManifestTruncated bool
 	// Omitted lists the paths that were not sent because they are not regular
-	// files, relative to the local directory and sorted: symbolic links, and
-	// empty folders with a trailing slash. Paths that Ignore drops are not listed.
+	// files, relative to the local directory and sorted: symbolic links, special
+	// files such as sockets, and empty folders with a trailing slash. Paths that Ignore drops are not listed.
 	Omitted []string
 }
 
@@ -124,7 +124,8 @@ type SyncDirResult struct {
 type SyncDirOptions struct {
 	// Ignore is called with each file's context-relative, slash-separated path;
 	// returning true drops it. Applied BEFORE hashing, so an ignored file costs
-	// nothing and cannot perturb the diff.
+	// nothing and cannot perturb the diff. Also called with the paths that
+	// SyncDirResult.Omitted would list.
 	Ignore func(relPath string) bool
 	// Cache, if non-nil, skips re-hashing local files whose size and mtime are
 	// unchanged. It never decides remote state, so it cannot cause a stale
@@ -179,8 +180,8 @@ type localFile struct {
 // The remote manifest is authoritative, so a failure fails safe: any file the
 // manifest omits is simply re-sent next call.
 //
-// Only regular files are sent. Symbolic links and empty folders are not; the
-// result's Omitted lists them.
+// Only regular files are sent. The result's Omitted lists the symbolic links,
+// special files and empty folders that are not.
 func (v *VM) SyncDir(ctx context.Context, localDir, remoteDir string, opts SyncDirOptions) (*SyncDirResult, error) {
 	localRoot, err := filepath.Abs(localDir)
 	if err != nil {
@@ -229,9 +230,9 @@ func (v *VM) SyncDir(ctx context.Context, localDir, remoteDir string, opts SyncD
 		if err != nil {
 			return nil, err
 		}
-		rel = filepath.ToSlash(rel)
+		rel = filepath.ToSlash(rel) + "/"
 		if opts.Ignore == nil || !opts.Ignore(rel) {
-			omitted = append(omitted, rel+"/")
+			omitted = append(omitted, rel)
 		}
 	}
 	sort.Strings(omitted)

@@ -1205,8 +1205,10 @@ class VM:
         path; returning True drops it. Applied BEFORE hashing, so an ignored
         file costs nothing and cannot perturb the incremental diff.
 
-        Only regular files are sent. Symbolic links and empty folders are not;
-        the result's ``omitted`` lists them, except those ``ignore`` drops.
+        Only regular files are sent. The result's ``omitted`` lists the symbolic
+        links, special files and empty folders that are not. ``ignore`` is called
+        with those paths too, and drops them from the list. If it raises for one,
+        the path is listed and the sync goes on.
 
         A Windows VM takes a Windows path such as ``C:\\Users\\me\\project``, and
         its files are extracted with the guest's own ``tar.exe``.
@@ -1232,21 +1234,25 @@ class VM:
         def relative(path: str) -> str:
             return os.path.relpath(path, local_root).replace(os.sep, "/")
 
-        def ignored(rel: str) -> bool:
-            return ignore is not None and ignore(rel)
+        def omit(rel: str) -> None:
+            # A filter that stats its path fails on a broken link.
+            with contextlib.suppress(Exception):
+                if ignore is not None and ignore(rel):
+                    return
+            omitted.append(rel)
 
         for root, dirs, files in os.walk(local_root):
-            if not dirs and not files and not ignored(relative(root)):
-                omitted.append(relative(root) + "/")
+            if not dirs and not files:
+                omit(relative(root) + "/")
             # os.walk lists a link to a folder here and does not follow it.
             links = [name for name in dirs if os.path.islink(os.path.join(root, name))]
             for name in links + files:
                 abs_path = os.path.join(root, name)
                 rel = relative(abs_path)
-                if ignored(rel):
-                    continue
                 if os.path.islink(abs_path) or not os.path.isfile(abs_path):
-                    omitted.append(rel)
+                    omit(rel)
+                    continue
+                if ignore is not None and ignore(rel):
                     continue
                 st = os.stat(abs_path)
                 local_files[rel] = (abs_path, st.st_size, st.st_mtime_ns, _sync_mode(st.st_mode, windows))
@@ -2340,8 +2346,8 @@ class SyncDirResult:
     a delta. If you see this, split the sync into subdirectories."""
     omitted: list[str] = dataclasses.field(default_factory=list)
     """Paths that were not sent because they are not regular files, relative to
-    the local directory and sorted: symbolic links, and empty folders with a
-    trailing ``/``. Paths that ``ignore`` drops are not listed."""
+    the local directory and sorted: symbolic links, special files such as
+    sockets, and empty folders with a trailing ``/``. Paths that ``ignore`` drops are not listed."""
 
 
 def _file_hash_cached(

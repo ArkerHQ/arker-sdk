@@ -593,13 +593,13 @@ func TestSyncDirRespectsIgnore(t *testing.T) {
 func TestSyncDirReportsTheLinksAndEmptyFoldersItOmits(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, "src/app.txt", "a")
-	for _, folder := range []string{"refs/heads", "cache/empty"} {
+	for _, folder := range []string{"refs/heads", "cache"} {
 		if err := os.MkdirAll(filepath.Join(dir, folder), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for link, target := range map[string]string{
-		"app-link": "src/app.txt", "broken-link": "missing", "src-link": "src", "cache/link": "empty",
+		"app-link": "src/app.txt", "broken-link": "missing", "src-link": "src",
 	} {
 		if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
 			t.Fatal(err)

@@ -1032,7 +1032,7 @@ async function testSyncDirWarnsAboutLinksAndEmptyFolders(): Promise<void> {
     await withCapturedServer((_request, res) => jsonResponse(res, { entries: [], truncated: false }), async (baseUrl) => {
       const plain = await runCli(baseUrl, ["sync-dir", "vm_1", local, "/app"]);
       assert.equal(plain.code, 0, plain.stderr);
-      assert.match(plain.stderr, /warning: symbolic links and empty folders were not sent: link, refs\//);
+      assert.match(plain.stderr, /warning: links, special files and empty folders were not sent: link, refs\//);
       const json = await runCli(baseUrl, ["sync-dir", "vm_1", local, "/app", "--json"]);
       assert.deepEqual(JSON.parse(stdoutText(json)).omitted, ["link", "refs/"]);
     });

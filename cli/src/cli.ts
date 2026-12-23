@@ -1336,10 +1336,11 @@ async function cmdSyncDir(args: ParsedArgs, client: Arker): Promise<void> {
   if (args.flags.json) return out(result);
   out(`synced ${result.sent} file(s), skipped ${result.skipped}, ${result.bytesSent} byte(s) to ${remoteDir}`);
   if (result.manifestTruncated) err("warning: remote manifest was truncated; sync stayed correct but re-sent files beyond the cap");
-  if (result.omitted.length > 0) {
-    const shown = result.omitted.slice(0, 10).join(", ");
-    const more = result.omitted.length > 10 ? `, and ${result.omitted.length - 10} more (--json lists all)` : "";
-    err(`warning: symbolic links and empty folders were not sent: ${shown}${more}`);
+  const omitted = result.omitted ?? []; // SDK 1.4.0 does not report it
+  if (omitted.length > 0) {
+    const shown = omitted.slice(0, 10).join(", ");
+    const more = omitted.length > 10 ? `, and ${omitted.length - 10} more (--json lists all)` : "";
+    err(`warning: links, special files and empty folders were not sent: ${shown}${more}`);
   }
 }
 

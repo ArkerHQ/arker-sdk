@@ -1998,11 +1998,10 @@ async function testSyncDirReportsTheLinksAndEmptyFoldersItOmits(): Promise<void>
     fs.symlinkSync("missing", nodePath.join(dir, "broken-link"));
     fs.symlinkSync("refs", nodePath.join(dir, "refs-link"));
     fs.mkdirSync(nodePath.join(dir, "refs/heads"), { recursive: true });
-    fs.mkdirSync(nodePath.join(dir, "cache/empty"), { recursive: true });
-    fs.symlinkSync("empty", nodePath.join(dir, "cache/link"));
+    fs.mkdirSync(nodePath.join(dir, "cache"));
     acceptSyncArchive(fetch);
     const result = await client(fetch).vm("vm_1").syncDir(dir, "/home/user/p", {
-      ignore: (rel) => rel.startsWith("cache/"),
+      ignore: (rel) => rel.startsWith("cache/") || fs.statSync(nodePath.join(dir, rel)).size > 1_000_000,
     });
     assert.deepEqual(result.omitted, ["broken-link", "file-link", "refs-link", "refs/heads/"]);
     assert.equal(result.sent, 1);
