@@ -44,6 +44,11 @@ SUCCESS = {
         "resources": {},
         "network": {},
         "deleted": True,
+        "ok": True,
+        "op": "write",
+        "results": [
+            {**dict.fromkeys(["path", "size", "received_bytes"]), "ranges": [], "complete": True, "written": True}
+        ],
     },
 }
 
@@ -135,6 +140,19 @@ def test_a_failed_fork_reports_its_key(case: dict[str, Any]) -> None:
         api.client().fork(source_vm_name="base")
     assert api.keys[0]
     assert caught.value.idempotency_key == api.keys[0]
+
+
+@pytest.mark.parametrize("case", REQUEST_CASES["file_errors"]["cases"], ids=lambda case: case["name"])
+def test_a_file_that_is_unavailable_is_sent_again(case: dict[str, Any]) -> None:
+    failed = {"status": 200, "body": {"results": [{"complete": False, "written": False, "error": case["error"]}]}}
+    with serve(lambda _: failed if len(api.keys) == 1 else SUCCESS) as api:
+        error = None
+        try:
+            api.client().vm("vm_1").sync("/f", b"x")
+        except sdk.ArkerError as raised:
+            error = raised
+    assert len(api.keys) == case["requests"]
+    assert (error is None) == (case["requests"] == 2), error
 
 
 # ── call_timeout ────────────────────────────────────────────────────
