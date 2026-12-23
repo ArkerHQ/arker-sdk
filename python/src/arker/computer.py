@@ -25,7 +25,7 @@ import time
 import types
 import urllib.parse
 import warnings
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from importlib.resources import files as package_files
 from typing import (
@@ -188,8 +188,6 @@ TERMINAL_RUN_STATES = frozenset({"completed", "failed", "cancelled"})
 MAX_TIME_TO_BACKGROUND_S = 300
 VM_RECOVERY_S = 60
 REQUEST_TIMEOUT_S = MAX_TIME_TO_BACKGROUND_S + VM_RECOVERY_S
-RETRYABLE_HTTP = {429, 502, 503, 504}
-RETRYABLE_CODES = {"unavailable", "capacity_unavailable", "rate_limited", "gateway_timeout"}
 ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 ComputeProvider = str
 DEFAULT_CONTROL_BASE_URL = "https://arker.ai/api"
@@ -302,6 +300,9 @@ class ArkerError(Exception):
     status: int
     body: ErrorBody | SyncFileError | None = None
     raw: Any = None
+    # The key the failed call sent, if any. A fork sent again with it returns
+    # the VM the first one made.
+    idempotency_key: str | None = None
 
     def __post_init__(self) -> None:
         Exception.__init__(self, f"{self.code}: {self.message}")
@@ -392,12 +393,16 @@ class Arker:
 
         ``idempotency_key`` makes the fork replayable: a repeat of the same key
         returns the VM the first call created rather than building another one.
-        You do not need it for this SDK's own retries -- a fresh key is
-        generated per call for exactly that -- so supply one only to dedupe
-        across processes or restarts, where you can reconstruct the same key.
+        Every call without one generates its own, which makes this SDK's retries
+        safe, and a failed call reports the key it sent as
+        :attr:`ArkerError.idempotency_key`. Supply one to dedupe across
+        processes or restarts, where you can reconstruct the same key.
         The key is one-shot and bound to the VM it made: reusing it for a
         different request is a 409, and reusing it once that VM is deleted is a
-        404, never a second machine. Maximum 64 characters.
+        404, never a second machine. Maximum 64 characters. A Dockerfile build
+        that fails deletes its VM, so its error carries no key.
+
+        ``idempotency`` is accepted and does nothing; leave it out.
         """
         has_context = "context" in options
         context = options.pop("context", None)
@@ -418,20 +423,27 @@ class Arker:
 
     def _fork(self, options: dict[str, Any], *, base_url: str) -> VM:
         queueing_timeout = options.get("queueing_timeout")
-        # Headers, not contract fields: pop both before the body is built, or
-        # the server's validator rejects the unknown keys and every fork 400s.
-        idempotency_key = _fork_idempotency_key(options.pop("idempotency_key", None), options.pop("idempotency", None))
-        info = _vm_info(
-            self._request(
+        # Not contract fields: pop both before the body is built, or the
+        # server's validator rejects the unknown keys and every fork 400s.
+        idempotency_key = options.pop("idempotency_key", None) or f"sdk-fork-{secrets.token_hex(16)}"
+        options.pop("idempotency", None)
+        with _reporting_key(idempotency_key):
+            payload = self._request(
                 "POST",
                 "/v1/fork",
                 options,
                 base_url=base_url,
-                extra_headers=({"Idempotency-Key": idempotency_key} if idempotency_key else None),
+                idempotency_key=idempotency_key,
                 max_queueing_s=(queueing_timeout if type(queueing_timeout) is int else None),
                 preserve_nulls=True,
+                repeatable=True,
             )
-        )
+            try:
+                info = _vm_info(payload)
+            except (AttributeError, TypeError) as error:
+                raise ArkerError("internal", f"unreadable fork response: {error}", 200) from error
+            if not info.vm_id:
+                raise ArkerError("internal", "fork response has no vm_id", 200)
         return VM(self, info.vm_id, self._vm_base_url(info.provider, info.region, base_url), info)
 
     def _fork_dockerfile(
@@ -712,10 +724,10 @@ class Arker:
         body: object | None = None,
         *,
         base_url: str | None = None,
-        extra_headers: dict[str, str] | None = None,
+        idempotency_key: str | None = None,
         max_queueing_s: int | None = None,
         preserve_nulls: bool = False,
-        retry_network_failures: bool | None = None,
+        repeatable: bool = False,
     ) -> dict[str, Any]:
         return _request_json(
             method,
@@ -724,14 +736,11 @@ class Arker:
             base_url=base_url or self.base_url,
             retry=self._retry,
             api_key=self._api_key,
-            extra_headers=extra_headers,
+            idempotency_key=idempotency_key,
             max_queueing_s=max_queueing_s,
             preserve_nulls=preserve_nulls,
-            retry_network_failures=retry_network_failures,
+            repeatable=repeatable,
         )
-
-    def _retry_delay(self, attempt: int, error: ArkerError | None = None) -> float:
-        return _retry_delay(self._retry, attempt, error)
 
     def _vm_base_url(self, provider: str | None, region: str | None, reached_through: str | None = None) -> str:
         """Where a VM's calls go: its own region when the placement is known and
@@ -904,24 +913,24 @@ class VM:
             end_after_all_subprocesses=end_after_all_subprocesses,
             signal=signal,
         )
-        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
-        result = _run_response(
-            self._client._request(
-                "POST",
-                f"{_vm_path(self.id)}/runs",
-                body,
-                base_url=self.base_url,
-                extra_headers=headers,
-                max_queueing_s=queueing_timeout,
+        with _reporting_key(idempotency_key):
+            result = _run_response(
+                self._client._request(
+                    "POST",
+                    f"{_vm_path(self.id)}/runs",
+                    body,
+                    base_url=self.base_url,
+                    idempotency_key=idempotency_key,
+                    max_queueing_s=queueing_timeout,
+                )
             )
-        )
-        # The server backgrounds a run that outlived its sync window. When the
-        # caller did NOT request background, poll get_run() to a terminal state
-        # and hand back the completed run so the synchronous call is
-        # transparent. Explicit zero is a pure pass-through - return the ack.
-        if isinstance(result, BackgroundRunResult) and time_to_background != 0:
-            return self._await_run(result.run_id, timeout)
-        return result
+            # The server backgrounds a run that outlived its sync window. When the
+            # caller did NOT request background, poll get_run() to a terminal state
+            # and hand back the completed run so the synchronous call is
+            # transparent. Explicit zero is a pure pass-through - return the ack.
+            if isinstance(result, BackgroundRunResult) and time_to_background != 0:
+                return self._await_run(result.run_id, timeout)
+            return result
 
     def _await_run(self, run_id: str, timeout: int | None) -> CompletedRunResult:
         """Poll :meth:`get_run` until the run reaches a terminal state, then
@@ -1115,7 +1124,7 @@ class VM:
             f"{_vm_path(self.id)}/sync",
             request,
             base_url=self.base_url,
-            retry_network_failures=True,
+            repeatable=True,
         )
         response = _decode_value(SyncReadResponse, payload)
         if isinstance(response, SyncReadInlineResponse):
@@ -1179,9 +1188,10 @@ class VM:
             if raw is None:
                 return _decode_model(SyncWriteResponse, payload).results
             last_error = _server_error(raw, 200, file=True)
-            if not _is_retryable(200, last_error, replay_safe=True) or attempt == self._client._retry.attempts - 1:
+            retryable = last_error.code == "unavailable" and _work(last_error) in (None, "not_started")
+            if not retryable or attempt == self._client._retry.attempts - 1:
                 break
-            time.sleep(self._client._retry_delay(attempt))
+            time.sleep(_retry_delay(self._client._retry, attempt))
         raise last_error or ArkerError("internal", "write failed", 200)
 
     # ── Directory sync (rsync-style, manifest diff) ──────────────────
@@ -1291,7 +1301,7 @@ class VM:
             f"{_vm_path(self.id)}/sync",
             request,
             base_url=self.base_url,
-            retry_network_failures=True,
+            repeatable=True,
         )
         response = _decode_model(SyncManifestResponse, payload)
         windows = _is_windows_path(path)
@@ -1806,19 +1816,19 @@ def _request_json(
     base_url: str,
     retry: RetryOptions,
     api_key: str | None = None,
-    extra_headers: dict[str, str] | None = None,
+    idempotency_key: str | None = None,
     max_queueing_s: int | None = None,
     preserve_nulls: bool = False,
-    retry_network_failures: bool | None = None,
+    repeatable: bool = False,
 ) -> dict[str, Any]:
+    """Make one API call with retries. ``repeatable`` marks a POST that cannot act
+    twice: a read, or a fork, whose key names the VM it made."""
     url = base_url + path
     headers = {"user-agent": USER_AGENT}
     if api_key:
         headers["authorization"] = f"Bearer {api_key}"
-    if extra_headers:
-        for key, value in extra_headers.items():
-            if value is not None:
-                headers[key] = value
+    if idempotency_key:
+        headers["Idempotency-Key"] = idempotency_key
     data = None
     payload_dict: Any = None
 
@@ -1829,48 +1839,41 @@ def _request_json(
 
     # queueing_timeout swaps the retry budget from attempt count to wall-clock
     # window; retry=False (attempts = 1) still means exactly one request.
-    deadline = time.monotonic() + max_queueing_s if max_queueing_s and retry.attempts > 1 else None
-    should_retry_network_failures = (
-        method.upper() == "GET" if retry_network_failures is None else retry_network_failures
-    )
+    window = time.monotonic() + max_queueing_s if max_queueing_s and retry.attempts > 1 else None
+    repeatable = repeatable or method == "GET"
+    mutation = not repeatable or bool(idempotency_key)
 
     attempt = 0
     while True:
-        if deadline is not None and attempt > 0 and isinstance(payload_dict, dict):
+        if window is not None and attempt > 0 and isinstance(payload_dict, dict):
             # Retries re-send the remaining window.
-            remaining = max(1, math.ceil(deadline - time.monotonic()))
+            remaining = max(1, math.ceil(window - time.monotonic()))
             data = json.dumps({**payload_dict, "queueing_timeout": remaining}).encode("utf-8")
+        cause = None
         try:
             status, raw = _http(method, url, headers, data)
         except httpx.RequestError as error:
-            if not should_retry_network_failures:
-                raise _unknown_outcome_error(method, path, error) from error
-            delay = _retry_delay(retry, attempt)
-            if _can_retry_again(retry, attempt, deadline, delay):
-                time.sleep(delay)
-                attempt += 1
-                continue
-            raise ArkerError("unavailable", str(error), 0) from error
-
-        text = raw.decode("utf-8", "replace")
-        payload = _parse_json(text)
-        parsed_error = _extract_error(payload, status)
-        if _is_retryable(
-            status, parsed_error, replay_safe=should_retry_network_failures or bool(headers.get("Idempotency-Key"))
-        ):
-            delay = _retry_delay(retry, attempt, parsed_error)
-            if _can_retry_again(retry, attempt, deadline, delay):
-                time.sleep(delay)
-                attempt += 1
-                continue
-
-        if parsed_error:
-            raise parsed_error
-        if status >= 400:
-            raise ArkerError("internal", text[:300] or f"HTTP {status}", status)
-        if not isinstance(payload, dict):
-            raise ArkerError("internal", "response must be a JSON object", status)
-        return payload
+            cause = error
+            failure = _no_answer_error(f"{method} {path}", error, mutation=mutation, key=idempotency_key)
+            again = repeatable
+        else:
+            text = raw.decode("utf-8", "replace")
+            payload = _parse_json(text)
+            failure = _extract_error(payload, status)
+            if failure is None and status < 400 and isinstance(payload, dict):
+                return payload
+            if failure is None:
+                message = "response must be a JSON object" if status < 400 else text[:300] or f"HTTP {status}"
+                failure = ArkerError("internal", message, status)
+            # A mutation is sent again only when it cannot act twice.
+            # tests/request-cases.json defines this rule for every SDK.
+            replay_safe = repeatable or _never_started(failure) or (bool(idempotency_key) and _work(failure) is None)
+            again = replay_safe and _is_retryable(failure)
+        delay = _retry_delay(retry, attempt, failure)
+        if not again or not _can_retry_again(retry, attempt, window, delay):
+            raise failure from cause
+        time.sleep(delay)
+        attempt += 1
 
 
 def _can_retry_again(retry: RetryOptions, attempt: int, deadline: float | None, delay_s: float) -> bool:
@@ -1902,13 +1905,22 @@ def _retry_delay(retry: RetryOptions, attempt: int, error: ArkerError | None = N
     return base + jitter
 
 
-def _unknown_outcome_error(method: str, path: str, error: Exception) -> ArkerError:
-    return ArkerError(
-        "unavailable",
-        f"Network failure during {method.upper()} {path}. The operation outcome is unknown. "
-        f"Reconcile the resource state before a manual retry. Transport error: {error}",
-        0,
-    )
+def _no_answer_error(what: str, error: Exception, *, mutation: bool = False, key: str | None = None) -> ArkerError:
+    message = f"Network failure during {what}: {error}."
+    if mutation:
+        advice = "Retry with the same idempotency key" if key else "Reconcile the resource state before a manual retry"
+        message += f" The operation outcome is unknown. {advice}."
+    return ArkerError("unavailable", message, 0)
+
+
+@contextlib.contextmanager
+def _reporting_key(key: str | None) -> Iterator[None]:
+    """Put the key a call sent on whatever error ends it."""
+    try:
+        yield
+    except ArkerError as error:
+        error.idempotency_key = key or None
+        raise
 
 
 def _build_query(
@@ -1959,31 +1971,6 @@ def _normalize_retry(
             jitter_s=max(0.0, float(retry.get("jitter_s", DEFAULT_RETRY_JITTER_S))),
         )
     return RetryOptions()
-
-
-def _fork_idempotency_key(key: str | None, idempotency: bool | None) -> str | None:
-    """Resolve the `Idempotency-Key` for one fork, or None to send no header.
-
-    Three states, and OFF is the default: an unkeyed fork is never
-    deduplicated, which is the API's own behaviour and what a caller who says
-    nothing should get.
-
-    * `idempotency_key="..."` -- use it verbatim. This is the only form that
-      survives across processes, so it is the one that makes YOUR retry after
-      an `ArkerError` with an unknown outcome converge instead of building a
-      second machine.
-    * `idempotency=True` -- generate one for this call. Bound once, before the
-      retry loop, so every attempt of a single fork presents the same key. That
-      covers the SDK's OWN retry: a 502/504 is a *response*, so it is retried
-      even on a mutation, and the origin may already have built the VM.
-    * neither -- no header.
-
-    An explicit key wins over the flag: it is the more specific instruction,
-    and it is what the caller can act on later.
-    """
-    if key:
-        return key
-    return f"sdk-fork-{secrets.token_hex(16)}" if idempotency else None
 
 
 def _vm_path(vm_id: str) -> str:
@@ -2204,7 +2191,7 @@ def _wire_retry_after(value: Any) -> float | None:
 
 
 def _retry_after_hint(error: ArkerError | None) -> float | None:
-    return _wire_retry_after((error.raw or {}).get("retry_after_seconds")) if error else None
+    return _wire_retry_after(_object(error.raw).get("retry_after_seconds")) if error else None
 
 
 def _delete_after_failed_build(vm: VM, attempts: int = 3, base_delay_s: float = 1.0) -> None:
@@ -2221,18 +2208,30 @@ def _delete_after_failed_build(vm: VM, attempts: int = 3, base_delay_s: float = 
             time.sleep(base_delay_s * (attempt + 1))
 
 
-def _is_retryable(status: int, error: ArkerError | None, *, replay_safe: bool = False) -> bool:
-    if error and error.code == "quota_exceeded":
-        return False
-    if error and error.body and error.body.recovery:
-        work = error.body.recovery.work
-        if work != "not_started":
-            return False
-        replay_safe = True
-    # A 409 is worth repeating only when the server says when to try again.
-    if status == 409 and _retry_after_hint(error) is not None:
-        return replay_safe
-    return replay_safe and (status in RETRYABLE_HTTP or bool(error and error.code in RETRYABLE_CODES))
+def _is_retryable(error: ArkerError) -> bool:
+    """Whether the same request could succeed later."""
+    if error.status == 409:
+        return _retry_after_hint(error) is not None
+    if error.status == 429:
+        return error.code != "quota_exceeded"
+    return error.status == 408 or error.status >= 500
+
+
+def _work(error: ArkerError) -> str | None:
+    """What the API says became of the work, if it says."""
+    return _object(_object(error.raw).get("recovery")).get("work")
+
+
+def _never_started(error: ArkerError) -> bool:
+    return (
+        _work(error) == "not_started"
+        or error.code == "request_timeout"
+        or (error.code == "rate_limited" and _object(_object(error.raw).get("details")).get("limiter") == "arker")
+    )
+
+
+def _object(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
 
 
 def _ulid() -> str:

@@ -43,6 +43,13 @@ print(vm.sync("/tmp/hello.txt").decode())
 vm.delete()
 ```
 
+## Retries
+
+The SDK sends a request again only when that cannot do the work twice. Every
+`fork` carries an idempotency key, so a fork whose answer is lost still makes one
+VM. If it fails for good, `ArkerError.idempotency_key` is the key it sent: fork
+again with it to get the same VM.
+
 ## Documentation and examples
 
 Read the [Arker documentation](https://arker.ai/docs) and browse the runnable [examples](../examples).
