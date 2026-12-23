@@ -1312,6 +1312,16 @@ async function testSyncWriteSendsOneChunkAtATimeBesideAnotherUpload(): Promise<v
   await done;
 }
 
+async function testSyncWriteSendsAOneChunkFileOnce(): Promise<void> {
+  const upload = new HeldUpload();
+  const done = upload.vm.sync("/home/user/x", new Uint8Array(CHUNK_SIZE));
+
+  await upload.arrived(1);
+  upload.chunks[0]!.answer({ complete: true, written: true });
+  await upload.arrived(1);
+  await done;
+}
+
 async function testSyncSecretWriteSetsWireFlag(): Promise<void> {
   const fetch = new FakeFetch();
   const match = (method: string, url: string) => method === "POST" && url.endsWith("/sync");
@@ -1802,6 +1812,7 @@ await testSyncWriteDoesNotRetryAmbiguousNetworkFailure();
 await testSyncWriteSendsMiddleChunksInParallel();
 await testSyncWriteStopsAfterAFailedChunk();
 await testSyncWriteSendsOneChunkAtATimeBesideAnotherUpload();
+await testSyncWriteSendsAOneChunkFileOnce();
 await testSyncSecretWriteSetsWireFlag();
 await testRestart();
 await testGetAndSetPolicies();
