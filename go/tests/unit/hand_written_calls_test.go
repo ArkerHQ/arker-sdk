@@ -31,13 +31,16 @@ func TestHandWrittenBodiesMatchTheContract(t *testing.T) {
 		t.Fatalf("a read and a write made %d requests", len(sync))
 	}
 	for op, sent := range map[string][]string{
-		// The API refuses a Dockerfile; the SDKs build it.
+		// The API refuses a Dockerfile, and so does Fork.
 		"fork":      append(fields(arker.ForkRequest{}), "dockerfile"),
 		"patchVm":   fields(arker.UpdateRequest{}),
 		"createRun": fields(arker.RunRequest{}),
 		"sync":      append(sync[0].body, sync[1].body...),
 	} {
 		spec := specOperations(t)[op]
+		if len(spec.Query) > 0 {
+			t.Errorf("%s: nothing sends the query parameters %v", op, spec.Query)
+		}
 		for _, name := range spec.CurrentBody {
 			if !slices.Contains(sent, name) {
 				t.Errorf("%s: nothing sends %q", op, name)
