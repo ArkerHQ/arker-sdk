@@ -15,7 +15,7 @@ import {
 } from "../src/index.js";
 import { runPollBudgetMs } from "../src/internal/run-poll.js";
 import { parseDockerfile, DockerfileError, type Step } from "../src/buildSpec.js";
-import { applySteps, BuildError, type BuildTarget } from "../src/build.js";
+import { applySteps, BuildError, START, type BuildTarget } from "../src/build.js";
 import { loadDockerignore } from "../src/dockerignore.js";
 import { isExpectedSurfaceStub } from "./helpers/surface-errors.js";
 
@@ -305,22 +305,18 @@ async function testForkFromDockerfileBuildsFromItsBaseImage(): Promise<void> {
     200,
     { vm_id: "vm_build", owner_org_id: "o", created_at: "now", public: false, state: "idle", sessions: [] },
   );
-  fetch.addJson(
-    (method, url) => method === "POST" && url === "https://test.invalid/api/v1/vms/vm_build/runs",
-    200,
-    {
-      stdout: "",
-      stdout_encoding: "utf-8",
-      stderr: "",
-      stderr_encoding: "utf-8",
-      exit_code: 0,
-    },
-  );
+  for (let run = 0; run < 2; run += 1) {
+    fetch.addJson(
+      (method, url) => method === "POST" && url === "https://test.invalid/api/v1/vms/vm_build/runs",
+      200,
+      { stdout: "", stdout_encoding: "utf-8", stderr: "", stderr_encoding: "utf-8", exit_code: 0 },
+    );
+  }
 
   await client(fetch).fork({ dockerfile: "FROM ubuntu:24.04\nRUN echo hi\n" });
 
   assert.deepEqual(JSON.parse(fetch.calls[0]!.body!), { image: "ubuntu:24.04" });
-  assert.equal(JSON.parse(fetch.calls[1]!.body!).command, "echo hi");
+  assert.equal(JSON.parse(fetch.calls[2]!.body!).command, "(\necho hi\n)");
 }
 
 async function testForkOmitsSourceOrgWhenNotExplicit(): Promise<void> {
@@ -2601,8 +2597,9 @@ await testTimeToBackgroundZeroReturnsTheAckWithoutPolling();
 
 class FakeBuildVM implements BuildTarget {
   readonly calls: string[][] = [];
-  constructor(private readonly exitCodes: Record<string, number | null> = {}) {}
+  constructor(private readonly exitCodes: Record<string, number | null> = {}, private readonly start = "") {}
   async run(command: string): Promise<unknown> {
+    if (command === START) return { exitCode: 0, stdout: `${this.start}\n` };
     this.calls.push(["run", command]);
     return { exitCode: command in this.exitCodes ? this.exitCodes[command] : 0, stdout: "", stderr: "no space" };
   }
@@ -2626,6 +2623,7 @@ type DockerfileCases = {
     dockerfile: string;
     files?: Record<string, string>;
     links?: Record<string, string>;
+    start?: string;
     downloads?: Record<string, string>;
     calls: string[][];
     error?: string;
@@ -2673,12 +2671,12 @@ async function testDockerfileCasesSharedByEverySdk(): Promise<void> {
 
   const realFetch = globalThis.fetch;
   try {
-    for (const { name, dockerfile, files = {}, links = {}, downloads = {}, calls, error } of cases.builds) {
+    for (const { name, dockerfile, files = {}, links = {}, start, downloads = {}, calls, error } of cases.builds) {
       globalThis.fetch = (async (url: string) =>
         url in downloads ? new Response(downloads[url]) : new Response("", { status: 404 })) as typeof fetch;
       await withBuildContext(files, async (dir) => {
         for (const [link, target] of Object.entries(links)) fs.symlinkSync(target, nodePath.join(dir, link));
-        const vm = new FakeBuildVM();
+        const vm = new FakeBuildVM({}, start);
         const build = applySteps(vm, parseDockerfile(dockerfile).steps, dir);
         if (error === undefined) await build;
         else {
@@ -2699,10 +2697,10 @@ async function testDockerfileCasesSharedByEverySdk(): Promise<void> {
 async function testAStepThatDoesNotExitZeroEndsTheBuild(): Promise<void> {
   await withBuildContext({}, async (dir) => {
     for (const [code, reason] of [[17, /exit code 17: no space/], [null, /no exit status/]] as const) {
-      const vm = new FakeBuildVM({ boom: code });
+      const vm = new FakeBuildVM({ "(\nboom\n)": code });
       const { steps } = parseDockerfile("FROM x\nRUN ok\nRUN boom\nRUN never\n");
       await assert.rejects(() => applySteps(vm, steps, dir), reason);
-      assert.deepEqual(vm.calls, [["run", "ok"], ["run", "boom"]]);
+      assert.deepEqual(vm.calls, [["run", "(\nok\n)"], ["run", "(\nboom\n)"]]);
     }
   });
 }
@@ -2764,7 +2762,7 @@ async function testForkDockerfileGivesBuildStepsTheQueueingWindow(): Promise<voi
     { stdout: "", stdout_encoding: "utf-8", stderr: "", stderr_encoding: "utf-8", exit_code: 0 },
   );
 
-  await client(fetch).fork({ dockerfile: "FROM ubuntu\nRUN echo hi\n", queueing_timeout: 900 });
+  await client(fetch).fork({ dockerfile: "FROM ubuntu\n", queueing_timeout: 900 });
 
   const run = fetch.calls.find((c) => c.url.endsWith("/runs"));
   assert.equal(JSON.parse(run!.body!).queueing_timeout, 900);

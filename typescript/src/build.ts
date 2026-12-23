@@ -93,6 +93,12 @@ async function download(url: string, checksum?: string, signal?: AbortSignal): P
   return payload;
 }
 
+/**
+ * Go where Docker starts a build, and print it: the image's own WORKDIR, where a
+ * VM starts too, or `/` for an image without one, where a VM starts at home.
+ */
+export const START = '[ "$PWD" != "$HOME" ] || cd /; pwd';
+
 /** Execute every step after `FROM` against `vm`, in file order. */
 export async function applySteps(
   vm: BuildTarget,
@@ -113,15 +119,15 @@ export async function applySteps(
     return several || dest.endsWith("/") || path === workdir ? nodePath.posix.join(path, name) : path;
   };
 
-  for (const { instruction, args, chown, checksum } of steps) {
-    const run = async (command: string): Promise<void> => {
+  for (const { instruction, args, chown, checksum } of [{ instruction: "FROM", args: [] } as Step, ...steps]) {
+    const run = async (command: string): Promise<string | undefined> => {
       const result = (await vm.run(command, { queueing_timeout: options.queueingTimeout })) as {
         exitCode?: number | null;
         failReason?: string | null;
         stdout?: string;
         stderr?: string;
       };
-      if (result.exitCode === 0) return;
+      if (result.exitCode === 0) return result.stdout;
       const problem = result.exitCode == null
         ? `ended with no exit status${
           result.failReason ? "" : ": a program an earlier step started may be holding the session"}`
@@ -131,8 +137,12 @@ export async function applySteps(
     };
 
     switch (instruction) {
+      case "FROM":
+        workdir = (await run(START))?.trim() || "/";
+        break;
       case "RUN":
-        await run(user ? `su -p ${shellQuote(user)} -c ${shellQuote(args[0]!)}` : args[0]!);
+        // In a shell of its own, so that a `cd` ends with the step.
+        await run(user ? `su -p ${shellQuote(user)} -c ${shellQuote(args[0]!)}` : `(\n${args[0]!}\n)`);
         break;
       case "ENV":
       case "ARG": {
