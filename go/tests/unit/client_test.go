@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -32,47 +33,7 @@ func testClient(t *testing.T, h http.HandlerFunc) (*arker.Client, func()) {
 
 // ── Idempotency ─────────────────────────────────────────────────────────
 
-func TestForkSendsNoKeyUnlessAsked(t *testing.T) {
-	// OFF is the default. An unkeyed fork is never deduplicated, which is the
-	// API's own behaviour -- a caller who says nothing must get exactly that,
-	// not a key the SDK decided to add.
-	var key string
-	var present bool
-	c, done := testClient(t, func(w http.ResponseWriter, r *http.Request) {
-		key = r.Header.Get("Idempotency-Key")
-		present = r.Header.Values("Idempotency-Key") != nil
-		fmt.Fprint(w, forkVM)
-	})
-	defer done()
-
-	if _, err := c.Fork(context.Background(), arker.ForkRequest{SourceVMName: "base"}); err != nil {
-		t.Fatalf("fork: %v", err)
-	}
-	if present {
-		t.Fatalf("an unrequested fork sent Idempotency-Key %q", key)
-	}
-}
-
-func TestAnExplicitKeyWinsOverTheFlag(t *testing.T) {
-	var key string
-	c, done := testClient(t, func(w http.ResponseWriter, r *http.Request) {
-		key = r.Header.Get("Idempotency-Key")
-		fmt.Fprint(w, forkVM)
-	})
-	defer done()
-
-	_, err := c.Fork(context.Background(), arker.ForkRequest{
-		SourceVMName: "base", Idempotency: true, IdempotencyKey: "caller-chosen",
-	})
-	if err != nil {
-		t.Fatalf("fork: %v", err)
-	}
-	if key != "caller-chosen" {
-		t.Fatalf("key was %q; the explicit key must win over the flag", key)
-	}
-}
-
-func TestForkGeneratesAKeyWhenIdempotencyIsRequested(t *testing.T) {
+func TestForkCarriesAGeneratedKey(t *testing.T) {
 	var key string
 	var body map[string]any
 	c, done := testClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -82,7 +43,7 @@ func TestForkGeneratesAKeyWhenIdempotencyIsRequested(t *testing.T) {
 	})
 	defer done()
 
-	if _, err := c.Fork(context.Background(), arker.ForkRequest{SourceVMName: "base", Idempotency: true}); err != nil {
+	if _, err := c.Fork(context.Background(), arker.ForkRequest{SourceVMName: "base"}); err != nil {
 		t.Fatalf("fork: %v", err)
 	}
 	if key == "" {
@@ -98,38 +59,6 @@ func TestForkGeneratesAKeyWhenIdempotencyIsRequested(t *testing.T) {
 	}
 	if _, leaked := body["idempotency_key"]; leaked {
 		t.Fatal("idempotency_key leaked into the request body")
-	}
-}
-
-func TestForkRetryReusesTheSameIdempotencyKey(t *testing.T) {
-	// The load-bearing one. A fresh key per attempt looks identical in every
-	// other test -- a key is sent, it is well formed, the fork succeeds -- and
-	// still builds the duplicate VM this exists to prevent.
-	var keys []string
-	var n int32
-	c, done := testClient(t, func(w http.ResponseWriter, r *http.Request) {
-		keys = append(keys, r.Header.Get("Idempotency-Key"))
-		if atomic.AddInt32(&n, 1) == 1 {
-			w.WriteHeader(http.StatusBadGateway)
-			fmt.Fprint(w, `{"error":{"code":"bad_gateway","message":"lost"}}`)
-			return
-		}
-		fmt.Fprint(w, forkVM)
-	})
-	defer done()
-
-	if _, err := c.Fork(context.Background(), arker.ForkRequest{SourceVMName: "base", Idempotency: true}); err != nil {
-		t.Fatalf("fork: %v", err)
-	}
-	if len(keys) != 2 {
-		t.Fatalf("expected a retry, got %d attempt(s)", len(keys))
-	}
-	// Non-empty as well as equal: two blank keys are also "the same key".
-	if keys[0] == "" {
-		t.Fatal("fork sent an empty Idempotency-Key")
-	}
-	if keys[0] != keys[1] {
-		t.Fatalf("retry changed the key: %q then %q", keys[0], keys[1])
 	}
 }
 
@@ -159,7 +88,7 @@ func TestTwoForksDoNotShareAGeneratedKey(t *testing.T) {
 	defer done()
 
 	for range 2 {
-		if _, err := c.Fork(context.Background(), arker.ForkRequest{SourceVMName: "base", Idempotency: true}); err != nil {
+		if _, err := c.Fork(context.Background(), arker.ForkRequest{SourceVMName: "base"}); err != nil {
 			t.Fatalf("fork: %v", err)
 		}
 	}
@@ -169,120 +98,6 @@ func TestTwoForksDoNotShareAGeneratedKey(t *testing.T) {
 }
 
 // ── arker.Retry safety ────────────────────────────────────────────────────────
-
-func TestMutationIsNotRetriedOnTransportFailure(t *testing.T) {
-	// The 2026-07-31 shape: the server acts, the response is lost. Retrying
-	// blind is how one fork becomes two VMs. The caller must be told the
-	// outcome is unknown instead.
-	var n int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		atomic.AddInt32(&n, 1)
-		// Kill the connection after the server has "acted".
-		hj, ok := w.(http.Hijacker)
-		if !ok {
-			t.Fatal("no hijacker")
-		}
-		conn, _, _ := hj.Hijack()
-		_ = conn.Close()
-	}))
-	defer srv.Close()
-
-	c, _ := arker.New(arker.Options{APIKey: "k", BaseURL: srv.URL,
-		Retry: &arker.Retry{Attempts: 4, BaseDelay: time.Millisecond, MaxDelay: time.Millisecond}})
-
-	_, err := c.Fork(context.Background(), arker.ForkRequest{SourceVMName: "base"})
-	if err == nil {
-		t.Fatal("a lost response reported success")
-	}
-	var unknown *arker.UnknownOutcomeError
-	if !errors.As(err, &unknown) {
-		t.Fatalf("want arker.UnknownOutcomeError, got %T: %v", err, err)
-	}
-	if got := atomic.LoadInt32(&n); got != 1 {
-		t.Fatalf("mutation was retried %d times; the outcome was unknown", got)
-	}
-}
-
-func TestReadIsRetriedOnTransportFailure(t *testing.T) {
-	// A GET is safe to repeat -- no outcome to be unknown about.
-	var n int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if atomic.AddInt32(&n, 1) == 1 {
-			hj, _ := w.(http.Hijacker)
-			conn, _, _ := hj.Hijack()
-			_ = conn.Close()
-			return
-		}
-		fmt.Fprint(w, forkVM)
-	}))
-	defer srv.Close()
-
-	c, _ := arker.New(arker.Options{APIKey: "k", BaseURL: srv.URL,
-		Retry: &arker.Retry{Attempts: 4, BaseDelay: time.Millisecond, MaxDelay: time.Millisecond}})
-
-	if _, _, err := c.GetVM(context.Background(), "vm_1"); err != nil {
-		t.Fatalf("get: %v", err)
-	}
-	if got := atomic.LoadInt32(&n); got != 2 {
-		t.Fatalf("expected a retry on a read, got %d attempt(s)", got)
-	}
-}
-
-func TestServerRetryableFalseBeatsTheStatus(t *testing.T) {
-	// The API's `retryable` value is authoritative; the status is only a fallback,
-	// because the field is frequently absent.
-	var n int32
-	c, done := testClient(t, func(w http.ResponseWriter, r *http.Request) {
-		atomic.AddInt32(&n, 1)
-		w.WriteHeader(http.StatusServiceUnavailable)
-		fmt.Fprint(w, `{"error":{"code":"unavailable","message":"no","retryable":false}}`)
-	})
-	defer done()
-
-	if _, _, err := c.GetVM(context.Background(), "vm_1"); err == nil {
-		t.Fatal("expected an error")
-	}
-	if got := atomic.LoadInt32(&n); got != 1 {
-		t.Fatalf("retryable:false was retried %d times", got)
-	}
-}
-
-func TestMutationIsRetriedOnlyWhenItCannotRunTwice(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		key  string
-		body string
-		want int32
-		code int
-	}{
-		{"no recovery", "", `{"error":{"code":"unavailable","message":"x"}}`, 1, 503},
-		{"work unknown", "", `{"error":{"code":"unavailable","message":"x","recovery":{"work":"unknown"}}}`, 1, 503},
-		{"not started", "", `{"error":{"code":"unavailable","message":"x","recovery":{"work":"not_started"}}}`, 4, 503},
-		{"not an envelope", "", `upstream timed out`, 1, 503},
-		{"idempotency key", "run-1", `{"error":{"code":"unavailable","message":"x"}}`, 4, 503},
-		{"keyed but work unknown", "run-1", `{"error":{"code":"unavailable","message":"x","recovery":{"work":"unknown"}}}`, 1, 503},
-		{"busy with a hint, not started", "", `{"error":{"code":"resource_busy","message":"x","retry_after_seconds":0,"recovery":{"work":"not_started"}}}`, 4, 409},
-		{"busy with a hint, no recovery", "", `{"error":{"code":"resource_busy","message":"x","retry_after_seconds":0}}`, 1, 409},
-		{"busy with no hint", "", `{"error":{"code":"resource_busy","message":"x","recovery":{"work":"not_started"}}}`, 1, 409},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var n int32
-			c, done := testClient(t, func(w http.ResponseWriter, r *http.Request) {
-				atomic.AddInt32(&n, 1)
-				w.WriteHeader(tc.code)
-				fmt.Fprint(w, tc.body)
-			})
-			defer done()
-
-			if _, err := c.VM("vm_1").Run(context.Background(), arker.RunRequest{Command: "true", IdempotencyKey: tc.key}); err == nil {
-				t.Fatal("expected an error")
-			}
-			if got := atomic.LoadInt32(&n); got != tc.want {
-				t.Fatalf("sent %d times, want %d", got, tc.want)
-			}
-		})
-	}
-}
 
 // ── Error shape ─────────────────────────────────────────────────────────
 
@@ -392,5 +207,19 @@ func TestListSessionsTreatsAbsentAsEmpty(t *testing.T) {
 	}
 	if len(list.Sessions) != 0 {
 		t.Fatalf("got %d sessions", len(list.Sessions))
+	}
+}
+
+func TestAForkPastTheCallersDeadlineReportsItsKey(t *testing.T) {
+	c, done := testClient(t, func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		<-r.Context().Done()
+	})
+	defer done()
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, err := c.Fork(ctx, arker.ForkRequest{SourceVMName: "base"})
+	if !errors.Is(err, context.DeadlineExceeded) || reportedKey(err) == "" {
+		t.Fatalf("want the deadline and the key, got %v", err)
 	}
 }

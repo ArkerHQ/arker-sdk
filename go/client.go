@@ -121,10 +121,9 @@ type call struct {
 	key     string // Idempotency-Key, bound once so every retry presents it
 	headers map[string]string
 	out     any
-	// retryNetwork overrides the method-based rule. A few endpoints are reads
-	// carried over POST (the sync `read` and `manifest` ops), and there is no
-	// outcome to be unknown about on a read.
-	retryNetwork bool
+	// repeatable marks a POST that cannot act twice: a read (the sync `read`
+	// and `manifest` ops), or a fork, whose key names the VM it made.
+	repeatable bool
 }
 
 func (c *Client) get(ctx context.Context, base, path string, out any) (int, error) {
@@ -151,36 +150,29 @@ func (c *Client) do(ctx context.Context, cl call) (int, error) {
 			return 0, fmt.Errorf("arker: encode request: %w", err)
 		}
 	}
-	// A transport failure on a mutation leaves the outcome unknown, so it is
-	// not retried. Reads are safe to repeat.
-	isRead := cl.retryNetwork || cl.method == http.MethodGet || cl.method == http.MethodHead
+	repeatable := cl.repeatable || cl.method == http.MethodGet || cl.method == http.MethodHead
 
 	var lastErr error
 	// max(1): a Client built by hand rather than by New could carry a zero
 	// budget, and a loop that never runs would return (0, nil) with out
 	// untouched -- success, with no response.
 	for attempt := range max(1, c.retry.Attempts) {
-		resp, err := c.send(ctx, base, cl, payload)
+		status, raw, err := c.send(ctx, base, cl, payload)
 		if err != nil {
-			if ctx.Err() != nil {
-				return 0, ctx.Err()
-			}
-			if !isRead {
-				return 0, &UnknownOutcomeError{cl.method, cl.path, err}
-			}
 			// Same last-attempt guard the API-error branch has below. Without
 			// it the final failure still sleeps a full backoff before giving
-			// up, adding up to MaxDelay of pure dead latency to every read
+			// up, adding up to MaxDelay of pure dead latency to every call
 			// that exhausts its attempts.
-			if attempt == c.retry.Attempts-1 || !c.backoff(ctx, attempt, nil) {
-				return 0, err
+			if repeatable && attempt < c.retry.Attempts-1 && c.backoff(ctx, attempt, nil) {
+				lastErr = err
+				continue
 			}
-			lastErr = err
-			continue
-		}
-
-		status, raw, err := drain(resp)
-		if err != nil {
+			if ctx.Err() != nil {
+				return status, ctx.Err()
+			}
+			if !repeatable {
+				return status, &UnknownOutcomeError{cl.method, cl.path, cl.key, err}
+			}
 			return status, err
 		}
 		if status < http.StatusBadRequest {
@@ -193,9 +185,12 @@ func (c *Client) do(ctx context.Context, cl call) (int, error) {
 		}
 
 		apiErr := decodeError(status, raw)
-		// A mutation is sent again only when it cannot act twice: it carries
-		// an idempotency key, or the server says no work started.
-		replaySafe := isRead || cl.key != "" || apiErr.work == "not_started"
+		apiErr.IdempotencyKey = cl.key
+		// A mutation is sent again only when it cannot act twice: it is
+		// repeatable, the server did no work, or it carries an idempotency key
+		// and the server does not say work may have started. Every SDK follows
+		// this rule; tests/request-cases.json is the shared definition.
+		replaySafe := repeatable || neverStarted(apiErr) || cl.key != "" && apiErr.work == ""
 		if !replaySafe || !retryable(apiErr) || attempt == c.retry.Attempts-1 || !c.backoff(ctx, attempt, apiErr) {
 			return status, apiErr
 		}
@@ -204,14 +199,14 @@ func (c *Client) do(ctx context.Context, cl call) (int, error) {
 	return 0, lastErr
 }
 
-func (c *Client) send(ctx context.Context, base string, cl call, payload []byte) (*http.Response, error) {
+func (c *Client) send(ctx context.Context, base string, cl call, payload []byte) (int, []byte, error) {
 	var reader io.Reader
 	if payload != nil {
 		reader = bytes.NewReader(payload)
 	}
 	req, err := http.NewRequestWithContext(ctx, cl.method, base+cl.path, reader)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	c.auth(req.Header)
 	if payload != nil {
@@ -223,7 +218,11 @@ func (c *Client) send(ctx context.Context, base string, cl call, payload []byte)
 	for k, v := range cl.headers {
 		req.Header.Set(k, v)
 	}
-	return c.http.Do(req)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	return drain(resp)
 }
 
 func (c *Client) auth(h http.Header) {
@@ -242,33 +241,26 @@ func drain(resp *http.Response) (int, []byte, error) {
 	return resp.StatusCode, raw, err
 }
 
-// retryable resolves the server's intent; the status is only the fallback,
-// because `retryable` is frequently absent.
+// retryable reports whether the same request could succeed later.
 func retryable(err *Error) bool {
-	if err.Code == "quota_exceeded" || (err.work != "" && err.work != "not_started") {
-		return false
-	}
-	switch {
-	case err.Retryable != nil:
-		return *err.Retryable
-	case retryableStatus[err.StatusCode]:
+	switch err.StatusCode {
+	case http.StatusConflict:
+		return err.RetryAfter != nil
+	case http.StatusRequestTimeout:
 		return true
-	case retryableCodes[err.Code]:
-		return true
-	// A 409 is worth repeating only when the server says when to try again.
-	case err.StatusCode == http.StatusConflict && err.RetryAfter != nil:
-		return true
-	case err.Code != "internal":
-		return false
+	case http.StatusTooManyRequests:
+		return err.Code != "quota_exceeded"
 	}
-	// An `internal` can wrap a transient upstream fault; the message is the
-	// only signal the service gives for those.
-	for _, hint := range []string{"503", "Service Unavailable", "throttle", "SlowDown", "ThrottlingException"} {
-		if strings.Contains(err.Message, hint) {
-			return true
-		}
+	return err.StatusCode >= http.StatusInternalServerError
+}
+
+// neverStarted reports whether the API says the request did no work.
+func neverStarted(err *Error) bool {
+	var details struct {
+		Limiter string `json:"limiter"`
 	}
-	return false
+	_ = json.Unmarshal(err.Details, &details)
+	return err.work == "not_started" || err.Code == "request_timeout" || err.Code == "rate_limited" && details.Limiter == "arker"
 }
 
 // backoff waits, preferring the server's retry_after_seconds hint -- it knows about
