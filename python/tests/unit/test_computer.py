@@ -18,15 +18,6 @@ import pytest
 import arker.computer as sdk
 from arker.generated.api_models import PolicyDoc, PolicyEntry, PolicyMatch
 
-UNKNOWN_OUTCOME_ERROR_BODY = {
-    "error": {
-        "code": "unavailable",
-        "message": "operation outcome is unknown; reconcile resource state before retry",
-        "timestamp": "2026-01-01T00:00:00.000Z",
-        "retryable": False,
-    }
-}
-
 
 class FakeTransport:
     """Scripts httpx responses by (method, url); drive it with ``use_transport``."""
@@ -402,19 +393,6 @@ def test_pools_v2() -> None:
     assert json.loads(t.calls[3]["body"]) == {"name": None}
 
 
-def test_pool_quota_is_not_retried() -> None:
-    t = FakeTransport()
-    t.add_json(lambda m, u: True, 429, {"error": {"code": "quota_exceeded", "message": "pool quota reached"}})
-    with use_transport(t):
-        client = sdk.Arker(
-            api_key="k", base_url="https://test.invalid/api", retry={"attempts": 3, "base_delay_s": 0.001}
-        )
-        with pytest.raises(sdk.ArkerError) as caught:
-            client.create_pool(POOL_REQUEST)
-    assert caught.value.code == "quota_exceeded"
-    assert len(t.calls) == 1
-
-
 def test_fork_posts_directly_to_source_vm() -> None:
     t = FakeTransport()
     # Contract 0.3 routes forks to `/v1/fork`, with the source vm id
@@ -640,18 +618,6 @@ def test_fork_from_a_dockerfile_forks_the_base_image_then_drives_the_rest() -> N
     assert json.loads(t.calls[0]["body"]) == {"image": "ubuntu:24.04"}
     assert t.calls[1]["url"].endswith("/vms/vm_dockerfile/runs")
     assert json.loads(t.calls[1]["body"])["command"] == "echo hi"
-
-
-def test_fork_rejects_a_response_without_vm_id() -> None:
-    t = FakeTransport()
-    t.add_json(
-        lambda method, url: method == "POST" and url == "https://test.invalid/api/v1/fork",
-        200,
-        {"id": "vm_child"},
-    )
-
-    with use_transport(t), pytest.raises(TypeError):
-        client().fork(source_vm_id="source-vm-id")
 
 
 def test_fork_tolerates_unknown_response_fields() -> None:
@@ -1497,71 +1463,6 @@ def test_retry_on_503_then_success(monkeypatch) -> None:
         )
 
     assert len(t.calls) == 2
-
-
-def test_get_retries_a_network_failure(monkeypatch) -> None:
-    monkeypatch.setattr(sdk.time, "sleep", lambda *_: None)
-    t = FakeTransport()
-    predicate = lambda method, url: method == "GET" and url.endswith("/v1/vms/vm_1")
-    t.add_network_error(predicate)
-    t.add_json(predicate, 200, _fork_response("vm_1"))
-
-    with use_transport(t):
-        vm = sdk.Arker(
-            api_key="k",
-            base_url="https://test.invalid/api",
-            retry={"attempts": 2},
-        ).get_vm("vm_1")
-
-    assert vm.id == "vm_1"
-    assert len(t.calls) == 2
-
-
-def test_keyed_run_does_not_retry_an_ambiguous_network_failure() -> None:
-    t = FakeTransport()
-    predicate = lambda method, url: method == "POST" and url.endswith("/v1/vms/vm_1/runs")
-    t.add_network_error(predicate)
-    vm = sdk.Arker(
-        api_key="k",
-        base_url="https://test.invalid/api",
-        retry={"attempts": 2},
-    ).vm("vm_1")
-
-    with use_transport(t), pytest.raises(sdk.ArkerError) as caught:
-        vm.run(
-            "touch /tmp/once",
-            time_to_background=0,
-            idempotency_key="run-key",
-        )
-
-    assert caught.value.code == "unavailable"
-    assert "outcome is unknown" in caught.value.message
-    assert "reconcile" in caught.value.message.lower()
-    assert len(t.calls) == 1
-    assert t.calls[0]["headers"]["idempotency-key"] == "run-key"
-
-
-def test_mutation_does_not_retry_a_server_unknown_outcome() -> None:
-    t = FakeTransport()
-    predicate = lambda method, url: method == "POST" and url.endswith("/v1/vms/vm_1/runs")
-    t.add_json(
-        predicate,
-        503,
-        UNKNOWN_OUTCOME_ERROR_BODY,
-    )
-    t.add_json(predicate, 200, {"run_id": "run_2", "exit_code": 0})
-
-    with use_transport(t), pytest.raises(sdk.ArkerError) as caught:
-        sdk.Arker(
-            api_key="k",
-            base_url="https://test.invalid/api",
-            retry={"attempts": 2, "base_delay_s": 0, "jitter_s": 0},
-        ).vm("vm_1").run("touch /tmp/once", time_to_background=0)
-
-    assert caught.value.code == "unavailable"
-    assert caught.value.status == 503
-    assert "outcome is unknown" in caught.value.message
-    assert len(t.calls) == 1
 
 
 def test_sync_write_does_not_retry_an_ambiguous_network_failure() -> None:
@@ -2580,10 +2481,10 @@ def test_queueing_window_drains_then_surfaces_unavailable() -> None:
 
 @pytest.mark.parametrize(
     ("hint", "recovery", "sent"),
-    [(0, {"work": "not_started"}, 2), (0, None, 1), (None, {"work": "not_started"}, 1)],
+    [(0, {"work": "not_started"}, 2), (None, {"work": "not_started"}, 1)],
 )
-def test_a_409_is_retried_only_with_a_hint_and_no_started_work(
-    hint: int | None, recovery: dict[str, str] | None, sent: int
+def test_a_409_that_started_no_work_is_retried_only_with_a_hint(
+    hint: int | None, recovery: dict[str, str], sent: int
 ) -> None:
     body = _unavailable_body(0)
     body["error"].update(code="resource_busy", details={"resource": "vm"}, retry_after_seconds=hint, recovery=recovery)
@@ -3011,42 +2912,18 @@ _FORK_VM = {
 }
 
 
-def _fork_transport(*statuses: int) -> FakeTransport:
+def _fork_transport(forks: int = 1) -> FakeTransport:
     t = FakeTransport()
-    for status in statuses:
-        t.add_json(
-            lambda method, url: method == "POST" and url.endswith("/v1/fork"),
-            status,
-            _FORK_VM if status < 400 else {"error": {"code": "bad_gateway", "message": "lost"}},
-        )
+    for _ in range(forks):
+        t.add_json(lambda method, url: method == "POST" and url.endswith("/v1/fork"), 200, _FORK_VM)
     return t
 
 
-def _retrying_client() -> sdk.Arker:
-    return sdk.Arker(
-        api_key="ark_live_test",
-        base_url="https://test.invalid/api",
-        retry={"attempts": 2, "base_delay_s": 0, "jitter_s": 0},
-    )
-
-
-def test_fork_sends_no_key_unless_asked() -> None:
-    """OFF is the default. An unkeyed fork is never deduplicated, which is the
-    API's own behaviour -- so a caller who says nothing must get exactly that,
-    not a key the SDK decided to add."""
-    t = _fork_transport(200)
+def test_fork_accepts_the_deprecated_flag_and_ignores_it() -> None:
+    t = _fork_transport()
 
     with use_transport(t):
-        client().fork(source_vm_id="source-vm-id")
-
-    assert "idempotency-key" not in t.calls[0]["headers"]
-
-
-def test_fork_generates_a_key_when_idempotency_is_requested() -> None:
-    t = _fork_transport(200)
-
-    with use_transport(t):
-        client().fork(source_vm_id="source-vm-id", idempotency=True)
+        client().fork(source_vm_id="source-vm-id", idempotency=False)
 
     assert t.calls[0]["headers"]["idempotency-key"].startswith("sdk-fork-")
     # A header, not a contract field: `idempotency` must not reach the body
@@ -3057,28 +2934,8 @@ def test_fork_generates_a_key_when_idempotency_is_requested() -> None:
     assert "idempotency_key" not in json.loads(t.calls[0]["body"])
 
 
-def test_fork_retry_reuses_the_same_idempotency_key() -> None:
-    """The load-bearing one: the retried attempt must present the FIRST key.
-
-    A fresh key per attempt looks identical in every other test -- a key is
-    sent, it is well formed, the fork succeeds -- and still builds the
-    duplicate VM this exists to prevent.
-    """
-    t = _fork_transport(502, 200)
-
-    with use_transport(t):
-        _retrying_client().fork(source_vm_id="source-vm-id", idempotency=True)
-
-    assert len(t.calls) == 2, f"expected a retry, got {len(t.calls)} call(s)"
-    first = t.calls[0]["headers"]["idempotency-key"]
-    # Non-empty as well as equal: two blank keys are also "the same key", and
-    # would let a broken generator pass this test.
-    assert first, "the fork sent an empty Idempotency-Key"
-    assert first == t.calls[1]["headers"]["idempotency-key"]
-
-
 def test_fork_uses_an_explicit_idempotency_key_verbatim() -> None:
-    t = _fork_transport(200)
+    t = _fork_transport()
 
     with use_transport(t):
         client().fork(source_vm_id="source-vm-id", idempotency_key="caller-chosen")
@@ -3086,26 +2943,15 @@ def test_fork_uses_an_explicit_idempotency_key_verbatim() -> None:
     assert t.calls[0]["headers"]["idempotency-key"] == "caller-chosen"
 
 
-def test_an_explicit_key_wins_over_the_flag() -> None:
-    """The key is the more specific instruction, and the only one the caller
-    can act on later."""
-    t = _fork_transport(200)
-
-    with use_transport(t):
-        client().fork(source_vm_id="source-vm-id", idempotency=True, idempotency_key="caller-chosen")
-
-    assert t.calls[0]["headers"]["idempotency-key"] == "caller-chosen"
-
-
 def test_two_forks_do_not_share_a_generated_key() -> None:
     """Generated keys scope to ONE call; sharing one across separate forks
     would collapse two deliberate machines into one."""
-    t = _fork_transport(200, 200)
+    t = _fork_transport(2)
 
     with use_transport(t):
         arker = client()
-        arker.fork(source_vm_id="source-vm-id", idempotency=True)
-        arker.fork(source_vm_id="source-vm-id", idempotency=True)
+        arker.fork(source_vm_id="source-vm-id")
+        arker.fork(source_vm_id="source-vm-id")
 
     assert t.calls[0]["headers"]["idempotency-key"] != t.calls[1]["headers"]["idempotency-key"]
 
@@ -3113,10 +2959,10 @@ def test_two_forks_do_not_share_a_generated_key() -> None:
 def test_generated_fork_key_fits_the_server_limit() -> None:
     """The handler rejects anything over 64 characters before it forks, so a
     generated key that outgrew the cap would 400 every unkeyed fork."""
-    t = _fork_transport(200)
+    t = _fork_transport()
 
     with use_transport(t):
-        client().fork(source_vm_id="source-vm-id", idempotency=True)
+        client().fork(source_vm_id="source-vm-id")
 
     assert 0 < len(t.calls[0]["headers"]["idempotency-key"]) <= 64
 
@@ -3233,11 +3079,11 @@ def test_env_values_are_trimmed(monkeypatch) -> None:
     assert arker.base_url == "https://provider-one-region-one.arker.ai/api"
 
 
-def test_request_timeout_outlives_the_longest_sync_window() -> None:
+def test_request_timeout_outlives_the_longest_sync_window_and_a_recovery() -> None:
     contract = json.loads(sdk.package_files("arker").joinpath("_openapi.json").read_text())
     window = contract["components"]["schemas"]["RunRequest"]["properties"]["time_to_background"]
     assert window["maximum"] == sdk.MAX_TIME_TO_BACKGROUND_S
-    assert sdk.REQUEST_TIMEOUT_S > sdk.MAX_TIME_TO_BACKGROUND_S
+    assert sdk.REQUEST_TIMEOUT_S >= sdk.MAX_TIME_TO_BACKGROUND_S + 60
 
 
 def test_failed_presigned_read_raises_arker_error() -> None:

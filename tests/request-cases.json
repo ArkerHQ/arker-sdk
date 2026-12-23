@@ -29,6 +29,20 @@
       }
     },
     {
+      "name": "an error answer is cut short",
+      "answer": {
+        "status": 503,
+        "cut_short": true
+      },
+      "requests": {
+        "read": 2,
+        "fork": 2,
+        "run": 1,
+        "run_with_key": 1,
+        "delete": 1
+      }
+    },
+    {
       "name": "Arker's rate limit refuses the request",
       "answer": {
         "status": 429,

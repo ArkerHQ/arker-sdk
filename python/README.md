@@ -43,6 +43,23 @@ print(vm.sync("/tmp/hello.txt").decode())
 vm.delete()
 ```
 
+## Retries and time limits
+
+The SDK sends a request again only when that cannot do the work twice. Every
+`fork` carries an idempotency key, so a fork whose answer is lost still makes one
+VM. If it fails for good, `ArkerError.idempotency_key` is the key it sent: fork
+again with it to get the same VM. When a Dockerfile build fails, its VM
+is deleted, so that error has no key.
+
+`call_timeout` limits a whole call in seconds, with its retries and polling. A
+call that reaches it raises `ArkerError` with code `timeout`. Set it on `Arker()`,
+or on a copy for some calls:
+
+```python
+vm = arker.with_options(call_timeout=30, retry=False).fork(source_vm_name="ubuntu-coding")
+vm.with_options(call_timeout=600).run("make test")
+```
+
 ## Documentation and examples
 
 Read the [Arker documentation](https://arker.ai/docs) and browse the runnable [examples](../examples).
