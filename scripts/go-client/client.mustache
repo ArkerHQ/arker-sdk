@@ -85,7 +85,7 @@ func ({{x-receiver}}) All{{rows}}(ctx context.Context, opts {{x-options}}) iter.
 	return pages(opts.Cursor, func(cursor string) ([]{{item}}, string, error) {
 		next := opts
 {{#query_in_cursor}}
-		if cursor != opts.Cursor { // the cursor holds the query it continues
+		if cursor != opts.Cursor { // a cursor holds its query, and the API refuses both
 			next = {{x-options}}{Limit: opts.Limit}
 		}
 {{/query_in_cursor}}

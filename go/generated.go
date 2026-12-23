@@ -1502,7 +1502,7 @@ func (c *Client) ListEvents(ctx context.Context, opts ListEventsOptions) (*Event
 func (c *Client) AllEvents(ctx context.Context, opts ListEventsOptions) iter.Seq2[Event, error] {
 	return pages(opts.Cursor, func(cursor string) ([]Event, string, error) {
 		next := opts
-		if cursor != opts.Cursor { // the cursor holds the query it continues
+		if cursor != opts.Cursor { // a cursor holds its query, and the API refuses both
 			next = ListEventsOptions{Limit: opts.Limit}
 		}
 		next.Cursor = cursor

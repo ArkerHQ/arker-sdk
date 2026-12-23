@@ -17,6 +17,12 @@ type ApiQuery<Name extends keyof operations> = NonNullable<
 >;
 
 export const CHUNK_SIZE = 4 * 1024 * 1024;
+/**
+ * Chunks in flight at once for a file uploaded on its own. Uploads share an HTTP/2 session, and Bun
+ * fails requests when too much is queued on it, which happens with 8.
+ */
+const UPLOAD_CONCURRENCY = 4;
+let uploadsInProgress = 0;
 
 export const STREAM_MAX_BYTES = 64 * 1024 * 1024;
 
@@ -1653,16 +1659,41 @@ export class VM {
     path: string, size: number, read: (start: number, length: number) => Promise<Uint8Array>, isSecret = false,
   ): Promise<void> {
     const uploadId = ulid();
-    let result: SyncWriteResult | undefined;
-    for (let start = 0; start < Math.max(size, 1); start += CHUNK_SIZE) {
+    const sendChunk = async (start: number): Promise<SyncWriteResult> => {
       const end = Math.min(start + CHUNK_SIZE, size);
       const data = await read(start, end - start);
-      result = await this.sendOneWrite({
+      return this.sendOneWrite({
         path, size, upload_id: uploadId, content: bytesToBase64(data),
         start, end, is_secret: isSecret,
       });
+    };
+
+    uploadsInProgress++;
+    try {
+      // The first chunk creates the upload, so the others start once it is accepted.
+      let result = await sendChunk(0);
+      if (size > CHUNK_SIZE) {
+        const lastStart = (Math.ceil(size / CHUNK_SIZE) - 1) * CHUNK_SIZE;
+        const inFlight = new Set<Promise<void>>();
+        const errors: unknown[] = [];
+        for (let start = CHUNK_SIZE; start < lastStart; start += CHUNK_SIZE) {
+          // Several uploads at once are already parallel, so each then sends one chunk at a time.
+          while (inFlight.size >= (uploadsInProgress > 1 ? 1 : UPLOAD_CONCURRENCY)) await Promise.race(inFlight);
+          if (errors.length > 0) break;
+          const chunk: Promise<void> = sendChunk(start)
+            .then(() => {}, (error: unknown) => { errors.push(error); })
+            .finally(() => inFlight.delete(chunk));
+          inFlight.add(chunk);
+        }
+        await Promise.all(inFlight);
+        if (errors.length > 0) throw errors[0];
+        // The last chunk completes the file, so it is sent only when every other chunk is stored.
+        result = await sendChunk(lastStart);
+      }
+      assertWriteComplete(result, "inline write");
+    } finally {
+      uploadsInProgress--;
     }
-    assertWriteComplete(result!, "inline write");
   }
 
   private async sendOneWrite(entry: SyncWriteEntry): Promise<SyncWriteResult> {
