@@ -104,10 +104,15 @@ arker.IsNotFound(err)   // 404
 arker.IsConflict(err)   // 409
 ```
 
-`Recovery.Work` says whether the API did the work: `not_started`, `stopped`,
-`continuing` or `unknown`. A run that failed keeps its key, so running the command
-again takes a new one, and is safe only if doing the work twice is. `RequestID` is
-what to give Arker's support.
+`Recovery` is also there when `Run` stops waiting for a run it started: the context
+ended, `Timeout` passed, or the API stopped answering. `Recovery.Work` is
+`not_started`, `stopped`, `continuing` or `unknown`. With `unknown`, the command may
+have done some of its work, and may still be going.
+
+A run that starts and then fails can come back as a result, not an error: check
+`State` and `FailReason`. A failed run keeps its key, so running the command again
+takes a new key. The SDK never does that for you, because only you know whether the
+command is safe to run twice. `RequestID` is what to give Arker's support.
 
 `UnknownOutcomeError` means a **mutation** got no usable answer, so whether the
 server acted is unknown. Except for a fork, whose key makes it safe

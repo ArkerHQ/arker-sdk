@@ -60,6 +60,22 @@ vm = arker.with_options(call_timeout=30, retry=False).fork(source_vm_name="ubunt
 vm.with_options(call_timeout=600).run("make test")
 ```
 
+An `ArkerError` that leaves a run behind names it, so you can see what became of it:
+
+```python
+try:
+    vm.run("make test")
+except ArkerError as error:
+    left = error.recovery and error.recovery.context
+    if left and left.run_id:
+        print(vm.get_run(left.run_id).state)
+```
+
+A run that starts and then fails can come back as a result instead: check `state` and
+`fail_reason`. A failed run keeps its idempotency key, so running the command again
+takes a new key. The SDK never does that for you, because only you know whether the
+command is safe to run twice.
+
 ## Lists
 
 `list_vms()` and the other `list_` methods return one page. The `all_` methods

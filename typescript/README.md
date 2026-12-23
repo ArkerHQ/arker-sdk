@@ -64,7 +64,14 @@ await limited.run("make test"); // throws ArkerError with code "timeout" or "can
 ```
 
 `callTimeoutMs` and `retry` can also be passed to `new Arker()`. A stopped `run()`
-stops waiting; the command itself keeps running in the VM.
+stops waiting; the command itself keeps running in the VM. An `ArkerError` that leaves
+a run behind names it in `error.recovery?.context?.run_id`: pass that to `getRun()` to
+see what became of it.
+
+A run that starts and then fails can come back as a result instead: check `state` and
+`failReason`. A failed run keeps its idempotency key, so running the command again
+takes a new key. The SDK never does that for you, because only you know whether the
+command is safe to run twice.
 
 ## Lists
 

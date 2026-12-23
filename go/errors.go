@@ -23,9 +23,13 @@ type Error struct {
 	// RequestID is what to give Arker's support to find the request.
 	RequestID string
 	// Recovery says whether the work was done, and which VM and run the request
-	// left. It is nil when the API does not say.
+	// left. It is nil when neither the API nor the SDK knows.
 	Recovery *RecoveryContext
+	cause    error
 }
+
+// Unwrap returns what made the SDK stop waiting, such as context.Canceled.
+func (e *Error) Unwrap() error { return e.cause }
 
 // work is recovery.work, or "" when the API does not say.
 func (e *Error) work() string {

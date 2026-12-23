@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -339,6 +340,31 @@ func TestRunPollsABackgroundedRunToCompletion(t *testing.T) {
 	}
 	if atomic.LoadInt32(&polls) < 2 {
 		t.Fatalf("polled %d times; it stopped before the run was terminal", polls)
+	}
+}
+
+func TestACallThatStopsWaitingNamesTheRun(t *testing.T) {
+	c := twoPlane(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+		fmt.Fprint(w, `{"run_id":"run_1","state":"running"}`)
+	}, reject(t, "control"))
+	for _, code := range []string{"cancelled", "timeout"} {
+		ctx, cancel := context.WithCancel(context.Background())
+		if code == "timeout" {
+			ctx, cancel = context.WithTimeout(ctx, 400*time.Millisecond)
+		} else {
+			time.AfterFunc(400*time.Millisecond, cancel)
+		}
+		defer cancel()
+		_, err := c.VM("vm_1").Run(ctx, arker.RunRequest{Command: "sleep 9"})
+		var got *arker.Error
+		if !errors.As(err, &got) || got.Code != code || !errors.Is(err, ctx.Err()) {
+			t.Fatalf("%s: got %v", code, err)
+		}
+		left := got.Recovery
+		if left == nil || left.Work != "unknown" || left.Context.VMID != "vm_1" || left.Context.RunID != "run_1" {
+			t.Fatalf("%s: got recovery %+v", code, left)
+		}
 	}
 }
 

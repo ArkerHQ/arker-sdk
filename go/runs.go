@@ -3,6 +3,7 @@ package arker
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -187,36 +188,40 @@ func (v *VM) awaitRun(ctx context.Context, runID string, timeout *int) (*RunResu
 	if timeout != nil && *timeout > 0 {
 		deadline = time.Now().Add(time.Duration(*timeout)*time.Second + runPollMargin)
 	}
+	stopped := func(code, why string, cause error) error {
+		return &Error{
+			Code:     code,
+			Message:  fmt.Sprintf("%s; run %s may still be going server-side -- poll GetRun to retrieve it", why, runID),
+			Recovery: &RecoveryContext{Work: "unknown", Context: &RecoveryDetails{VMID: v.ID, RunID: runID}},
+			cause:    cause,
+		}
+	}
 	delay, failures := runPollInitial, 0
 	for {
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
 		case <-time.After(delay):
 		}
 		record, err := v.GetRun(ctx, runID)
-		if err != nil {
+		switch {
+		case err == nil && terminalRunStates[record.State]:
+			return &record.RunResult, nil
+		case errors.Is(ctx.Err(), context.Canceled):
+			return nil, stopped("cancelled", "the caller cancelled the call", ctx.Err())
+		case ctx.Err() != nil:
+			return nil, stopped("timeout", "the context's deadline passed", ctx.Err())
+		case err != nil:
 			// Any answered check resets the counter, so a long command and a
 			// transient blip both survive; only a service that has stopped
 			// responding ends the wait.
 			if failures++; failures >= runPollMaxFailures {
-				// Typed, and NOT wrapping err: errors.As would otherwise walk
-				// into the last poll's *Error and report its code, so a caller
-				// branching on Code would see e.g. "not_found" when the real
-				// condition is that the service stopped answering.
-				return nil, &Error{Code: "unavailable", Message: fmt.Sprintf(
-					"run %s: %d consecutive poll failures (last: %v); it may still be going server-side -- poll GetRun to retrieve it",
-					runID, failures, err)}
+				return nil, stopped("unavailable", fmt.Sprintf("%d consecutive poll failures (last: %v)", failures, err), err)
 			}
-		} else {
+		default:
 			failures = 0
-			if terminalRunStates[record.State] {
-				return &record.RunResult, nil
-			}
 		}
 		if !deadline.IsZero() && time.Now().After(deadline) {
-			return nil, &Error{Code: "timeout", StatusCode: 0, Message: fmt.Sprintf(
-				"run %s did not reach a terminal state in time; it continues server-side -- poll GetRun to retrieve it", runID)}
+			return nil, stopped("timeout", "the run did not reach a terminal state in time", nil)
 		}
 		delay = min(time.Duration(float64(delay)*runPollBackoff), runPollMax)
 	}

@@ -2424,6 +2424,7 @@ async function withFakeClock<T>(fn: () => Promise<T>): Promise<T> {
 // it would silently exercise a path the real service never produces.
 const UNAVAILABLE_ENVELOPE = { error: { code: "unavailable", message: "slot busy", timestamp: "2026-08-21T00:00:00.000Z", retry_after: 1, retryable: true } };
 const RUNNING_RUN = { run_id: "run_bg", state: "running", started_at: "now", exit_code: null, stdout: "", stdout_encoding: "utf-8", stderr: "", stderr_encoding: "utf-8" };
+const LEFT_RUNNING = { work: "unknown", context: { vm_id: "vm_1", run_id: "run_bg" } };
 const COMPLETED_RUN = { run_id: "run_bg", state: "completed", started_at: "now", exit_code: 0, stdout: "done\n", stdout_encoding: "utf-8", stderr: "", stderr_encoding: "utf-8" };
 
 /** A fetch whose Nth poll response is decided by `plan` - no per-call scripting. */
@@ -2541,6 +2542,7 @@ async function testExplicitTimeoutStillBoundsTheWait(): Promise<void> {
       assert.ok(error instanceof ArkerError);
       assert.equal((error as ArkerError).code, "timeout");
       assert.match((error as ArkerError).message, /continues server-side/);
+      assert.deepEqual((error as ArkerError).recovery, LEFT_RUNNING);
       return true;
     },
   );
@@ -2556,6 +2558,7 @@ async function testPollingGivesUpWhenTheServiceStopsAnswering(): Promise<void> {
       assert.ok(error instanceof ArkerError);
       assert.equal((error as ArkerError).code, "unavailable");
       assert.match((error as ArkerError).message, /10 consecutive poll failures/);
+      assert.deepEqual((error as ArkerError).recovery, LEFT_RUNNING);
       assert.match((error as ArkerError).message, /last: unavailable/, "the wire code must survive into the summary");
       return true;
     },
