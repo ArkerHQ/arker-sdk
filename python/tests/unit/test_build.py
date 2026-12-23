@@ -92,10 +92,10 @@ def test_build_cases_shared_by_every_sdk(case, tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(("code", "reason"), [(17, "exit code 17: no space"), (None, "no exit status")])
 def test_a_step_that_does_not_exit_0_ends_the_build(code, reason, tmp_path):
-    vm = FakeVM(exit_codes={"boom": code})
+    vm = FakeVM(exit_codes={"(\nboom\n)": code})
     with pytest.raises(BuildError, match=reason):
         apply_steps(vm, parse_dockerfile("FROM x\nRUN ok\nRUN boom\nRUN never\n").steps, str(tmp_path))
-    assert vm.calls == [["run", "ok"], ["run", "boom"]]
+    assert vm.calls == [["run", "(\nok\n)"], ["run", "(\nboom\n)"]]
 
 
 def test_a_context_and_a_file_reached_through_symlinks(tmp_path):

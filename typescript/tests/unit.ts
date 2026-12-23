@@ -320,7 +320,7 @@ async function testForkFromDockerfileBuildsFromItsBaseImage(): Promise<void> {
   await client(fetch).fork({ dockerfile: "FROM ubuntu:24.04\nRUN echo hi\n" });
 
   assert.deepEqual(JSON.parse(fetch.calls[0]!.body!), { image: "ubuntu:24.04" });
-  assert.equal(JSON.parse(fetch.calls[1]!.body!).command, "echo hi");
+  assert.equal(JSON.parse(fetch.calls[1]!.body!).command, "(\necho hi\n)");
 }
 
 async function testForkOmitsSourceOrgWhenNotExplicit(): Promise<void> {
@@ -2699,10 +2699,10 @@ async function testDockerfileCasesSharedByEverySdk(): Promise<void> {
 async function testAStepThatDoesNotExitZeroEndsTheBuild(): Promise<void> {
   await withBuildContext({}, async (dir) => {
     for (const [code, reason] of [[17, /exit code 17: no space/], [null, /no exit status/]] as const) {
-      const vm = new FakeBuildVM({ boom: code });
+      const vm = new FakeBuildVM({ "(\nboom\n)": code });
       const { steps } = parseDockerfile("FROM x\nRUN ok\nRUN boom\nRUN never\n");
       await assert.rejects(() => applySteps(vm, steps, dir), reason);
-      assert.deepEqual(vm.calls, [["run", "ok"], ["run", "boom"]]);
+      assert.deepEqual(vm.calls, [["run", "(\nok\n)"], ["run", "(\nboom\n)"]]);
     }
   });
 }

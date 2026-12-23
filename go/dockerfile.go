@@ -103,11 +103,11 @@ type build struct {
 func (b *build) apply(ctx context.Context, step dockerfile.Step) error {
 	switch step.Instruction {
 	case "RUN":
-		command := step.Args[0]
-		if b.user != "" {
-			command = "su -p " + dockerfile.Quote(b.user) + " -c " + dockerfile.Quote(command)
+		// In a shell of its own, so that a `cd` ends with the step.
+		if b.user == "" {
+			return b.run(ctx, "(\n"+step.Args[0]+"\n)")
 		}
-		return b.run(ctx, command)
+		return b.run(ctx, "su -p "+dockerfile.Quote(b.user)+" -c "+dockerfile.Quote(step.Args[0]))
 	case "ENV", "ARG":
 		// USER does not wrap these: `su` is a new process, so the session would
 		// not keep them.
@@ -157,8 +157,8 @@ func (b *build) run(ctx context.Context, command string) error {
 	return errors.New(problem)
 }
 
-// envValue is the shell word for an ENV or ARG value, where $$ is a literal
-// dollar.
+// envValue is the shell word for an ENV or ARG value or a heredoc's content,
+// where $$ is a literal dollar.
 func envValue(value string) string {
 	if !strings.Contains(value, "$") {
 		return dockerfile.Quote(value)
@@ -225,8 +225,17 @@ func (b *build) copy(ctx context.Context, step dockerfile.Step) error {
 		}
 		sources = append(sources, found...)
 	}
+	several := len(sources)+len(step.Files) > 1
 	for _, src := range sources {
-		if err := b.send(ctx, src, dest, len(sources) > 1); err != nil {
+		if err := b.send(ctx, src, dest, step.Chmod, several); err != nil {
+			return err
+		}
+	}
+	for _, file := range step.Files {
+		target := b.target(dest, file[0], several)
+		err := b.run(ctx, "mkdir -p "+dockerfile.Quote(path.Dir(target))+" && printf %s "+envValue(file[1])+" > "+
+			dockerfile.Quote(target)+" && chmod "+dockerfile.Quote(firstNonEmpty(step.Chmod, "644"), target))
+		if err != nil {
 			return err
 		}
 	}
@@ -237,7 +246,7 @@ func (b *build) copy(ctx context.Context, step dockerfile.Step) error {
 }
 
 // send writes one file to dest, or a directory's contents into it.
-func (b *build) send(ctx context.Context, src source, dest string, several bool) error {
+func (b *build) send(ctx context.Context, src source, dest, mode string, several bool) error {
 	local := filepath.Join(b.root, filepath.FromSlash(src.real))
 	info, err := os.Stat(local)
 	if err != nil {
@@ -254,10 +263,10 @@ func (b *build) send(ctx context.Context, src source, dest string, several bool)
 		return err
 	}
 	target := b.target(dest, path.Base(src.name), several)
-	if err := b.vm.WriteFile(ctx, target, data); err != nil || info.Mode()&0o111 == 0 {
+	if err := b.vm.WriteFile(ctx, target, data); err != nil || mode == "" && info.Mode()&0o111 == 0 {
 		return err
 	}
-	return b.run(ctx, "chmod +x "+dockerfile.Quote(target))
+	return b.run(ctx, "chmod "+dockerfile.Quote(firstNonEmpty(mode, "+x"), target))
 }
 
 // source is a path in the context, and the file or directory it leads to: they

@@ -30,7 +30,7 @@ export type BuildTarget = {
   syncDir(localDir: string, remoteDir: string, options?: Record<string, unknown>): Promise<unknown>;
 };
 
-/** The shell word for an `ENV` or `ARG` value, where `$$` is a literal dollar. */
+/** The shell word for an `ENV` or `ARG` value or a heredoc's content, where `$$` is a literal dollar. */
 function envValue(value: string): string {
   if (!value.includes("$")) return shellQuote(value);
   return `"${value.replace(/\$\$|[\\"`]/g, (text) => `\\${text.charAt(0)}`)}"`; // `$$` becomes `\$`
@@ -113,7 +113,7 @@ export async function applySteps(
     return several || dest.endsWith("/") || path === workdir ? nodePath.posix.join(path, name) : path;
   };
 
-  for (const { instruction, args, chown, checksum } of steps) {
+  for (const { instruction, args, chown, chmod, checksum, files = [] } of steps) {
     const run = async (command: string): Promise<void> => {
       const result = (await vm.run(command, { queueing_timeout: options.queueingTimeout })) as {
         exitCode?: number | null;
@@ -132,7 +132,8 @@ export async function applySteps(
 
     switch (instruction) {
       case "RUN":
-        await run(user ? `su -p ${shellQuote(user)} -c ${shellQuote(args[0]!)}` : args[0]!);
+        // In a shell of its own, so that a `cd` ends with the step.
+        await run(user ? `su -p ${shellQuote(user)} -c ${shellQuote(args[0]!)}` : `(\n${args[0]!}\n)`);
         break;
       case "ENV":
       case "ARG": {
@@ -163,6 +164,7 @@ export async function applySteps(
         // As in Docker, .dockerignore can leave a symlink out by its own name or by what it leads to.
         const found = args.slice(0, -1).flatMap((source) => find(source, root))
           .filter(({ name, real }) => !ignored(name) && !ignored(real));
+        const several = found.length + files.length > 1;
         for (const { name, real } of found) {
           const local = nodePath.join(root, real);
           const stat = fs.statSync(local);
@@ -172,9 +174,16 @@ export async function applySteps(
             });
             continue;
           }
-          const path = target(dest, nodePath.posix.basename(name), found.length > 1);
+          const path = target(dest, nodePath.posix.basename(name), several);
           await vm.sync(path, fs.readFileSync(local));
-          if (stat.mode & 0o111) await run(`chmod +x ${shellQuote(path)}`);
+          if (chmod || stat.mode & 0o111) await run(`chmod ${shellQuote(chmod ?? "+x", path)}`);
+        }
+        for (const [name, content] of files) {
+          const path = target(dest, name, several);
+          await run(
+            `mkdir -p ${shellQuote(nodePath.posix.dirname(path))} && printf %s ${envValue(content)} > ` +
+              `${shellQuote(path)} && chmod ${shellQuote(chmod ?? "644", path)}`,
+          );
         }
         if (chown) await run(`chown -R ${shellQuote(chown, resolve(dest))}`);
         break;

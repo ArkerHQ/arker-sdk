@@ -2,10 +2,10 @@
  * Read a Dockerfile into the steps `build.ts` applies to a VM.
  *
  * `tests/dockerfile-cases.json` is the definition every SDK shares, and what
- * `docker build` does is what it follows. Multi-stage builds, heredocs, a local
- * `ADD`, an `ARG` in `FROM` and every directive with no equivalent on a VM are
- * refused by name. `$NAME` is left as written: the shell expands it in `RUN`,
- * `ENV` and `ARG`, and nothing does elsewhere.
+ * `docker build` does is what it follows. Multi-stage builds, a local `ADD`, an
+ * `ARG` in `FROM` and every directive with no equivalent on a VM are refused by
+ * name. `$NAME` is left as written: the shell expands it in `RUN`, `ENV`, `ARG`
+ * and the heredocs of a `COPY`, and nothing does elsewhere.
  */
 
 /** A Dockerfile this SDK will not build, with the reason named. */
@@ -21,10 +21,18 @@ export class DockerfileError extends Error {
  *
  * `args` are its words. `RUN`, `ENTRYPOINT` and `CMD` have one, a shell command
  * line. `ENV`, `ARG` and `LABEL` have `NAME=value` pairs, and an `ARG` with no
- * default is a bare `NAME`. In the value of an `ENV` or `ARG`, `${NAME...}`
- * expands and `$$` is a literal dollar.
+ * default is a bare `NAME`. `files` are the heredocs of a `COPY`, each a name
+ * and a content. In a content, and in the value of an `ENV` or `ARG`,
+ * `${NAME...}` expands and `$$` is a literal dollar.
  */
-export type Step = { instruction: string; args: string[]; chown?: string; checksum?: string };
+export type Step = {
+  instruction: string;
+  args: string[];
+  chown?: string;
+  chmod?: string;
+  checksum?: string;
+  files?: [name: string, content: string][];
+};
 
 export type ParsedDockerfile = { baseImage: string; steps: Step[] };
 
@@ -54,7 +62,9 @@ const PAIR: Record<string, RegExp> = {
 
 const ESCAPE_DIRECTIVE =
   /^(?:[ \t]*#[ \t]*(?:syntax|check)[ \t]*=.*\n)*[ \t]*#[ \t]*escape[ \t]*=[ \t]*([\\`])[ \t\r]*\n/i;
-const HEREDOC = /(^|\s)\d*<<-?\s*[^<\s]/;
+/** The words of a line, where a heredoc may have a space before its end, and a word that is one. */
+const WORD = /(?:<<\s*|[^'"\s\\]|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)+/g;
+const HEREDOC = /^\d*<<(-?)\s*([^<]*)$/;
 
 /**
  * What a `$` can start; any other, as in `$(id)`, is literal. A shell sets the
@@ -79,19 +89,22 @@ export function shellQuote(...words: string[]): string {
     .join(" ");
 }
 
+/** `word` is as written, such as `<<-"EOF"`. `content` is the body without the leading tabs that `<<-` drops. */
+type Heredoc = { word: string; end: string; body: string; content: string };
+
 /** Reads quotes and continued lines with the file's escape character. */
 class Lexer {
+  private readonly lines: IterableIterator<string>;
   private readonly escape: string;
-  private readonly quoted: RegExp;
   private readonly part: RegExp;
   readonly word: RegExp;
   private readonly continuation: RegExp;
 
   constructor(text: string) {
+    this.lines = text.split("\n").values();
     this.escape = ESCAPE_DIRECTIVE.exec(text)?.[1] ?? "\\";
     const esc = this.escape === "\\" ? "\\\\" : this.escape;
     const quoted = `'[^']*'|"(?:[^"${esc}]|${esc}.)*"|${esc}.`;
-    this.quoted = new RegExp(quoted, "g");
     this.part = new RegExp(`${DOLLAR}|\\$\\{|${esc}.|[^$'"}${esc}]+|.`, "sy");
     this.word = new RegExp(`(?:[^'"\\s${esc}]|${quoted})+`, "g");
     // A doubled escape character does not continue the line.
@@ -99,10 +112,17 @@ class Lexer {
   }
 
   /** Continued lines joined, without the blank and comment lines between them. */
-  instructions(text: string): string[] {
-    const lines = text.split("\n").filter((line) => /^\s*[^\s#]/.test(line));
-    const joined = `${lines.join("\n")}\n`.replace(this.continuation, "$1");
-    return joined.split("\n").map((line) => line.trim()).filter(Boolean);
+  *instructions(): Generator<string> {
+    let joined = "";
+    for (const line of this.lines) {
+      if (!/^\s*[^\s#]/.test(line)) continue;
+      const lines = `${joined}${line}\n`;
+      joined = lines.replace(this.continuation, "$1");
+      if (joined !== lines) continue;
+      yield joined.trim();
+      joined = "";
+    }
+    if (joined.trim()) yield joined.trim();
   }
 
   /** Peel leading `--name=value` words off. */
@@ -117,17 +137,26 @@ class Lexer {
     return { flags, rest: arg };
   }
 
-  checkHeredoc(arg: string, name: string): void {
-    if (HEREDOC.test(arg.replace(this.quoted, "x"))) {
-      throw new DockerfileError(
-        `${name} with a heredoc (\`<<EOF\`) is not supported: join the lines with \`&&\`, or COPY a file`,
-      );
-    }
+  /** Take the heredocs that `arg` starts off the lines after it. */
+  heredocs(arg: string, name: string): Heredoc[] {
+    const words = arg.replace(WORD, "").trim() ? [] : (arg.match(WORD) ?? []);
+    return words.flatMap((word) => {
+      const [, tabs, quoted] = HEREDOC.exec(word) ?? [];
+      const end = quoted && BACKSLASH.unquote(quoted, name);
+      if (!end) return [];
+      let body = "";
+      for (let line = this.lines.next(); !line.done; line = this.lines.next()) {
+        if ((tabs ? line.value.replace(/^\t+/, "") : line.value).replace(/\r+$/, "") === end) {
+          return [{ word, end, body, content: tabs ? body.replace(/(^|\n)\t+/g, "$1") : body }];
+        }
+        body += `${line.value}\n`;
+      }
+      throw new DockerfileError(`${name} has a heredoc with no \`${end}\` line to end it`);
+    });
   }
 
   /** The value Docker's shell lexer reads, in the form {@link Step} gives. */
-  unquote(text: string, name: string): string {
-    const expands = name === "ENV" || name === "ARG";
+  unquote(text: string, name: string, expands = false): string {
     let value = "";
     const inside: string[] = []; // the open `"` and `${`
     this.part.lastIndex = 0;
@@ -167,6 +196,28 @@ class Lexer {
   }
 }
 
+/** Docker reads a heredoc with this escape character, whatever the file's is. */
+const BACKSLASH = new Lexer("");
+
+/** What a shell runs for `RUN arg`. */
+function script(arg: string, heredocs: Heredoc[]): string {
+  if (!heredocs.length) return arg;
+  const { word, content } = heredocs[0]!;
+  if (arg !== word) return [arg, ...heredocs.map(({ body, end }) => body + end), ""].join("\n");
+  if (!content.startsWith("#!")) return content;
+  return (
+    `f=$(mktemp) && printf %s ${shellQuote(content)} > "$f" && chmod 755 "$f" && "$f"; ` +
+    's=$?; rm -f "$f"; exit $s'
+  );
+}
+
+/** The name and content of a `COPY` heredoc, where quotes mean nothing. */
+function file({ word, end, content }: Heredoc, name: string): [string, string] {
+  if (/['"]/.test(word)) return [end, content.replace(/\$/g, "$$$$")];
+  const escaped = content.replace(/\\[^]|['"]/g, (match) => (match.length > 1 ? match : `\\${match}`));
+  return [end, BACKSLASH.unquote(escaped, name, true)];
+}
+
 /** Split off the first word. */
 function cut(text: string): [string, string] {
   const [, word, rest] = /^(\S*)\s*([^]*)$/.exec(text)!;
@@ -188,11 +239,18 @@ function execForm(arg: string): string[] | undefined {
 /** Read `[--flag=value]... <source>... <dest>`, or the words as a JSON array. */
 function transfer(name: string, arg: string, lexer: Lexer): Step {
   const { flags, rest } = lexer.flags(arg, name);
-  lexer.checkHeredoc(rest, name);
-  const args =
-    execForm(rest) ??
-    (rest.match(/\S+/g) ?? []).map((word) => lexer.unquote(word, name));
-  if (name === "ADD") {
+  let args = execForm(rest);
+  let files: [string, string][] = [];
+  if (!args) {
+    const heredocs = new Map(lexer.heredocs(rest, name).map((doc) => [doc.word, doc]));
+    const words = rest.match(/\S+/g) ?? [];
+    if (heredocs.has(words.at(-1)!)) {
+      throw new DockerfileError(`${name} requires a destination after its heredoc, got: ${arg}`);
+    }
+    args = words.filter((word) => !heredocs.has(word)).map((word) => lexer.unquote(word, name));
+    files = words.filter((word) => heredocs.has(word)).map((word) => file(heredocs.get(word)!, name));
+  }
+  if (name === "ADD" && !(files.length && args.length === 1)) {
     if (args.length !== 2 || !/^https?:\/\//.test(args[0]!)) {
       throw new DockerfileError(
         `ADD ${arg} is not supported: only \`ADD <url> <dest>\` is, with a single URL source. Use COPY ` +
@@ -212,11 +270,18 @@ function transfer(name: string, arg: string, lexer: Lexer): Step {
       `COPY --from=${flags.get("--from")} is not supported: cross-stage copies need multi-stage builds`,
     );
   }
-  if (args.length < 2) {
+  if (args.length + files.length < 2) {
     throw new DockerfileError(`COPY requires at least one source and a destination, got: ${arg}`);
   }
   const chown = flags.get("--chown");
-  return { instruction: name, args, ...(chown ? { chown } : {}) };
+  const chmod = flags.get("--chmod");
+  return {
+    instruction: "COPY",
+    args,
+    ...(chown ? { chown } : {}),
+    ...(chmod ? { chmod } : {}),
+    ...(files.length ? { files } : {}),
+  };
 }
 
 function pairs(name: string, arg: string, lexer: Lexer): string[] {
@@ -226,7 +291,7 @@ function pairs(name: string, arg: string, lexer: Lexer): string[] {
   // In the older form, `ENV NAME a value`, the rest is the value.
   if (name !== "ARG" && value && !words[0]!.includes("=")) words = [`${key}=${value}`];
   return words.map((word) => {
-    const pair = lexer.unquote(word, name);
+    const pair = lexer.unquote(word, name, name !== "LABEL");
     if (PAIR[name]!.test(pair)) return pair;
     // Only the name: the value may be a secret.
     throw new DockerfileError(
@@ -244,7 +309,7 @@ export function parseDockerfile(text: string): ParsedDockerfile {
   let shell: string[] | undefined;
   const steps: Step[] = [];
 
-  for (const line of lexer.instructions(text)) {
+  for (const line of lexer.instructions()) {
     const [word, arg] = cut(line);
     const name = word.toUpperCase();
     if (REQUIRED[name] && !arg) throw new DockerfileError(`${name} requires ${REQUIRED[name]}`);
@@ -282,9 +347,9 @@ export function parseDockerfile(text: string): ParsedDockerfile {
       case "ENTRYPOINT":
       case "CMD": {
         const argv = execForm(arg);
-        if (!argv && name === "RUN") lexer.checkHeredoc(arg, name);
-        const command = argv ?? (shell && [...shell, arg]);
-        steps.push({ instruction: name, args: [command ? shellQuote(...command) : arg] });
+        const line = !argv && name === "RUN" ? script(arg, lexer.heredocs(arg, name)) : arg;
+        const command = argv ?? (shell && [...shell, line]);
+        steps.push({ instruction: name, args: [command ? shellQuote(...command) : line] });
         break;
       }
       case "COPY":

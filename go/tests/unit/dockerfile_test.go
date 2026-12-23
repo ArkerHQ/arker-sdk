@@ -253,7 +253,7 @@ func TestAFailedBuildDeletesItsVM(t *testing.T) {
 					t.Errorf("error %q does not say %q", err, message)
 				}
 			}
-			want := [][]string{{"fork", "ubuntu"}, {"run", "one"}}
+			want := [][]string{{"fork", "ubuntu"}, {"run", "(\none\n)"}}
 			for range tc.deletes {
 				want = append(want, []string{"delete"})
 			}
