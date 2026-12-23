@@ -955,7 +955,7 @@ export class Arker {
     return this._request("GET", "/v1/api-keys", undefined, this.controlBaseUrl);
   }
 
-  /** Revoke a key; requests with it are refused from then on. */
+  /** Revoke a key; requests with it are refused within about 30 seconds. */
   async revokeApiKey(apiKeyId: string): Promise<void> {
     await this._request("DELETE", `/v1/api-keys/${pathSegment(apiKeyId)}`, undefined, this.controlBaseUrl);
   }

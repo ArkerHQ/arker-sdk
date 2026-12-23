@@ -699,7 +699,7 @@ class Arker:
         return _decode_model(ListApiKeysResponse, payload)
 
     def revoke_api_key(self, api_key_id: str) -> None:
-        """Revoke a key; requests with it are refused from then on."""
+        """Revoke a key; requests with it are refused within about 30 seconds."""
         self._request("DELETE", f"/v1/api-keys/{_segment(api_key_id)}", base_url=self._control_base_url)
 
     def _request(
