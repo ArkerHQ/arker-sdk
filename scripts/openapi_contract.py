@@ -11,11 +11,14 @@ import sys
 import tempfile
 from pathlib import Path
 
+from go_contract import go_contract
+
 CONTRACT_PATH = Path("openapi.json")
 TYPESCRIPT_PATH = Path("typescript/src/generated/api-types.ts")
 PYTHON_PATH = Path("python/src/arker/generated/api_models.py")
 PYTHON_CONTRACT_PATH = Path("python/src/arker/_openapi.json")
-MANAGED_PATHS = (CONTRACT_PATH, TYPESCRIPT_PATH, PYTHON_PATH)
+GO_PATH = Path("go/generated.go")
+MANAGED_PATHS = (CONTRACT_PATH, TYPESCRIPT_PATH, PYTHON_PATH, GO_PATH)
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -136,6 +139,21 @@ def generate(contract: Path, output_root: Path) -> None:
         ],
     )
     stripped.cleanup()
+    generate_go(json.loads(contract.read_bytes()), output_root / GO_PATH)
+
+
+def generate_go(contract: dict, output: Path) -> None:
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="arker-openapi-go-") as directory:
+        shaped = Path(directory) / "openapi.json"
+        shaped.write_text(json.dumps(go_contract(contract)))
+        run(
+            ["uv", "run", "--project", str(REPO_ROOT / "python"), "openapi-generator-cli", "generate"]
+            + ["--generator-name", "go", "--input-spec", str(shaped), "--output", directory]
+            + ["--config", "scripts/go-client/config.yaml"],
+        )
+        run(["gofmt", "-w", str(Path(directory) / GO_PATH.name)])
+        shutil.copyfile(Path(directory) / GO_PATH.name, output)
 
 
 def stage_contract(output_root: Path, contract: bytes) -> None:
