@@ -57,7 +57,7 @@ func (c *Client) forkDockerfile(ctx context.Context, req ForkRequest) (*VM, erro
 	}
 	ignore, err := os.ReadFile(filepath.Join(resolved, ".dockerignore"))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
+		return nil, refuse("cannot read .dockerignore: " + err.Error())
 	}
 
 	req.Dockerfile, req.Context, req.Image = "", "", image

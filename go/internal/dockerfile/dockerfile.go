@@ -175,8 +175,17 @@ func (s *Step) readTransfer(lex lexer, arg string) error {
 
 // execForm returns the argv of `["program", "arg"]`, or nil for shell form.
 func execForm(arg string) (argv []string) {
-	if !strings.HasPrefix(arg, "[") || json.Unmarshal([]byte(arg), &argv) != nil {
+	var items []any // []string would take a null as ""
+	if !strings.HasPrefix(arg, "[") || json.Unmarshal([]byte(arg), &items) != nil {
 		return nil
+	}
+	argv = []string{}
+	for _, item := range items {
+		text, ok := item.(string)
+		if !ok {
+			return nil
+		}
+		argv = append(argv, text)
 	}
 	return argv
 }
