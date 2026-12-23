@@ -31,7 +31,7 @@ func TestHandWrittenBodiesMatchTheContract(t *testing.T) {
 		t.Fatalf("a read and a write made %d requests", len(sync))
 	}
 	for op, sent := range map[string][]string{
-		// The API refuses a Dockerfile, and so does Fork.
+		// The API refuses a Dockerfile; Fork builds it.
 		"fork":      append(fields(arker.ForkRequest{}), "dockerfile"),
 		"patchVm":   fields(arker.UpdateRequest{}),
 		"createRun": fields(arker.RunRequest{}),
