@@ -1,36 +1,12 @@
 /**
- * Parse a Dockerfile into the instruction list the build driver walks.
+ * Read a Dockerfile into the steps `build.ts` applies to a VM.
  *
- * Text in, instructions out. No network, no VM, no filesystem. `build.ts`
- * executes them: `FROM` becomes a real image fork, `RUN` becomes `vm.run`,
- * `COPY` becomes a sync into the VM.
- *
- * ## Why this is in the SDK
- *
- * `COPY` sources are local, so Dockerfile builds are driven by the SDK.
- * `COPY` uses `vm.syncDir` and sends only changed files.
- *
- * ## Scope
- *
- * Supported: `FROM`, `RUN`, `COPY`, `ADD <url>`, `ENV`, `WORKDIR`, `USER`,
- * `ARG`, `LABEL`, `EXPOSE`, `ENTRYPOINT`, `CMD`, `SHELL`.
- *
- * `SHELL` replaces the interpreter for the shell form of later `RUN`,
- * `ENTRYPOINT` and `CMD`, as it does in Docker. It is state, not a step:
- * nothing executes it. Exec form is left alone throughout, because it does not
- * go through an interpreter at all.
- *
- * Refused by name rather than silently dropped: multi-stage builds (more than
- * one `FROM`, or a `COPY --from=`), an `ARG`-substituted `FROM` (it resolves
- * through a real image fork, so it must be literal), a local-source `ADD` (its
- * one advantage over `COPY` is archive auto-extraction, which we do not do),
- * and every other directive.
- *
- * `${VAR}` substitution into instruction text is not performed. A `RUN` sees
- * `$VAR` because the shell expands it; `WORKDIR /app-$VERSION` does not.
+ * `tests/dockerfile-cases.json` is the definition every SDK shares, and what
+ * `docker build` does is what it follows. Multi-stage builds, heredocs, a local
+ * `ADD`, an `ARG` in `FROM` and every directive with no equivalent on a VM are
+ * refused by name. `$NAME` is left as written: the shell expands it in `RUN`,
+ * `ENV` and `ARG`, and nothing does elsewhere.
  */
-
-import { Copy as AstCopy, DockerfileParser, From, Instruction } from "dockerfile-ast";
 
 /** A Dockerfile this SDK will not build, with the reason named. */
 export class DockerfileError extends Error {
@@ -40,247 +16,297 @@ export class DockerfileError extends Error {
   }
 }
 
-/** `RUN <cmd>` - executed against the VM via `vm.run`. */
-export type RunStep = { kind: "run"; command: string };
 /**
- * `COPY <src>... <dest>` - synced from the build context into the VM.
- * `sources` are as written; the driver resolves and globs them locally.
+ * One instruction after `FROM`.
+ *
+ * `args` are its words. `RUN`, `ENTRYPOINT` and `CMD` have one, a shell command
+ * line. `ENV`, `ARG` and `LABEL` have `NAME=value` pairs, and an `ARG` with no
+ * default is a bare `NAME`. In the value of an `ENV` or `ARG`, `${NAME...}`
+ * expands and `$$` is a literal dollar.
  */
-export type CopyStep = { kind: "copy"; sources: string[]; dest: string; chown?: string };
-/** `ADD <url> <dest>` - fetched inside the guest. */
-export type AddStep = { kind: "add"; url: string; dest: string; checksum?: string };
-/** `ENV k=v` - exported for later RUNs, and persists onto the delivered VM. */
-export type EnvStep = { kind: "env"; pairs: [string, string][] };
-/** `WORKDIR <dir>` - created if missing, then entered. */
-export type WorkdirStep = { kind: "workdir"; path: string };
-/** `USER <name>` - subsequent RUNs execute as this user. */
-export type UserStep = { kind: "user"; name: string };
-/** `ARG name[=default]`; without a default it is inert, as in Docker. */
-export type ArgStep = { kind: "arg"; name: string; default?: string };
-/** Recorded, but with no runtime effect on a VM. */
-export type InertStep = { kind: "label" | "expose" | "entrypoint" | "cmd"; value: string };
-
-export type Step =
-  | RunStep
-  | CopyStep
-  | AddStep
-  | EnvStep
-  | WorkdirStep
-  | UserStep
-  | ArgStep
-  | InertStep;
+export type Step = { instruction: string; args: string[]; chown?: string; checksum?: string };
 
 export type ParsedDockerfile = { baseImage: string; steps: Step[] };
 
-const KNOWN = new Set([
-  "FROM", "RUN", "COPY", "ADD", "ENV", "WORKDIR",
-  "USER", "ARG", "LABEL", "EXPOSE", "ENTRYPOINT", "CMD", "SHELL",
-]);
+const SUPPORTED = "ADD, ARG, CMD, COPY, ENTRYPOINT, ENV, EXPOSE, FROM, LABEL, RUN, SHELL, USER, WORKDIR";
+
+/** What an instruction cannot be written without. */
+const REQUIRED: Record<string, string> = {
+  FROM: "an image reference",
+  RUN: "a command",
+  WORKDIR: "a directory",
+  USER: "a username",
+  EXPOSE: "a port",
+  ARG: "a name",
+  ENV: "at least one key",
+  LABEL: "at least one key",
+};
 
 /**
- * Quote one argument for a shell command line, the way `shlex.quote` does:
- * only when it needs it, so ordinary tokens stay readable.
+ * `ENV` and `ARG` become `export NAME=value`, which cannot quote the name: one
+ * like `a;id;b` would run.
  */
-function shellQuote(value: string): string {
-  if (value.length > 0 && /^[A-Za-z0-9_@%+=:,./-]+$/.test(value)) return value;
-  return `'${value.replace(/'/g, `'"'"'`)}'`;
+const PAIR: Record<string, RegExp> = {
+  ENV: /^[A-Za-z_]\w*=/,
+  ARG: /^[A-Za-z_]\w*(=|$)/,
+  LABEL: /^[^=]+=/,
+};
+
+const ESCAPE_DIRECTIVE =
+  /^(?:[ \t]*#[ \t]*(?:syntax|check)[ \t]*=.*\n)*[ \t]*#[ \t]*escape[ \t]*=[ \t]*([\\`])[ \t\r]*\n/i;
+const HEREDOC = /(^|\s)\d*<<-?\s*[^<\s]/;
+
+/**
+ * What a `$` can start; any other, as in `$(id)`, is literal. A shell sets the
+ * `unset` ones, such as `$$` and `$1`, and Docker leaves them empty.
+ */
+const DOLLAR =
+  "(?<name>\\$(?:[A-Za-z_]\\w*|\\{[A-Za-z_]\\w*\\}))" +
+  "|(?<open>\\$\\{[A-Za-z_]\\w*(?::?[-+?]|[#%/]))" +
+  "|(?<unset>\\$(?:\\d+|[@*#?$!-]))";
+
+function unparseable(name: string): DockerfileError {
+  return new DockerfileError(
+    `${name} is not parseable: a quote or \`\${\` is not closed, \`\${...}\` holds a quoted \`}\` or is not a ` +
+      "substitution Docker supports, or nothing follows an escape character",
+  );
 }
 
-/** The argv of an exec-form instruction, or undefined if it is shell form. */
-function execForm(raw: string): string[] | undefined {
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith("[")) return undefined;
+/** Quote words for a shell command line, only where they need it. */
+export function shellQuote(...words: string[]): string {
+  return words
+    .map((word) => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replace(/'/g, `'"'"'`)}'`))
+    .join(" ");
+}
+
+/** Reads quotes and continued lines with the file's escape character. */
+class Lexer {
+  private readonly escape: string;
+  private readonly quoted: RegExp;
+  private readonly part: RegExp;
+  readonly word: RegExp;
+  private readonly continuation: RegExp;
+
+  constructor(text: string) {
+    this.escape = ESCAPE_DIRECTIVE.exec(text)?.[1] ?? "\\";
+    const esc = this.escape === "\\" ? "\\\\" : this.escape;
+    const quoted = `'[^']*'|"(?:[^"${esc}]|${esc}.)*"|${esc}.`;
+    this.quoted = new RegExp(quoted, "g");
+    this.part = new RegExp(`${DOLLAR}|\\$\\{|${esc}.|[^$'"}${esc}]+|.`, "sy");
+    this.word = new RegExp(`(?:[^'"\\s${esc}]|${quoted})+`, "g");
+    // A doubled escape character does not continue the line.
+    this.continuation = new RegExp(`(^|[^${esc}])${esc}[ \\t\\r]*\\n`, "gm");
+  }
+
+  /** Continued lines joined, without the blank and comment lines between them. */
+  instructions(text: string): string[] {
+    const lines = text.split("\n").filter((line) => /^\s*[^\s#]/.test(line));
+    const joined = `${lines.join("\n")}\n`.replace(this.continuation, "$1");
+    return joined.split("\n").map((line) => line.trim()).filter(Boolean);
+  }
+
+  /** Peel leading `--name=value` words off. */
+  flags(arg: string, instruction: string): { flags: Map<string, string>; rest: string } {
+    const flags = new Map<string, string>();
+    while (arg.startsWith("--")) {
+      const [flag, rest] = cut(arg);
+      const [name, ...value] = this.unquote(flag, instruction).split("=");
+      flags.set(name!, value.join("="));
+      arg = rest;
+    }
+    return { flags, rest: arg };
+  }
+
+  checkHeredoc(arg: string, name: string): void {
+    if (HEREDOC.test(arg.replace(this.quoted, "x"))) {
+      throw new DockerfileError(
+        `${name} with a heredoc (\`<<EOF\`) is not supported: join the lines with \`&&\`, or COPY a file`,
+      );
+    }
+  }
+
+  /** The value Docker's shell lexer reads, in the form {@link Step} gives. */
+  unquote(text: string, name: string): string {
+    const expands = name === "ENV" || name === "ARG";
+    let value = "";
+    const inside: string[] = []; // the open `"` and `${`
+    this.part.lastIndex = 0;
+    while (this.part.lastIndex < text.length) {
+      const match = this.part.exec(text)!;
+      let part = match[0];
+      const quoted = inside.at(-1) === '"';
+      if (part === '"') {
+        if (quoted) inside.pop();
+        else inside.push(part);
+      } else if (part === "}" && inside.at(-1) === "${") {
+        inside.pop();
+        value += part;
+      } else if (match.groups!.name) {
+        value += expands ? `\${${part.replace(/[${}]/g, "")}}` : part;
+      } else if (match.groups!.open) {
+        inside.push("${");
+        value += part;
+      } else if (!match.groups!.unset) {
+        let bad = part === "${";
+        if (part === "'" && !quoted) {
+          const start = this.part.lastIndex;
+          const end = text.indexOf("'", start);
+          bad = end < 0;
+          part = text.slice(start, end);
+          this.part.lastIndex = end + 1;
+        } else if (part[0] === this.escape && (!quoted || ['"', "$", this.escape].includes(part.slice(1)))) {
+          part = part.slice(1);
+          bad = !part;
+        }
+        if (bad || (part.includes("}") && inside.includes("${"))) throw unparseable(name);
+        value += expands ? part.replace(/\$/g, "$$$$") : part;
+      }
+    }
+    if (inside.length) throw unparseable(name);
+    return value;
+  }
+}
+
+/** Split off the first word. */
+function cut(text: string): [string, string] {
+  const [, word, rest] = /^(\S*)\s*([^]*)$/.exec(text)!;
+  return [word!, rest!];
+}
+
+/** The argv of `["program", "arg"]`, or undefined for shell form. */
+function execForm(arg: string): string[] | undefined {
+  if (!arg.startsWith("[")) return undefined;
   try {
-    const argv = JSON.parse(trimmed);
+    const argv: unknown = JSON.parse(arg);
     if (Array.isArray(argv) && argv.every((item) => typeof item === "string")) return argv;
   } catch {
-    // Not valid JSON, so it was never exec form: a shell-form command may
-    // legitimately start with `[` (the `test` builtin), so this is not an error.
+    // Shell form may start with `[`, the `test` command.
   }
   return undefined;
 }
 
-/**
- * Render RUN/ENTRYPOINT/CMD as one command line.
- *
- * Exec form does not go through a shell in Docker, but the only execution
- * primitive here is "a command line in a shell", so each element is quoted and
- * joined. That invokes the same argv a direct exec would, via the shell's own
- * fork+exec.
- *
- * `shell` is the interpreter set by a preceding `SHELL`. Docker applies it to
- * the SHELL FORM of all three instructions, and to exec form of none of them,
- * which is what the branch below encodes. Absent a `SHELL` the argument is
- * passed through untouched, so the guest's own default shell runs it as before.
- */
-function commandLine(raw: string, shell: string[] | undefined): string {
-  const argv = execForm(raw);
-  if (argv !== undefined) return argv.map(shellQuote).join(" ");
-  if (shell === undefined) return raw.trim();
-  return [...shell, raw.trim()].map(shellQuote).join(" ");
+/** Read `[--flag=value]... <source>... <dest>`, or the words as a JSON array. */
+function transfer(name: string, arg: string, lexer: Lexer): Step {
+  const { flags, rest } = lexer.flags(arg, name);
+  lexer.checkHeredoc(rest, name);
+  const args =
+    execForm(rest) ??
+    (rest.match(/\S+/g) ?? []).map((word) => lexer.unquote(word, name));
+  if (name === "ADD") {
+    if (args.length !== 2 || !/^https?:\/\//.test(args[0]!)) {
+      throw new DockerfileError(
+        `ADD ${arg} is not supported: only \`ADD <url> <dest>\` is, with a single URL source. Use COPY ` +
+          "for local files; ADD would extract a local archive, which is not implemented",
+      );
+    }
+    const checksum = flags.get("--checksum");
+    if (checksum !== undefined && !/^sha(256|384|512):[0-9a-fA-F]+$/.test(checksum)) {
+      throw new DockerfileError(
+        `ADD --checksum must be <algorithm>:<hex> with sha256, sha384 or sha512, got \`${checksum}\``,
+      );
+    }
+    return { instruction: name, args, ...(checksum ? { checksum } : {}) };
+  }
+  if (flags.has("--from")) {
+    throw new DockerfileError(
+      `COPY --from=${flags.get("--from")} is not supported: cross-stage copies need multi-stage builds`,
+    );
+  }
+  if (args.length < 2) {
+    throw new DockerfileError(`COPY requires at least one source and a destination, got: ${arg}`);
+  }
+  const chown = flags.get("--chown");
+  return { instruction: name, args, ...(chown ? { chown } : {}) };
 }
 
-function keyValuePairs(instruction: Instruction, directive: string): [string, string][] {
-  const properties = (instruction as unknown as {
-    getProperties?: () => { getName(): string; getValue(): string | null }[];
-  }).getProperties?.();
-  if (!properties || properties.length === 0) {
-    throw new DockerfileError(`${directive} requires at least one key`);
-  }
-  return properties.map((property) => [property.getName(), property.getValue() ?? ""]);
+function pairs(name: string, arg: string, lexer: Lexer): string[] {
+  let words = arg.match(lexer.word) ?? [];
+  if (arg.replace(lexer.word, "").trim()) throw unparseable(name);
+  const [key, value] = cut(arg);
+  // In the older form, `ENV NAME a value`, the rest is the value.
+  if (name !== "ARG" && value && !words[0]!.includes("=")) words = [`${key}=${value}`];
+  return words.map((word) => {
+    const pair = lexer.unquote(word, name);
+    if (PAIR[name]!.test(pair)) return pair;
+    // Only the name: the value may be a secret.
+    throw new DockerfileError(
+      `${name} ${pair.split("=")[0]} is not NAME=value with a valid environment variable name ` +
+        "(letters, digits and underscore, not starting with a digit)",
+    );
+  });
 }
 
 /** Parse and validate `text`, or throw {@link DockerfileError}. */
 export function parseDockerfile(text: string): ParsedDockerfile {
-  const instructions = DockerfileParser.parse(text).getInstructions();
-  let baseImage: string | undefined;
-  let fromCount = 0;
-  const steps: Step[] = [];
+  text = text.replace(/^\uFEFF/, "");
+  const lexer = new Lexer(text);
+  let baseImage = "";
   let shell: string[] | undefined;
+  const steps: Step[] = [];
 
-  for (const instruction of instructions) {
-    const directive = (instruction.getKeyword() ?? "").toUpperCase();
-    const argument = (instruction.getArgumentsContent() ?? "").trim();
+  for (const line of lexer.instructions(text)) {
+    const [word, arg] = cut(line);
+    const name = word.toUpperCase();
+    if (REQUIRED[name] && !arg) throw new DockerfileError(`${name} requires ${REQUIRED[name]}`);
 
-    if (!KNOWN.has(directive)) {
-      throw new DockerfileError(
-        `\`${directive}\` is not supported; supported directives are ` +
-          `${[...KNOWN].sort().join(", ")} (single-stage only)`,
-      );
-    }
-
-    switch (directive) {
+    switch (name) {
       case "FROM": {
-        fromCount += 1;
-        if (fromCount > 1) {
+        if (baseImage) {
           throw new DockerfileError(
             "multi-stage dockerfiles are not supported (found more than one FROM): " +
               "flatten to a single stage, or fork from an already-built image reference",
           );
         }
-        const image = instruction instanceof From
-          ? instruction.getImage() ?? ""
-          : argument.split(/\s+AS\s+/i)[0];
+        const image = /^(\S+)(\s+as\s+\S+)?$/i.exec(lexer.flags(arg, name).rest)?.[1];
+        if (!image) {
+          throw new DockerfileError("FROM requires an image reference, with nothing after it but `AS <name>`");
+        }
         if (image.includes("$")) {
           throw new DockerfileError(
             `FROM referencing a build ARG (\`${image}\`) is not supported: give a ` +
               "literal base image reference, for example `FROM ubuntu:24.04`",
           );
         }
-        if (!image) throw new DockerfileError("FROM requires an image reference");
         baseImage = image;
         break;
       }
-      case "RUN": {
-        if (!argument) throw new DockerfileError("RUN requires a command");
-        steps.push({ kind: "run", command: commandLine(argument, shell) });
-        break;
-      }
-      case "COPY": {
-        const copy = instruction as AstCopy;
-        const flags = copy.getFlags?.() ?? [];
-        const from = flags.find((flag) => flag.getName() === "from");
-        if (from) {
+      case "SHELL":
+        shell = execForm(arg);
+        if (!shell?.length) {
           throw new DockerfileError(
-            `COPY --from=${from.getValue()} is not supported: cross-stage copies need ` +
-              "multi-stage builds, which this path does not implement",
+            'SHELL must be given in exec form with at least one element, for example `SHELL ["/bin/bash", "-c"]`',
           );
         }
-        const chown = flags.find((flag) => flag.getName() === "chown")?.getValue();
-        const tokens = copy.getArguments().map((a) => a.getValue());
-        if (tokens.length < 2) {
-          throw new DockerfileError(
-            `COPY requires at least one source and a destination, got: ${argument}`,
-          );
-        }
-        steps.push({
-          kind: "copy",
-          sources: tokens.slice(0, -1),
-          dest: tokens[tokens.length - 1]!,
-          ...(chown ? { chown } : {}),
-        });
         break;
-      }
-      case "ADD": {
-        const addFlags = (instruction as AstCopy).getFlags?.() ?? [];
-        const checksum = addFlags.find((flag) => flag.getName() === "checksum")?.getValue();
-        const tokens = instruction.getArguments().map((a) => a.getValue());
-        if (tokens.length !== 2) {
-          throw new DockerfileError(
-            `ADD ${argument} is not supported: only \`ADD <url> <dest>\` is, with a ` +
-              "single URL source and destination",
-          );
-        }
-        const [source, dest] = tokens as [string, string];
-        if (!/^https?:\/\//.test(source)) {
-          throw new DockerfileError(
-            `ADD ${source} is not supported: only a URL source is. Use COPY for local ` +
-              "files. ADD's archive auto-extraction is not implemented, which is why a " +
-              "local ADD is refused rather than treated as COPY",
-          );
-        }
-        steps.push({ kind: "add", url: source, dest, ...(checksum ? { checksum } : {}) });
-        break;
-      }
-      case "ENV": {
-        steps.push({ kind: "env", pairs: keyValuePairs(instruction, "ENV") });
-        break;
-      }
-      case "ARG": {
-        const properties = (instruction as unknown as {
-          getProperties(): { getName(): string; getValue(): string | null }[];
-        }).getProperties();
-        if (properties.length === 0) throw new DockerfileError("ARG requires a name");
-        for (const property of properties) {
-          const value = property.getValue();
-          steps.push({
-            kind: "arg",
-            name: property.getName(),
-            ...(value === null ? {} : { default: value }),
-          });
-        }
-        break;
-      }
-      case "WORKDIR": {
-        if (!argument) throw new DockerfileError("WORKDIR requires a directory");
-        steps.push({ kind: "workdir", path: argument });
-        break;
-      }
-      case "USER": {
-        if (!argument) throw new DockerfileError("USER requires a username");
-        steps.push({ kind: "user", name: argument });
-        break;
-      }
-      case "EXPOSE": {
-        if (!argument) throw new DockerfileError("EXPOSE requires a port");
-        steps.push({ kind: "expose", value: argument });
-        break;
-      }
-      case "LABEL": {
-        steps.push({ kind: "label", value: argument });
-        break;
-      }
-      case "ENTRYPOINT": {
-        steps.push({ kind: "entrypoint", value: commandLine(argument, shell) });
-        break;
-      }
+      case "RUN":
+      case "ENTRYPOINT":
       case "CMD": {
-        steps.push({ kind: "cmd", value: commandLine(argument, shell) });
+        const argv = execForm(arg);
+        if (!argv && name === "RUN") lexer.checkHeredoc(arg, name);
+        const command = argv ?? (shell && [...shell, arg]);
+        steps.push({ instruction: name, args: [command ? shellQuote(...command) : arg] });
         break;
       }
-      case "SHELL": {
-        const argv = execForm(argument);
-        if (argv === undefined) {
-          throw new DockerfileError(
-            'SHELL must be given in exec form, for example `SHELL ["/bin/bash", "-c"]`',
-          );
-        }
-        if (argv.length === 0) {
-          throw new DockerfileError("SHELL requires at least one element, the interpreter to run");
-        }
-        shell = argv;
+      case "COPY":
+      case "ADD":
+        steps.push(transfer(name, arg, lexer));
         break;
-      }
+      case "ENV":
+      case "ARG":
+      case "LABEL":
+        steps.push({ instruction: name, args: pairs(name, arg, lexer) });
+        break;
+      case "WORKDIR":
+      case "USER":
+        steps.push({ instruction: name, args: [lexer.unquote(arg, name)] });
+        break;
+      case "EXPOSE":
+        steps.push({ instruction: name, args: [arg] });
+        break;
+      default:
+        throw new DockerfileError(
+          `\`${name}\` is not supported; supported directives are ${SUPPORTED} (single-stage only)`,
+        );
     }
   }
 

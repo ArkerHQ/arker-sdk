@@ -408,8 +408,8 @@ class Arker(ClientMethods):
         processes or restarts, where you can reconstruct the same key.
         The key is one-shot and bound to the VM it made: reusing it for a
         different request is a 409, and reusing it once that VM is deleted is a
-        404, never a second machine. Maximum 64 characters. A Dockerfile build
-        that fails deletes its VM, so its error carries no key.
+        404, never a second machine. Maximum 64 characters. With a Dockerfile it
+        is refused: a build is many requests, and one that fails deletes its VM.
 
         ``idempotency`` is accepted and does nothing; leave it out.
         """
@@ -465,6 +465,24 @@ class Arker(ClientMethods):
     ) -> VM:
         from .build import apply_steps
         from .build_spec import DockerfileError, parse_dockerfile
+        from .dockerignore import load_dockerignore
+
+        if fork_options.get("idempotency_key"):
+            raise ArkerError(
+                "bad_request",
+                "fork: idempotency_key is not supported with dockerfile: a build is many requests, so a key cannot "
+                "make it repeatable. Fork without a key, or fork the image with the key",
+                400,
+            )
+        if any(
+            fork_options.get(source)
+            for source in ("image", "source_vm_id", "source_vm_name", "source_org_id", "source_org_name")
+        ):
+            raise ArkerError(
+                "bad_request",
+                "fork: a dockerfile names its own image: leave out image and every source_ option",
+                400,
+            )
 
         path = os.path.abspath(dockerfile) if os.path.isfile(dockerfile) else None
         if path is not None:
@@ -483,6 +501,10 @@ class Arker(ClientMethods):
         )
         if not os.path.isdir(context_root):
             raise ArkerError("bad_request", f"fork: context is not a directory: {context_root}", 400)
+        try:
+            load_dockerignore(context_root)  # one that cannot be read must not cost a VM
+        except OSError as error:
+            raise ArkerError("bad_request", f"fork: cannot read .dockerignore: {error}", 400) from error
 
         vm = self._begin()._fork(
             {**fork_options, "image": parsed.base_image},
@@ -508,7 +530,7 @@ class Arker(ClientMethods):
         info = _vm_info(self._request("GET", _vm_path(vm_id), base_url=base_url))
         return VM(self, vm_id, self._vm_base_url(info.provider, info.region, base_url), info)
 
-    # ── Filesystems (org-scoped, control-plane) ─────────────────────────
+    # ── Pools (org-scoped, control-plane) ────────────────────────────────
     def rename_pool(self, pool_id: str, name: str | None) -> Pool:
         return self.update_pool(pool_id, {"name": name})
 
@@ -520,7 +542,7 @@ class Arker(ClientMethods):
             raise ValueError(f"{pool.type} pools do not support commitments")
         return client.update_pool(pool_id, UpdatePoolRequest(commitments=[*pool.commitments, commitment]))
 
-    # ── API keys (org-scoped, control-plane) ────────────────────────────
+    # ── Requests ─────────────────────────────────────────────────────────
     def _call(
         self,
         returns: Any,
@@ -1206,7 +1228,6 @@ class VM(VmMethods):
             with contextlib.suppress(OSError):
                 os.unlink(tar_local)
 
-    # ── Mounts: bindings of a filesystem into this VM at a path ────────
     # ── Runs ──────────────────────────────────────────────────────────
     def get_run(self, run_id: str) -> RunRecord:
         """Fetch a past run.
@@ -1224,7 +1245,6 @@ class VM(VmMethods):
         )
         return _decode_run_record(wire)
 
-    # ── Sessions ──────────────────────────────────────────────────────
     # ── Interactive PTY ────────────────────────────────────────────────
     def connect_pty(
         self,

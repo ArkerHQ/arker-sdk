@@ -621,6 +621,32 @@ def test_fork_from_a_dockerfile_forks_the_base_image_then_drives_the_rest() -> N
     assert json.loads(t.calls[1]["body"])["command"] == "echo hi"
 
 
+@pytest.mark.parametrize("source", ["image", "source_vm_id", "source_vm_name", "source_org_id", "source_org_name"])
+def test_a_dockerfile_fork_refuses_a_second_source(source: str) -> None:
+    t = FakeTransport()
+    with use_transport(t), pytest.raises(sdk.ArkerError, match="names its own image") as refused:
+        client().fork(dockerfile="FROM ubuntu:24.04\n", **{source: "x"})
+    assert refused.value.code == "bad_request"
+    assert t.calls == []
+
+
+def test_a_dockerignore_that_cannot_be_read_forks_nothing(tmp_path: Path) -> None:
+    (tmp_path / ".dockerignore").mkdir()
+    t = FakeTransport()
+    with use_transport(t), pytest.raises(sdk.ArkerError, match=r"cannot read \.dockerignore"):
+        client().fork(dockerfile="FROM ubuntu:24.04\n", context=str(tmp_path))
+    assert t.calls == []
+
+
+def test_a_dockerfile_fork_refuses_a_callers_key() -> None:
+    """The key would give back the first call's VM, to run every step on again and delete if one failed."""
+    t = FakeTransport()
+    with use_transport(t), pytest.raises(sdk.ArkerError, match="many requests") as refused:
+        client().fork(dockerfile="FROM ubuntu:24.04\n", idempotency_key="k")
+    assert refused.value.code == "bad_request"
+    assert t.calls == []
+
+
 def test_fork_tolerates_unknown_response_fields() -> None:
     """Adding a field to a response must not break an older SDK.
 

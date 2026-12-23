@@ -1,68 +1,20 @@
-"""Parse a Dockerfile into the instruction list the SDK build driver walks.
+"""Read a Dockerfile into the steps ``build.py`` applies to a VM.
 
-Text in, instructions out - no network, no VM, no filesystem. The driver in
-``build.py`` is what executes them: ``FROM`` becomes a real image fork, ``RUN``
-becomes ``vm.run(...)``, ``COPY`` becomes a directory sync into the VM.
-
-## Why this lives in the SDK
-
-``COPY`` sources are local, so Dockerfile builds are driven by the SDK.
-``COPY`` uses ``vm.sync_dir(...)`` and sends only changed files.
-
-## Scope
-
-Supported: ``FROM``, ``RUN``, ``COPY``, ``ADD <url>``, ``ENV``, ``WORKDIR``,
-``USER``, ``ARG``, ``LABEL``, ``EXPOSE``, ``ENTRYPOINT``, ``CMD``, ``SHELL``.
-
-``SHELL`` replaces the interpreter for the shell form of later ``RUN``,
-``ENTRYPOINT`` and ``CMD``, as it does in Docker. It is state, not a step:
-nothing executes it. Exec form is left alone throughout, because it does not go
-through an interpreter at all.
-
-Refused by name, rather than silently dropped:
-
-* **Multi-stage builds** - more than one ``FROM``, or a ``COPY --from=``.
-  Resolving stage aliases and deciding what a final stage means for a single
-  long-lived VM is its own feature.
-* **``ARG``-substituted ``FROM``** - ``FROM`` resolves through a real image
-  fork, so it has to be a literal reference.
-* **Everything else** (``VOLUME``, ``ONBUILD``, ``HEALTHCHECK``,
-  ``STOPSIGNAL``, ``MAINTAINER``, ...) - named in the error so an unsupported
-  directive never passes silently.
-
-``${VAR}`` substitution into instruction text is not performed. A ``RUN`` sees
-``$VAR`` as an ordinary shell variable because the shell expands it; a
-``WORKDIR /app-$VERSION`` does not, and is left as written.
+``tests/dockerfile-cases.json`` is the definition every SDK shares, and what
+``docker build`` does is what it follows. Multi-stage builds, heredocs, a local
+``ADD``, an ``ARG`` in ``FROM`` and every directive with no equivalent on a VM
+are refused by name. ``$NAME`` is left as written: the shell expands it in
+``RUN``, ``ENV`` and ``ARG``, and nothing does elsewhere.
 """
 
 from __future__ import annotations
 
-import io
 import json
 import re
 import shlex
-from collections.abc import Iterator
 from dataclasses import dataclass, field
 
-from dockerfile_parse import DockerfileParser
-
-__all__ = [
-    "Add",
-    "Arg",
-    "Cmd",
-    "Copy",
-    "DockerfileError",
-    "Entrypoint",
-    "Env",
-    "Expose",
-    "Label",
-    "ParsedDockerfile",
-    "Run",
-    "Step",
-    "User",
-    "Workdir",
-    "parse_dockerfile",
-]
+__all__ = ["DockerfileError", "ParsedDockerfile", "Step", "parse_dockerfile"]
 
 
 class DockerfileError(ValueError):
@@ -70,103 +22,19 @@ class DockerfileError(ValueError):
 
 
 @dataclass(frozen=True)
-class Run:
-    """``RUN <cmd>`` - executed against the VM via ``vm.run``."""
+class Step:
+    """One instruction after ``FROM``.
 
-    command: str
-
-
-@dataclass(frozen=True)
-class Copy:
-    """``COPY <src>... <dest>`` - synced from the build context into the VM.
-
-    ``sources`` are as written, relative to the context root; the driver
-    resolves and globs them locally. ``chown`` is carried rather than dropped
-    so the driver can apply it after the sync.
+    ``args`` are its words. ``RUN``, ``ENTRYPOINT`` and ``CMD`` have one, a
+    shell command line. ``ENV``, ``ARG`` and ``LABEL`` have ``NAME=value``
+    pairs, and an ``ARG`` with no default is a bare ``NAME``. In the value of an
+    ``ENV`` or ``ARG``, ``${NAME...}`` expands and ``$$`` is a literal dollar.
     """
 
-    sources: list[str]
-    dest: str
+    instruction: str
+    args: list[str]
     chown: str | None = None
-
-
-@dataclass(frozen=True)
-class Add:
-    """``ADD <url> <dest>`` - fetched inside the guest.
-
-    Only the URL form is supported. A local-source ``ADD`` differs from
-    ``COPY`` mainly by auto-extracting archives, which this does not do, so it
-    is refused rather than silently behaving like ``COPY``.
-    """
-
-    url: str
-    dest: str
     checksum: str | None = None
-
-
-@dataclass(frozen=True)
-class Env:
-    """``ENV k=v [k=v ...]`` - exported for later ``RUN``s and persisted."""
-
-    pairs: list[tuple[str, str]]
-
-
-@dataclass(frozen=True)
-class Workdir:
-    """``WORKDIR <dir>`` - created if missing, then ``cd``'d into."""
-
-    path: str
-
-
-@dataclass(frozen=True)
-class User:
-    """``USER <name>`` - subsequent ``RUN``s execute as this user."""
-
-    name: str
-
-
-@dataclass(frozen=True)
-class Arg:
-    """``ARG name[=default]``.
-
-    There is no ``--build-arg`` channel, so a declared default is the only
-    value it can take; one without a default is inert, matching Docker's own
-    unset-without-override behaviour.
-    """
-
-    name: str
-    default: str | None = None
-
-
-@dataclass(frozen=True)
-class Label:
-    """``LABEL k=v`` - recorded, no runtime effect on a VM."""
-
-    pairs: list[tuple[str, str]]
-
-
-@dataclass(frozen=True)
-class Expose:
-    """``EXPOSE <port>`` - recorded; VMs are reached via run/SSH, not -p."""
-
-    port: str
-
-
-@dataclass(frozen=True)
-class Entrypoint:
-    """``ENTRYPOINT`` - composed with ``CMD`` by the driver."""
-
-    command: str
-
-
-@dataclass(frozen=True)
-class Cmd:
-    """``CMD`` - arguments to ``ENTRYPOINT``, or the whole command alone."""
-
-    command: str
-
-
-Step = Run | Copy | Add | Env | Workdir | User | Arg | Label | Expose | Entrypoint | Cmd
 
 
 @dataclass
@@ -177,243 +45,234 @@ class ParsedDockerfile:
     steps: list[Step] = field(default_factory=list)
 
 
-#: Directives that carry no execution semantics for a VM but are accepted so a
-#: real-world Dockerfile parses. They are recorded, never silently dropped.
-_INERT = {"LABEL", "EXPOSE"}
+_SUPPORTED = "ADD, ARG, CMD, COPY, ENTRYPOINT, ENV, EXPOSE, FROM, LABEL, RUN, SHELL, USER, WORKDIR"
 
-#: Everything this SDK knows about. Anything else is named in the error.
-_KNOWN = {
-    "FROM",
-    "RUN",
-    "COPY",
-    "ADD",
-    "ENV",
-    "WORKDIR",
-    "USER",
-    "ARG",
-    "ENTRYPOINT",
-    "CMD",
-    "SHELL",
-} | _INERT
+#: What an instruction cannot be written without.
+_REQUIRED = {
+    "FROM": "an image reference",
+    "RUN": "a command",
+    "WORKDIR": "a directory",
+    "USER": "a username",
+    "EXPOSE": "a port",
+    "ARG": "a name",
+    "ENV": "at least one key",
+    "LABEL": "at least one key",
+}
 
+#: ``ENV`` and ``ARG`` become ``export NAME=value``, which cannot quote the
+#: name: one like ``a;id;b`` would run.
+_PAIR = {
+    "ENV": re.compile(r"[A-Za-z_][A-Za-z0-9_]*="),
+    "ARG": re.compile(r"[A-Za-z_][A-Za-z0-9_]*(=|$)"),
+    "LABEL": re.compile(r"[^=]+="),
+}
 
-def _instructions(text: str) -> Iterator[tuple[str, str]]:
-    """Yield ``(DIRECTIVE, argument)`` pairs from Dockerfile text.
+_ESCAPE_DIRECTIVE = re.compile(
+    r"([ \t]*#[ \t]*(syntax|check)[ \t]*=.*\n)*[ \t]*#[ \t]*escape[ \t]*=[ \t]*(?P<escape>[\\`])[ \t\r]*\n", re.I
+)
+_HEREDOC = re.compile(r"(^|\s)\d*<<-?\s*[^<\s]")
 
-    Lexing is delegated to ``dockerfile-parse`` rather than hand-rolled. That
-    layer - line continuations, comments (including a ``#`` line *inside* a
-    continued instruction), the ``# escape=`` parser directive, CRLF - is
-    exactly where a hand-written splitter goes quietly wrong, and it is the
-    part this library does well. It hands back the instruction NAME and its
-    raw argument string; parsing the arguments (flags, exec-form JSON,
-    ``key=value``) is still ours, because the library does not go that deep.
-
-    It is also what Harbor and every sandbox provider it ships (e2b, modal,
-    runloop, novita, blaxel, beam, …) use for this same job, and Arker is
-    itself a Harbor provider.
-    """
-    parser = DockerfileParser(fileobj=io.BytesIO())
-    parser.content = text
-    for instruction in parser.structure:
-        directive = str(instruction.get("instruction", "")).upper()
-        if directive == "COMMENT":
-            continue
-        yield directive, str(instruction.get("value", "")).strip()
+#: What a ``$`` can start; any other, as in ``$(id)``, is literal. A shell sets
+#: the ``unset`` ones, such as ``$$`` and ``$1``, and Docker leaves them empty.
+_DOLLAR = (
+    r"(?P<name>\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\}))"
+    r"|(?P<open>\$\{[A-Za-z_]\w*(?::?[-+?]|[#%/]))"
+    r"|(?P<unset>\$(?:\d+|[@*#?$!-]))"
+)
 
 
-def _exec_form(argument: str) -> list[str] | None:
-    """Return the argv of an exec-form instruction, or None if shell-form."""
-    if not argument.startswith("["):
-        return None
+def _unparseable(name: str) -> DockerfileError:
+    return DockerfileError(
+        f"{name} is not parseable: a quote or `${{` is not closed, `${{...}}` holds a quoted `}}` or is not a "
+        "substitution Docker supports, or nothing follows an escape character"
+    )
+
+
+class _Lexer:
+    """Reads quotes and continued lines with the file's escape character."""
+
+    def __init__(self, text: str) -> None:
+        directive = _ESCAPE_DIRECTIVE.match(text)
+        self.escape = directive["escape"] if directive else "\\"
+        esc = re.escape(self.escape)
+        quoted = rf"""'[^']*'|"(?:[^"{esc}]|{esc}.)*"|{esc}."""
+        self.quoted = re.compile(quoted)
+        self.word = re.compile(rf"""(?:[^'"\s{esc}]|{quoted})+""")
+        self.part = re.compile(rf"""{_DOLLAR}|\$\{{|{esc}.|[^$'"}}{esc}]+|.""", re.A)
+        # A doubled escape character does not continue the line.
+        self.continuation = re.compile(rf"(^|[^{esc}]){esc}[ \t\r]*\n", re.M)
+
+    def instructions(self, text: str) -> list[str]:
+        """Continued lines joined, without the blank and comment lines between them."""
+        lines = [line for line in text.split("\n") if line.strip() and not line.lstrip().startswith("#")]
+        joined = self.continuation.sub(r"\1", "\n".join(lines) + "\n")
+        return [line.strip() for line in joined.split("\n") if line.strip()]
+
+    def flags(self, arg: str, instruction: str) -> tuple[dict[str, str], str]:
+        """Peel leading ``--name=value`` words off."""
+        flags = {}
+        while arg.startswith("--"):
+            flag, arg = _cut(arg)
+            name, _, value = self.unquote(flag, instruction).partition("=")
+            flags[name] = value
+        return flags, arg
+
+    def check_heredoc(self, arg: str, name: str) -> None:
+        if _HEREDOC.search(self.quoted.sub("x", arg)):
+            raise DockerfileError(
+                f"{name} with a heredoc (`<<EOF`) is not supported: join the lines with `&&`, or COPY a file"
+            )
+
+    def unquote(self, text: str, name: str) -> str:
+        """The value Docker's shell lexer reads, in the form :class:`Step` gives."""
+        expands = name in ("ENV", "ARG")
+        value = ""
+        inside = [""]  # the open `"` and `${`
+        while text:
+            match = self.part.match(text)
+            part, text = match[0], text[match.end() :]
+            quoted = inside[-1] == '"'
+            if part == '"':
+                inside.pop() if quoted else inside.append(part)
+            elif part == "}" and inside[-1] == "${":
+                inside.pop()
+                value += part
+            elif match["name"]:
+                value += "${" + part.strip("${}") + "}" if expands else part
+            elif match["open"]:
+                inside.append("${")
+                value += part
+            elif not match["unset"]:
+                bad = part == "${"
+                if part == "'" and not quoted:
+                    part, closing, text = text.partition("'")
+                    bad = not closing
+                elif part[0] == self.escape and (not quoted or part[1:] in ('"', "$", self.escape)):
+                    part = part[1:]
+                    bad = not part
+                if bad or ("}" in part and "${" in inside):
+                    raise _unparseable(name)
+                value += part.replace("$", "$$") if expands else part
+        if len(inside) > 1:
+            raise _unparseable(name)
+        return value
+
+
+def _cut(text: str) -> tuple[str, str]:
+    """Split off the first word."""
+    word, *rest = text.split(None, 1)
+    return word, rest[0] if rest else ""
+
+
+def _exec_form(arg: str) -> list[str] | None:
+    """The argv of ``["program", "arg"]``, or None for shell form."""
     try:
-        parsed = json.loads(argument)
+        argv = json.loads(arg) if arg.startswith("[") else None
     except ValueError:
         return None
-    if isinstance(parsed, list) and all(isinstance(item, str) for item in parsed):
-        return parsed
-    return None
+    return argv if isinstance(argv, list) and all(isinstance(item, str) for item in argv) else None
 
 
-def _command_line(argument: str, shell: list[str] | None) -> str:
-    """Render RUN/ENTRYPOINT/CMD as one shell command line.
-
-    Exec form does not go through a shell in Docker, but the only execution
-    primitive we have is "a command line in a shell", so each element is quoted
-    and joined - which invokes the same argv a direct exec would.
-
-    ``shell`` is the interpreter set by a preceding ``SHELL``. Docker applies it
-    to the SHELL FORM of all three instructions, and to exec form of none of
-    them, which is what the branch below encodes. Absent a ``SHELL`` the
-    argument is passed through untouched, so the guest's own default shell runs
-    it exactly as before.
-    """
-    argv = _exec_form(argument)
-    if argv is not None:
-        return " ".join(shlex.quote(item) for item in argv)
-    if shell is None:
-        return argument
-    return " ".join(shlex.quote(part) for part in [*shell, argument])
-
-
-def _validate_env_key(key: str, directive: str) -> str:
-    """A key is a bare token in `export k=v` and CANNOT be quoted.
-
-    So it is the one interpolation in the whole driver that quoting cannot
-    make safe, and it has to be validated instead. `ENV a;id;b=1` parses
-    happily and would emit `export a;id;b=1`. Docker refuses the same input
-    with "invalid environment variable name".
-    """
-    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+def _transfer(name: str, arg: str, lexer: _Lexer) -> Step:
+    """Read ``[--flag=value]... <source>... <dest>``, or the words as a JSON array."""
+    flags, words = lexer.flags(arg, name)
+    lexer.check_heredoc(words, name)
+    args = _exec_form(words)
+    if args is None:
+        args = [lexer.unquote(word, name) for word in words.split()]
+    if name == "ADD":
+        if len(args) != 2 or not args[0].startswith(("http://", "https://")):
+            raise DockerfileError(
+                f"ADD {arg} is not supported: only `ADD <url> <dest>` is, with a single URL source. Use COPY "
+                "for local files; ADD would extract a local archive, which is not implemented"
+            )
+        checksum = flags.get("--checksum")
+        if checksum is not None and not re.fullmatch(r"sha(256|384|512):[0-9a-fA-F]+", checksum):
+            raise DockerfileError(
+                f"ADD --checksum must be <algorithm>:<hex> with sha256, sha384 or sha512, got `{checksum}`"
+            )
+        return Step(name, args, checksum=checksum)
+    if "--from" in flags:
         raise DockerfileError(
-            f"{directive} name {key!r} is not a valid environment variable name "
-            "(letters, digits and underscore, not starting with a digit)"
+            f"COPY --from={flags['--from']} is not supported: cross-stage copies need multi-stage builds"
         )
-    return key
+    if len(args) < 2:
+        raise DockerfileError(f"COPY requires at least one source and a destination, got: {arg}")
+    return Step(name, args, chown=flags.get("--chown"))
 
 
-def _key_value_pairs(argument: str, directive: str) -> list[tuple[str, str]]:
-    """Parse ``k=v k=v`` and the legacy ``ENV key value`` single-pair form."""
-    try:
-        tokens = shlex.split(argument)
-    except ValueError as error:
-        raise DockerfileError(f"{directive} is not parseable: {error}") from error
-    if not tokens:
-        raise DockerfileError(f"{directive} requires at least one key")
-    if "=" not in tokens[0]:
-        # Legacy `ENV key value with spaces` - everything after the key is the
-        # value, so it cannot be split into further pairs.
-        if len(tokens) < 2:
-            raise DockerfileError(f"{directive} {tokens[0]} has no value")
-        return [(_validate_env_key(tokens[0], directive), " ".join(tokens[1:]))]
-    pairs = []
-    for token in tokens:
-        key, sep, value = token.partition("=")
-        if not sep or not key:
-            raise DockerfileError(f"{directive} expects key=value, got: {token}")
-        pairs.append((_validate_env_key(key, directive), value))
+def _pairs(name: str, arg: str, lexer: _Lexer) -> list[str]:
+    words = lexer.word.findall(arg)
+    if lexer.word.sub("", arg).strip():
+        raise _unparseable(name)
+    key, value = _cut(arg)
+    if name != "ARG" and value and "=" not in words[0]:
+        # In the older form, `ENV NAME a value`, the rest is the value.
+        words = [f"{key}={value}"]
+    pairs = [lexer.unquote(word, name) for word in words]
+    for pair in pairs:
+        if not _PAIR[name].match(pair):
+            # Only the name: the value may be a secret.
+            raise DockerfileError(
+                f"{name} {pair.partition('=')[0]} is not NAME=value with a valid environment variable name "
+                "(letters, digits and underscore, not starting with a digit)"
+            )
     return pairs
-
-
-def _split_flags(argument: str, directive: str) -> tuple[dict[str, str], list[str]]:
-    """Peel leading ``--flag=value`` tokens off an instruction's arguments."""
-    try:
-        tokens = shlex.split(argument)
-    except ValueError as error:
-        raise DockerfileError(f"{directive} is not parseable: {error}") from error
-    flags: dict[str, str] = {}
-    while tokens and tokens[0].startswith("--"):
-        name, _, value = tokens.pop(0)[2:].partition("=")
-        flags[name] = value
-    return flags, tokens
 
 
 def parse_dockerfile(text: str) -> ParsedDockerfile:
     """Parse and validate ``text``, or raise :class:`DockerfileError`."""
-    base_image: str | None = None
+    text = text.removeprefix("\ufeff")
+    lexer = _Lexer(text)
+    image = ""
     steps: list[Step] = []
-    from_count = 0
     shell: list[str] | None = None
-
-    for directive, argument in _instructions(text):
-        if directive not in _KNOWN:
-            raise DockerfileError(
-                f"`{directive}` is not supported; supported directives are "
-                f"{', '.join(sorted(_KNOWN))} (single-stage only)"
-            )
-
-        if directive == "FROM":
-            from_count += 1
-            if from_count > 1:
+    for line in lexer.instructions(text):
+        name, arg = _cut(line)
+        name = name.upper()
+        if name in _REQUIRED and not arg:
+            raise DockerfileError(f"{name} requires {_REQUIRED[name]}")
+        if name == "FROM":
+            if image:
                 raise DockerfileError(
-                    "multi-stage dockerfiles are not supported (found more than one "
-                    "FROM): flatten to a single stage, or fork from an already-built "
-                    "image reference"
+                    "multi-stage dockerfiles are not supported (found more than one FROM): flatten to a single "
+                    "stage, or fork from an already-built image reference"
                 )
-            image = argument.split(" AS ")[0].split(" as ")[0].strip()
+            words = lexer.flags(arg, name)[1].split()
+            if len(words) != 1 and (len(words) != 3 or words[1].lower() != "as"):
+                raise DockerfileError("FROM requires an image reference, with nothing after it but `AS <name>`")
+            image = words[0]
             if "$" in image:
                 raise DockerfileError(
-                    f"FROM referencing a build ARG (`{image}`) is not supported: give a "
-                    "literal base image reference, for example `FROM ubuntu:24.04`"
+                    f"FROM referencing a build ARG (`{image}`) is not supported: give a literal base image "
+                    "reference, for example `FROM ubuntu:24.04`"
                 )
-            if not image:
-                raise DockerfileError("FROM requires an image reference")
-            base_image = image
-
-        elif directive == "RUN":
-            if not argument:
-                raise DockerfileError("RUN requires a command")
-            steps.append(Run(_command_line(argument, shell)))
-
-        elif directive == "COPY":
-            flags, tokens = _split_flags(argument, "COPY")
-            if "from" in flags:
+        elif name == "SHELL":
+            shell = _exec_form(arg)
+            if not shell:
                 raise DockerfileError(
-                    f"COPY --from={flags['from']} is not supported: cross-stage copies "
-                    "need multi-stage builds, which this path does not implement"
+                    "SHELL must be given in exec form with at least one element, for example "
+                    '`SHELL ["/bin/bash", "-c"]`'
                 )
-            if len(tokens) < 2:
-                raise DockerfileError(f"COPY requires at least one source and a destination, got: {argument}")
-            steps.append(Copy(tokens[:-1], tokens[-1], chown=flags.get("chown")))
-
-        elif directive == "ADD":
-            flags, tokens = _split_flags(argument, "ADD")
-            if len(tokens) != 2:
-                raise DockerfileError(
-                    f"ADD {argument} is not supported: only `ADD <url> <dest>` is, with a "
-                    "single URL source and destination"
-                )
-            source, dest = tokens
-            if not source.startswith(("http://", "https://")):
-                raise DockerfileError(
-                    f"ADD {source} is not supported: only a URL source is. Use COPY for "
-                    "local files - note ADD's archive auto-extraction is not implemented, "
-                    "which is why a local ADD is refused rather than treated as COPY"
-                )
-            steps.append(Add(source, dest, checksum=flags.get("checksum")))
-
-        elif directive == "ENV":
-            steps.append(Env(_key_value_pairs(argument, "ENV")))
-
-        elif directive == "WORKDIR":
-            if not argument:
-                raise DockerfileError("WORKDIR requires a directory")
-            steps.append(Workdir(argument))
-
-        elif directive == "USER":
-            if not argument:
-                raise DockerfileError("USER requires a username")
-            steps.append(User(argument))
-
-        elif directive == "ARG":
-            name, sep, default = argument.partition("=")
-            name = name.strip()
-            if not name:
-                raise DockerfileError("ARG requires a name")
-            _validate_env_key(name, "ARG")
-            steps.append(Arg(name, default.strip() if sep else None))
-
-        elif directive == "LABEL":
-            steps.append(Label(_key_value_pairs(argument, "LABEL")))
-
-        elif directive == "EXPOSE":
-            if not argument:
-                raise DockerfileError("EXPOSE requires a port")
-            steps.append(Expose(argument))
-
-        elif directive == "ENTRYPOINT":
-            steps.append(Entrypoint(_command_line(argument, shell)))
-
-        elif directive == "CMD":
-            steps.append(Cmd(_command_line(argument, shell)))
-
-        elif directive == "SHELL":
-            argv = _exec_form(argument)
+        elif name in ("RUN", "ENTRYPOINT", "CMD"):
+            argv = _exec_form(arg)
             if argv is None:
-                raise DockerfileError('SHELL must be given in exec form, for example `SHELL ["/bin/bash", "-c"]`')
-            if not argv:
-                raise DockerfileError("SHELL requires at least one element, the interpreter to run")
-            shell = argv
-
-    if base_image is None:
+                if name == "RUN":
+                    lexer.check_heredoc(arg, name)
+                argv = [*shell, arg] if shell else None
+            steps.append(Step(name, [arg if argv is None else shlex.join(argv)]))
+        elif name in ("COPY", "ADD"):
+            steps.append(_transfer(name, arg, lexer))
+        elif name in _PAIR:
+            steps.append(Step(name, _pairs(name, arg, lexer)))
+        elif name in ("WORKDIR", "USER"):
+            steps.append(Step(name, [lexer.unquote(arg, name)]))
+        elif name == "EXPOSE":
+            steps.append(Step(name, [arg]))
+        else:
+            raise DockerfileError(
+                f"`{name}` is not supported; supported directives are {_SUPPORTED} (single-stage only)"
+            )
+    if not image:
         raise DockerfileError("dockerfile has no FROM instruction")
-    return ParsedDockerfile(base_image=base_image, steps=steps)
+    return ParsedDockerfile(image, steps)
