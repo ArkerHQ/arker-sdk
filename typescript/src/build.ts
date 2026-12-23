@@ -127,7 +127,8 @@ export async function applySteps(
       };
       if (result.exitCode === 0) return;
       const problem = result.exitCode == null
-        ? "ended with no exit status: a program an earlier step started may be holding the session"
+        ? `ended with no exit status${
+          result.failReason ? "" : ": a program an earlier step started may be holding the session"}`
         : `failed with exit code ${result.exitCode}`;
       const detail = (result.failReason || result.stderr || result.stdout || "").trim().slice(0, 400);
       throw new BuildError(`${instruction} step ${problem}${detail && ": "}${detail}`);

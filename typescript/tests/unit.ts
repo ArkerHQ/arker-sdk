@@ -2720,6 +2720,24 @@ async function testAContextAndAFileReachedThroughSymlinks(): Promise<void> {
   });
 }
 
+async function testADockerfileForkThatCannotStartMakesNoVm(): Promise<void> {
+  const fetch = new FakeFetch();
+  for (const source of ["image", "source_vm_id", "source_vm_name"]) {
+    await assert.rejects(
+      () => client(fetch).fork({ dockerfile: "FROM ubuntu\n", [source]: "x" } as never),
+      { code: "bad_request", message: /names its own image/ },
+    );
+  }
+  const dir = fs.mkdtempSync(nodePath.join(os.tmpdir(), "arker-ignore-"));
+  try {
+    fs.mkdirSync(nodePath.join(dir, ".dockerignore"));
+    await assert.rejects(() => client(fetch).fork({ dockerfile: "FROM ubuntu\n", context: dir }));
+  } finally {
+    fs.rmSync(dir, { recursive: true });
+  }
+  assert.deepEqual(fetch.calls, []);
+}
+
 /** The key would give back the first call's VM, to run every step on again and delete if one failed. */
 async function testADockerfileForkRefusesACallersKey(): Promise<void> {
   const fetch = new FakeFetch();
@@ -2816,6 +2834,7 @@ await testRequestsNameTheSdkAndItsPackageVersion();
 await testDockerfileCasesSharedByEverySdk();
 await testAStepThatDoesNotExitZeroEndsTheBuild();
 await testAContextAndAFileReachedThroughSymlinks();
+await testADockerfileForkThatCannotStartMakesNoVm();
 await testADockerfileForkRefusesACallersKey();
 await testForkDockerfileGivesBuildStepsTheQueueingWindow();
 await testAFailedDockerfileBuildDeletesTheVm();
