@@ -65,8 +65,8 @@ await limited.run("make test"); // throws ArkerError with code "timeout" or "can
 
 `callTimeoutMs` and `retry` can also be passed to `new Arker()`. A stopped `run()`
 stops waiting; the command itself keeps running in the VM. An `ArkerError` that leaves
-a run behind names it in `error.recovery?.context?.run_id`: pass that to `getRun()` to
-see what became of it.
+a run behind names it in `error.recovery?.context?.run_id`: pass that to `getRun()` to see what
+became of it. Call it on a VM without your `signal`, which would stop that call too.
 
 A run that starts and then fails can come back as a result instead: check `state` and
 `failReason`. A failed run keeps its idempotency key, so running the command again

@@ -719,6 +719,10 @@ function err(msg: string): void {
   process.stderr.write(`arker: ${msg}\n`);
 }
 
+function hintRun(vmId: string, runId: string): void {
+  err(`hint: read the run with: arker runs get ${vmId} ${runId}`);
+}
+
 function die(msg: string): never {
   err(msg);
   process.exit(1);
@@ -1050,8 +1054,10 @@ async function withSecretRedaction<T>(values: string[], action: () => Promise<T>
     return await action();
   } catch (error) {
     if (values.length === 0) throw error;
-    const message = error instanceof Error ? error.message : String(error);
-    die(redactValues(message, values));
+    const message = redactValues(error instanceof Error ? error.message : String(error), values);
+    if (!(error instanceof ArkerError)) die(message);
+    error.message = message;
+    throw error;
   }
 }
 
@@ -1080,6 +1086,9 @@ async function cmdRun(args: ParsedArgs, client: Arker): Promise<void> {
     }),
   );
   printRunResult(result, Boolean(args.flags.json), streamOutput);
+  if (!args.flags.json && (result.state === "failed" || result.state === "cancelled") && result.runId) {
+    hintRun(vmId, result.runId);
+  }
 }
 
 function writeRunOutput({ stdout, stderr, replaced }: Parameters<NonNullable<RunOptions["onOutput"]>>[0]): void {
@@ -2379,10 +2388,8 @@ async function main(): Promise<void> {
     if (e instanceof ArkerError) {
       err(e.message);
       const left = e.recovery?.context;
-      if (left?.vm_id && left.run_id) {
-        const request = e.body && "request_id" in e.body ? ` (request ${e.body.request_id})` : "";
-        err(`hint: see what became of the run with: arker runs get ${left.vm_id} ${left.run_id}${request}`);
-      }
+      if (left?.vm_id && left.run_id) hintRun(left.vm_id, left.run_id);
+      if (left && e.body && "request_id" in e.body) err(`request ${e.body.request_id}`);
       if (e.code === "not_found" && client) await hintAuthenticatedOrg(client);
       process.exit(1);
     }

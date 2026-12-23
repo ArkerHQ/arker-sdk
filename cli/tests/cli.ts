@@ -473,15 +473,25 @@ async function testARunTheApiEndsPointsAtTheRun(): Promise<void> {
   const { failed_runs } = JSON.parse(readFileSync(new URL("../../tests/request-cases.json", import.meta.url), "utf8")) as {
     failed_runs: { cases: { answer: { status: number; body: { error: { message: string; request_id: string } } } }[] };
   };
-  for (const { answer: { status, body } } of failed_runs.cases) {
-    await withCapturedServer((_request, res) => jsonResponse(res, body, status), async (baseUrl, requests) => {
-      const result = await runCli(baseUrl, ["run", "vm_1", "--idempotency-key", "run-1", "true"]);
-      assert.equal(result.code, 1);
-      assert.equal(requests.length, 1);
-      for (const said of [body.error.message, "arker runs get vm_1 run_1", body.error.request_id]) {
-        assert.ok(result.stderr.includes(said), `${said} is not in ${result.stderr}`);
-      }
-    });
+  const dir = mkdtempSync(join(tmpdir(), "arker-cli-failed-run-"));
+  const policiesFile = join(dir, "policies.json");
+  const secret = "policy-secret";
+  writeFileSync(policiesFile, JSON.stringify({ policies: [], secrets: { API_TOKEN: secret } }));
+  try {
+    for (const { answer: { status, body } } of failed_runs.cases) {
+      const answer = { error: { ...body.error, message: `${body.error.message} ${secret}` } };
+      await withCapturedServer((_request, res) => jsonResponse(res, answer, status), async (baseUrl, requests) => {
+        const result = await runCli(baseUrl, ["run", "vm_1", "--idempotency-key", "run-1", "--policies-file", policiesFile, "true"]);
+        assert.equal(result.code, 1);
+        assert.equal(requests.length, 1);
+        for (const said of [`${body.error.message} [REDACTED]`, "arker runs get vm_1 run_1", body.error.request_id]) {
+          assert.ok(result.stderr.includes(said), `${said} is not in ${result.stderr}`);
+        }
+        assert.ok(!result.stderr.includes(secret));
+      });
+    }
+  } finally {
+    rmSync(dir, { recursive: true });
   }
 }
 
@@ -974,6 +984,7 @@ async function testRunHumanWritesArbitraryBytes(): Promise<void> {
 
 async function testRunFailureReasonIsVisible(): Promise<void> {
   await withCapturedServer((_request, res) => jsonResponse(res, completedRun({
+    run_id: "run_1",
     state: "failed",
     exit_code: 1,
     fail_reason: "host disappeared",
@@ -981,7 +992,7 @@ async function testRunFailureReasonIsVisible(): Promise<void> {
     const result = await runCli(baseUrl, ["run", "vm_1", "false"]);
     assert.equal(result.code, 1);
     assert.equal(stdoutText(result), "");
-    assert.equal(result.stderr, "arker: host disappeared\n");
+    assert.equal(result.stderr, "arker: host disappeared\narker: hint: read the run with: arker runs get vm_1 run_1\n");
   });
 }
 

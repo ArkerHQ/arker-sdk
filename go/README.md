@@ -96,7 +96,8 @@ var apiErr *arker.Error
 if errors.As(err, &apiErr) {
 	// Branch on apiErr.Code, never on Message. Details says which limit or resource.
 	if left := apiErr.Recovery; left != nil && left.Context != nil && left.Context.RunID != "" {
-		run, err := vm.GetRun(ctx, left.Context.RunID) // what became of the run
+		// What became of the run. ctx may have ended, so this takes a fresh one.
+		run, err := vm.GetRun(context.Background(), left.Context.RunID)
 	}
 }
 
