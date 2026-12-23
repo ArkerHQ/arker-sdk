@@ -471,24 +471,31 @@ async function testForkForwardsImageOptionsAndRedactsSecrets(): Promise<void> {
 
 async function testARunTheApiEndsPointsAtTheRun(): Promise<void> {
   const { failed_runs } = JSON.parse(readFileSync(new URL("../../tests/request-cases.json", import.meta.url), "utf8")) as {
-    failed_runs: { cases: { answer: { status: number; body: { error: { message: string; request_id: string } } } }[] };
+    failed_runs: { cases: { answer: { status: number; body: { error: { code: string; message: string; request_id: string } } } }[] };
   };
   const dir = mkdtempSync(join(tmpdir(), "arker-cli-failed-run-"));
   const policiesFile = join(dir, "policies.json");
-  const secret = "policy-secret";
-  writeFileSync(policiesFile, JSON.stringify({ policies: [], secrets: { API_TOKEN: secret } }));
   try {
     for (const { answer: { status, body } } of failed_runs.cases) {
-      const answer = { error: { ...body.error, message: `${body.error.message} ${secret}` } };
-      await withCapturedServer((_request, res) => jsonResponse(res, answer, status), async (baseUrl, requests) => {
-        const result = await runCli(baseUrl, ["run", "vm_1", "--idempotency-key", "run-1", "--policies-file", policiesFile, "true"]);
-        assert.equal(result.code, 1);
-        assert.equal(requests.length, 1);
-        for (const said of [`${body.error.message} [REDACTED]`, "arker runs get vm_1 run_1", body.error.request_id]) {
-          assert.ok(result.stderr.includes(said), `${said} is not in ${result.stderr}`);
-        }
-        assert.ok(!result.stderr.includes(secret));
-      });
+      const { code, message, request_id } = body.error;
+      for (const secret of ["policy-secret", request_id, "run_1"]) {
+        writeFileSync(policiesFile, JSON.stringify({ policies: [], secrets: { API_TOKEN: secret } }));
+        const answer = { error: { ...body.error, message: `${message} policy-secret` } };
+        await withCapturedServer(
+          (request, res) => request.method === "POST" ? jsonResponse(res, answer, status) : jsonResponse(res, { vm_id: "vm_1" }),
+          async (baseUrl, requests) => {
+            const result = await runCli(baseUrl, ["run", "vm_1", "--idempotency-key", "run-1", "--policies-file", policiesFile, "true"]);
+            assert.equal(result.code, 1);
+            assert.deepEqual(requests.map((r) => [r.method, r.url]), [["PATCH", "/api/v1/vms/vm_1"], ["POST", "/api/v1/vms/vm_1/runs"]]);
+            assert.equal(result.stderr, [
+              `arker: ${code}: ${message} policy-secret`,
+              "arker: hint: read the run with: arker runs get vm_1 run_1",
+              `arker: request ${request_id}`,
+              "",
+            ].join("\n").replaceAll(secret, "[REDACTED]"));
+          },
+        );
+      }
     }
   } finally {
     rmSync(dir, { recursive: true });
