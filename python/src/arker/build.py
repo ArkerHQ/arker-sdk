@@ -147,9 +147,20 @@ def apply_steps(
             for name, real in found:
                 local = os.path.join(root, real)
                 if os.path.isdir(local):
-                    vm.sync_dir(
-                        local, resolve(dest), ignore=lambda rel, real=real: ignored(posixpath.normpath(f"{real}/{rel}"))
-                    )
+                    copied: set[str] = set()  # with the directories they are in
+
+                    def skip(rel: str, real: str = real, copied: set[str] = copied) -> bool:
+                        if ignored(posixpath.normpath(f"{real}/{rel}")):
+                            return True
+                        while rel:
+                            copied.add(rel)
+                            rel = posixpath.dirname(rel)
+                        return False
+
+                    vm.sync_dir(local, resolve(dest), ignore=skip)
+                    if step.chmod and copied:
+                        paths = (posixpath.join(resolve(dest), rel) for rel in sorted(copied))
+                        run(f"chmod {quote(step.chmod)} {' '.join(map(quote, paths))}")
                     continue
                 path = target(dest, posixpath.basename(name), several)
                 with open(local, "rb") as handle:

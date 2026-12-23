@@ -179,9 +179,17 @@ export async function applySteps(
           const local = nodePath.join(root, real);
           const stat = fs.statSync(local);
           if (stat.isDirectory()) {
+            const copied = new Set<string>(); // with the directories they are in
             await vm.syncDir(local, resolve(dest), {
-              ignore: (rel: string) => ignored(nodePath.posix.join(real, rel)),
+              ignore: (rel: string) => {
+                if (ignored(nodePath.posix.join(real, rel))) return true;
+                for (let path = rel; path !== "."; path = nodePath.posix.dirname(path)) {
+                  copied.add(nodePath.posix.join(resolve(dest), path));
+                }
+                return false;
+              },
             });
+            if (chmod && copied.size) await run(`chmod ${shellQuote(chmod, ...[...copied].sort())}`);
             continue;
           }
           const path = target(dest, nodePath.posix.basename(name), several);
