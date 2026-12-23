@@ -125,7 +125,8 @@ type SyncDirOptions struct {
 	// Ignore is called with each file's context-relative, slash-separated path;
 	// returning true drops it. Applied BEFORE hashing, so an ignored file costs
 	// nothing and cannot perturb the diff. Also called with the paths that
-	// SyncDirResult.Omitted would list.
+	// SyncDirResult.Omitted would list. If it panics for one of those, the path
+	// is listed and the sync goes on.
 	Ignore func(relPath string) bool
 	// Cache, if non-nil, skips re-hashing local files whose size and mtime are
 	// unchanged. It never decides remote state, so it cannot cause a stale
@@ -198,6 +199,16 @@ func (v *VM) SyncDir(ctx context.Context, localDir, remoteDir string, opts SyncD
 	// empty folder would always look missing and be re-sent forever. Report those.
 	var files []*localFile
 	var omitted []string
+	omit := func(rel string) {
+		// A filter that stats its path can panic on a broken link.
+		drop := func() (drop bool) {
+			defer func() { _ = recover() }()
+			return opts.Ignore != nil && opts.Ignore(rel)
+		}()
+		if !drop {
+			omitted = append(omitted, rel)
+		}
+	}
 	empty := map[string]bool{} // folders with no entry seen yet
 	if err := filepath.Walk(localRoot, func(abs string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -213,11 +224,11 @@ func (v *VM) SyncDir(ctx context.Context, localDir, remoteDir string, opts SyncD
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		if opts.Ignore != nil && opts.Ignore(rel) {
+		if !info.Mode().IsRegular() {
+			omit(rel)
 			return nil
 		}
-		if !info.Mode().IsRegular() {
-			omitted = append(omitted, rel)
+		if opts.Ignore != nil && opts.Ignore(rel) {
 			return nil
 		}
 		files = append(files, &localFile{rel: rel, abs: abs, size: info.Size(), mtime: info.ModTime().UnixNano()})
@@ -230,10 +241,7 @@ func (v *VM) SyncDir(ctx context.Context, localDir, remoteDir string, opts SyncD
 		if err != nil {
 			return nil, err
 		}
-		rel = filepath.ToSlash(rel) + "/"
-		if opts.Ignore == nil || !opts.Ignore(rel) {
-			omitted = append(omitted, rel)
-		}
+		omit(filepath.ToSlash(rel) + "/")
 	}
 	sort.Strings(omitted)
 	sort.Slice(files, func(i, j int) bool { return files[i].rel < files[j].rel })

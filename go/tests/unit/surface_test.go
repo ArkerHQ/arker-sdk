@@ -608,7 +608,10 @@ func TestSyncDirReportsTheLinksAndEmptyFoldersItOmits(t *testing.T) {
 	c := syncDirectoryServer(t, `{"root":"/dst","hash_algo":"sha256","truncated":false,"entries":[]}`, func([]byte) {})
 
 	result, err := c.VM("vm_1").SyncDir(context.Background(), dir, "dst", arker.SyncDirOptions{
-		Ignore: func(rel string) bool { return strings.HasPrefix(rel, "cache/") },
+		Ignore: func(rel string) bool {
+			info, _ := os.Stat(filepath.Join(dir, rel)) // nil for the broken link
+			return strings.HasPrefix(rel, "cache/") || info.Size() > 1_000_000
+		},
 	})
 	if err != nil {
 		t.Fatalf("sync_dir: %v", err)
