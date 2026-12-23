@@ -3,9 +3,12 @@ from __future__ import annotations
 
 import urllib.parse
 from collections.abc import Callable, Iterator, Sequence
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from .api_models import *  # noqa: F403
+
+if TYPE_CHECKING:
+    from ..computer import VM, VmList
 
 
 def _segment(value: str) -> str:
@@ -23,6 +26,9 @@ def _pages(fetch: Callable[..., Any], rows: str, *, cursor: str | None, **option
 
 class ClientMethods:
     def _call(self, returns: Any, method: str, path: str, **request: Any) -> Any:
+        raise NotImplementedError
+
+    def _vm_list(self, page: ListVmsResponse) -> VmList:
         raise NotImplementedError
 
     def create_api_key(
@@ -281,6 +287,82 @@ class ClientMethods:
         Unavailable placements are omitted."""
         return self._call(ListRegionsResponse, "GET", "/v1/regions", control=True)
 
+    def list_vms(
+        self,
+        *,
+        cursor: str | None = None,
+        limit: int | None = None,
+        region: str | None = None,
+        provider: str | None = None,
+        org_id: str | None = None,
+        public: bool | None = None,
+        state: str | None = None,
+        platform: str | None = None,
+        created_after: str | None = None,
+        created_before: str | None = None,
+        pool_id: str | None = None,
+        metadata: dict[str, str] | None = None,
+    ) -> VmList:
+        """List VMs visible to the authenticated caller, optionally filtered by region, provider, owner,
+        visibility, lifecycle state, platform, creation time, or metadata. All filters compose with AND
+        semantics."""
+        return self._vm_list(
+            self._call(
+                ListVmsResponse,
+                "GET",
+                "/v1/vms",
+                query={
+                    "cursor": cursor,
+                    "limit": limit,
+                    "region": region,
+                    "provider": provider,
+                    "org_id": org_id,
+                    "public": public,
+                    "state": state,
+                    "platform": platform,
+                    "created_after": created_after,
+                    "created_before": created_before,
+                    "pool_id": pool_id,
+                    "metadata": metadata,
+                },
+                control=True,
+            )
+        )
+
+    def all_vms(
+        self,
+        *,
+        cursor: str | None = None,
+        limit: int | None = None,
+        region: str | None = None,
+        provider: str | None = None,
+        org_id: str | None = None,
+        public: bool | None = None,
+        state: str | None = None,
+        platform: str | None = None,
+        created_after: str | None = None,
+        created_before: str | None = None,
+        pool_id: str | None = None,
+        metadata: dict[str, str] | None = None,
+    ) -> Iterator[VM]:
+        """Walk every page of the listing above, from ``cursor`` on."""
+        return _pages(
+            self.list_vms,
+            "vms",
+            cursor=cursor,
+            limit=limit,
+            region=region,
+            provider=provider,
+            org_id=org_id,
+            public=public,
+            state=state,
+            platform=platform,
+            created_after=created_after,
+            created_before=created_before,
+            pool_id=pool_id,
+            metadata=metadata,
+        )
+
     def retire_pool_worker(
         self, pool_id: str, worker_id: str, *, revoke_all_pool_keys: bool
     ) -> RetirePoolWorkerResponse:
@@ -484,7 +566,7 @@ class VmMethods:
             body={"cols": cols, "rows": rows, "timeout_secs": timeout_secs},
         )
 
-    def set_policies(self, doc: PolicyWriteRequest | dict[str, Any]) -> PolicyDoc:
+    def set_policies(self, doc: PolicyWriteRequest | PolicyDoc | dict[str, Any]) -> PolicyDoc:
         """Deprecated: use `policies` on `PATCH /v1/vms/{id}`, which changes rules by id without resending the
         others. Replaces the network rules of a mutable VM owned by the authenticated caller and applies
         them to the running VM. Schedule rules are kept, and so are secrets the request does not name. Rules

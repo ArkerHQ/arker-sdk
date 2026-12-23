@@ -1,4 +1,5 @@
 // Generated from openapi.json by scripts/generate-openapi. Do not edit.
+import type { VM, VmList } from "../index.js";
 import type { components, operations } from "./api-types.js";
 
 type Schemas = components["schemas"];
@@ -167,10 +168,51 @@ export interface ListSessionsOptions {
   state?: Query<"listSessions">["state"];
 }
 
+export interface ListVmsOptions {
+  /** Opaque pagination cursor returned by the previous page's `next_cursor`. */
+  cursor?: Query<"listVms">["cursor"];
+  /** Maximum items per page. Service caps may apply. */
+  limit?: Query<"listVms">["limit"];
+  /**
+   * Narrow to a customer-facing service region (e.g. `us-west`). When omitted, the response aggregates
+   * across every configured service region.
+   */
+  region?: Query<"listVms">["region"];
+  /** Narrow results to a provider. */
+  provider?: Query<"listVms">["provider"];
+  /**
+   * List public VMs owned by this organization. Use `ArkerHQ` with `public=true` for the public template
+   * catalog.
+   */
+  orgId?: Query<"listVms">["org_id"];
+  /** Filter by public visibility. Use with `org_id=ArkerHQ` to list the public template catalog. */
+  public?: Query<"listVms">["public"];
+  /** Filter by VM lifecycle state. */
+  state?: Query<"listVms">["state"];
+  /**
+   * Match a concrete VM platform ID exactly. A public template matches when any compatible_platforms
+   * entry has this ID.
+   */
+  platform?: Query<"listVms">["platform"];
+  /** Include VMs created at or after this RFC 3339 timestamp. An explicit UTC offset is required. */
+  createdAfter?: Query<"listVms">["created_after"];
+  /** Include VMs created before this RFC 3339 timestamp. An explicit UTC offset is required. */
+  createdBefore?: Query<"listVms">["created_before"];
+  /** Filter the caller organization’s VMs by pool membership. */
+  poolId?: Query<"listVms">["pool_id"];
+  /**
+   * Match VMs whose metadata holds each given key with exactly that value, as
+   * `metadata[team]=infra&metadata[env]=prod`.
+   */
+  metadata?: Query<"listVms">["metadata"];
+}
+
 
 export abstract class ClientMethods {
   /** @internal */
   abstract _call<T>(method: string, path: string, options?: CallOptions): Promise<T>;
+  /** @internal */
+  abstract _vmList(page: Schemas["ListVmsResponse"]): VmList;
 
   /**
    * Create an API key, optionally limited to VMs or one pool. The key has its creator's role and is
@@ -301,6 +343,20 @@ export abstract class ClientMethods {
    */
   async listRegions(): Promise<Schemas["ListRegionsResponse"]> {
     return this._call("GET", `/v1/regions`, { control: true });
+  }
+
+  /**
+   * List VMs visible to the authenticated caller, optionally filtered by region, provider, owner,
+   * visibility, lifecycle state, platform, creation time, or metadata. All filters compose with AND
+   * semantics.
+   */
+  async listVms(opts: ListVmsOptions = {}): Promise<VmList> {
+    return this._vmList(await this._call("GET", `/v1/vms`, { query: { cursor: opts.cursor, limit: opts.limit, region: opts.region, provider: opts.provider, org_id: opts.orgId, public: opts.public, state: opts.state, platform: opts.platform, created_after: opts.createdAfter, created_before: opts.createdBefore, pool_id: opts.poolId, metadata: opts.metadata }, control: true }));
+  }
+
+  /** Walk every page of the listing above, from `cursor` on. */
+  allVms(opts: ListVmsOptions = {}): AsyncGenerator<VM, void, undefined> {
+    return pages(opts, (page) => this.listVms(page), (page) => page.vms);
   }
 
   /**

@@ -1,4 +1,5 @@
 // Generated from openapi.json by scripts/generate-openapi. Do not edit.
+import type { VM, VmList } from "../index.js";
 import type { components, operations } from "./api-types.js";
 
 type Schemas = components["schemas"];
@@ -29,6 +30,8 @@ async function* pages<Options extends { cursor?: string }, Page extends { next_c
 export abstract class ClientMethods {
   /** @internal */
   abstract _call<T>(method: string, path: string, options?: CallOptions): Promise<T>;
+  /** @internal */
+  abstract _vmList(page: Schemas["ListVmsResponse"]): VmList;
 {{#apiInfo}}{{#apis}}{{#operations}}{{#operation}}{{#vendorExtensions.x-typescript-client}}{{>typescript_method}}{{/vendorExtensions.x-typescript-client}}{{/operation}}{{/operations}}{{/apis}}{{/apiInfo}}
 }
 

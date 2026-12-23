@@ -82,7 +82,9 @@ class PythonMethods:
                 sent.append(f'"{wire}": ' + (f'",".join({name}) if {name} else None' if joined else name))
             call.append(f"query={{{', '.join(sent)}}}")
         if name := PYTHON_REQUEST_BODIES.get(op.id):
-            arguments.append(f"{name}: {op.body} | dict[str, Any]")
+            # A PUT also takes the document as the API returned it.
+            taken = f"{op.body} | {op.answer}" if op.http == "PUT" else op.body
+            arguments.append(f"{name}: {taken} | dict[str, Any]")
             call.append(f"body={name}")
             if op.http == "PATCH":  # in a dict, None is a value to write
                 call.append(f"keep_nulls=isinstance({name}, dict)")
@@ -104,12 +106,14 @@ class PythonMethods:
             "doc": textwrap.indent("\n".join(wrapped(op.description, 100)), " " * 8).strip(),
             "call": f"self._call({', '.join(call)})",
         }
+        if op.id == "listVms":
+            out |= {"returns": "VmList", "call": f"self._vm_list({out['call']})"}
         if op.rows:
             schema = self.contract["components"]["schemas"][op.answer]["properties"][op.rows]
             passed = ", ".join(f"{option.split(':')[0]}={option.split(':')[0]}" for option in options)
             out["pages"] = {
                 "name": snake(rows_method(op)),
-                "item": schema["items"]["$ref"].rsplit("/", 1)[1],
+                "item": "VM" if op.id == "listVms" else schema["items"]["$ref"].rsplit("/", 1)[1],
                 "walk": f'_pages(self.{snake(op.name)}, "{op.rows}", {passed})',
             }
         return out
@@ -168,12 +172,14 @@ class TypeScriptMethods:
         out["signature"] = ", ".join(arguments)
         out["doc"] = self.comment(op.description, "  ")
         out["call"] = f"this._call({', '.join(call)})"
+        if op.id == "listVms":
+            out |= {"returns": "VmList", "call": f"this._vmList(await {out['call']})"}
         if op.rows:
             item = self.contract["components"]["schemas"][op.answer]["properties"][op.rows]["items"]["$ref"]
             out["pages"] = {
                 "name": rows_method(op),
                 "list": op.name,
-                "item": f'Schemas["{item.rsplit("/", 1)[1]}"]',
+                "item": "VM" if op.id == "listVms" else f'Schemas["{item.rsplit("/", 1)[1]}"]',
                 "rows": op.rows,
             }
         return out
@@ -181,7 +187,7 @@ class TypeScriptMethods:
 
 def methods(contract: dict, op: Operation) -> dict:
     """The operation's method in each language, on the class it belongs to."""
-    if op.id in WRAPPED:
+    if op.id in WRAPPED - {"listVms"}:
         return {}
     owner = "vm" if op.on_vm else "client"
     return {

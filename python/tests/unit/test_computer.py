@@ -16,6 +16,7 @@ import httpx2 as httpx
 import pytest
 
 import arker.computer as sdk
+from arker import ListOrgRunsResponse, WhoamiResponse
 from arker.generated.api_models import PolicyDoc, PolicyEntry, PolicyMatch
 
 
@@ -274,7 +275,7 @@ def test_whoami_uses_authenticated_control_plane() -> None:
             retry=False,
         ).whoami()
 
-    assert isinstance(identity, sdk.WhoamiResponse)
+    assert isinstance(identity, WhoamiResponse)
     assert identity.org_id == "org_01"
     assert identity.org_name == "ArkerHQ"
 
@@ -858,7 +859,7 @@ def test_list_runs_uses_control_plane_and_filters() -> None:
             dir="asc",
         )
 
-    assert isinstance(result, sdk.ListOrgRunsResponse)
+    assert isinstance(result, ListOrgRunsResponse)
     assert result.lite is True
     assert result.rows[0].region == "us-west-2"
     assert result.rows[0].vm_vcpus == 2

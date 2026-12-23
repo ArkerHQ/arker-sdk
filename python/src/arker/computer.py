@@ -26,7 +26,7 @@ import time
 import types
 import urllib.parse
 import warnings
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from importlib.resources import files as package_files
@@ -47,40 +47,11 @@ from pydantic import TypeAdapter, ValidationError
 
 from ._version import __version__
 from .generated.api_models import (
-    ApiKeyScope,
     BackgroundRunResponse,
-    CancelRunResponse,
     CompletedRunResponse,
-    CreatedApiKey,
-    CreatePoolRequest,
-    CreateSessionRequest,
-    DeleteFilesystemResponse,
-    DeleteMountResponse,
-    DeleteSessionResponse,
-    DeleteVmResponse,
     ErrorBody,
-    Filesystem,
-    FilesystemCreateRequest,
-    ListApiKeysResponse,
-    ListFilesystemsParameters,
-    ListFilesystemsResponse,
-    ListMountsParameters,
-    ListMountsResponse,
-    ListOrgRunsParameters,
-    ListOrgRunsResponse,
-    ListPoolsParameters,
-    ListPoolsResponse,
-    ListPoolWorkersResponse,
     ListRegionsResponse,
-    ListRunsParameters,
-    ListRunsResponse,
-    ListSessionsParameters,
-    ListSessionsResponse,
-    ListVmsParameters,
-    Mount,
-    MountCreateRequest,
-    PatchSessionRequest,
-    PatchSessionResponse,
+    ListVmsResponse,
     PatchVmRequest,
     PolicyDoc,
     PolicyUpdate,
@@ -89,7 +60,6 @@ from .generated.api_models import (
     PtyTicketResponse,
     ResourcesAutoscalingUpdate,
     ResourcesInput,
-    RetirePoolWorkerResponse,
     Run,
     RunRequest,
     RunResponse,
@@ -110,8 +80,8 @@ from .generated.api_models import (
     Vm,
     VmNetwork,
     VmResources,
-    WhoamiResponse,
 )
+from .generated.methods import ClientMethods, VmMethods
 
 Model = TypeVar("Model")
 
@@ -331,7 +301,7 @@ def discover_regions(
     return _decode_model(ListRegionsResponse, payload)
 
 
-class Arker:
+class Arker(ClientMethods):
     def __init__(
         self,
         api_key: str | None = None,
@@ -533,177 +503,14 @@ class Arker:
         vm._client = self
         return vm
 
-    def list_vms(
-        self,
-        *,
-        cursor: str | None = None,
-        limit: int | None = None,
-        region: str | None = None,
-        provider: str | None = None,
-        org_id: str | None = None,
-        public: bool | None = None,
-        state: str | None = None,
-        platform: str | None = None,
-        created_after: str | None = None,
-        created_before: str | None = None,
-        pool_id: str | None = None,
-        metadata: dict[str, str] | None = None,
-    ) -> VmList:
-        """Admin call - goes through the control plane so it can
-        aggregate across providers and regions.
-
-        ``metadata`` lists only the VMs whose metadata holds every given key
-        with exactly that value.
-        """
-        parameters = ListVmsParameters(
-            cursor=cursor,
-            limit=limit,
-            region=region,
-            provider=provider,
-            org_id=org_id,
-            public=public,
-            state=state,
-            platform=platform,
-            created_after=created_after,
-            created_before=created_before,
-            pool_id=pool_id,
-            metadata=metadata,
-        )
-        path = _build_query("/v1/vms", parameters)
-        payload = self._request("GET", path, base_url=self._control_base_url)
-        vms = []
-        for item in payload.get("vms", []):
-            info = _vm_info(item)
-            vms.append(VM(self, info.vm_id, self._vm_base_url(info.provider, info.region), info))
-        return VmList(vms=vms, next_cursor=_optional_str(payload.get("next_cursor")))
-
-    def list_runs(
-        self,
-        *,
-        since: int | None = None,
-        until: int | None = None,
-        vm: str | None = None,
-        vm_ids: list[str] | None = None,
-        search: str | None = None,
-        limit: int | None = None,
-        offset: int | None = None,
-        lite: bool | None = None,
-        runtime: str | None = None,
-        endpoint: str | None = None,
-        actions: list[str] | None = None,
-        status: list[str] | None = None,
-        status_min: int | None = None,
-        status_max: int | None = None,
-        sort: str | None = None,
-        dir: str | None = None,
-    ) -> ListOrgRunsResponse:
-        """List run activity across VMs through the control plane."""
-        parameters = ListOrgRunsParameters(
-            since=since,
-            until=until,
-            vm=vm,
-            vms=",".join(vm_ids) if vm_ids else None,
-            search=search,
-            limit=limit,
-            offset=offset,
-            lite=lite,
-            runtime=runtime,
-            endpoint=endpoint,
-            actions=",".join(actions) if actions else None,
-            status=",".join(status) if status else None,
-            status_min=status_min,
-            status_max=status_max,
-            sort=sort,
-            dir=dir,
-        )
-        path = _build_query("/v1/runs", parameters)
-        payload = self._request("GET", path, base_url=self._control_base_url)
-        return _org_runs_response(payload)
-
-    def list_regions(self) -> ListRegionsResponse:
-        """List available public provider and region placements."""
-        payload = self._request("GET", "/v1/regions", base_url=self._control_base_url)
-        return _decode_model(ListRegionsResponse, payload)
-
-    def whoami(self) -> WhoamiResponse:
-        """Return the organization associated with these credentials."""
-        payload = self._request("GET", "/v1/whoami", base_url=self._control_base_url)
-        return _decode_model(WhoamiResponse, payload)
-
     def get_vm(self, vm_id: str) -> VM:
         base_url = self.base_url
         info = _vm_info(self._request("GET", _vm_path(vm_id), base_url=base_url))
         return VM(self, vm_id, self._vm_base_url(info.provider, info.region, base_url), info)
 
     # ── Filesystems (org-scoped, control-plane) ─────────────────────────
-    def list_filesystems(
-        self,
-        *,
-        cursor: str | None = None,
-        limit: int | None = None,
-        name_prefix: str | None = None,
-    ) -> ListFilesystemsResponse:
-        parameters = ListFilesystemsParameters(cursor=cursor, limit=limit, name_prefix=name_prefix)
-        path = _build_query("/v1/filesystems", parameters)
-        # Filesystem operations are region-scoped.
-        payload = self._request("GET", path, base_url=self.base_url)
-        return _decode_model(ListFilesystemsResponse, payload)
-
-    def create_filesystem(self, *, name: str, type: Literal["s3", "cache"] | None = None) -> Filesystem:
-        """Create a filesystem. Every mount of an ``s3`` filesystem, the default,
-        shares the same files. Each mount of a ``cache`` filesystem is a private
-        copy whose changes are saved back when the mount or its VM is deleted."""
-        request = FilesystemCreateRequest(name=name, type=type)
-        return _filesystem(self._request("POST", "/v1/filesystems", request, base_url=self.base_url))
-
-    def get_filesystem(self, filesystem_id: str) -> Filesystem:
-        return _filesystem(
-            self._request(
-                "GET",
-                f"/v1/filesystems/{_segment(filesystem_id)}",
-                base_url=self.base_url,
-            )
-        )
-
-    def delete_filesystem(self, filesystem_id: str) -> DeleteFilesystemResponse:
-        payload = self._request(
-            "DELETE",
-            f"/v1/filesystems/{_segment(filesystem_id)}",
-            base_url=self.base_url,
-        )
-        return _decode_model(DeleteFilesystemResponse, payload)
-
-    def list_pools(self, *, cursor: str | None = None, limit: int | None = None) -> ListPoolsResponse:
-        """List pools across regions through the control plane."""
-        path = _build_query("/v1/pools", ListPoolsParameters(cursor=cursor, limit=limit))
-        return _decode_model(ListPoolsResponse, self._request("GET", path, base_url=self._control_base_url))
-
-    def get_pool(self, pool_id: str) -> Pool:
-        return _decode_value(Pool, self._request("GET", f"/v1/pools/{_segment(pool_id)}"))
-
-    def create_pool(self, request: CreatePoolRequest | dict[str, Any]) -> Pool:
-        """Create in this client's region. For BYOC, open the returned byoc.setup_url."""
-        return _decode_value(Pool, self._request("POST", "/v1/pools", request))
-
-    def update_pool(self, pool_id: str, request: UpdatePoolRequest | dict[str, Any]) -> Pool:
-        """Replace supplied fields. Use {"name": None} to clear the name."""
-        preserve_nulls = isinstance(request, dict)
-        return _decode_value(
-            Pool,
-            self._request(
-                "PATCH",
-                f"/v1/pools/{_segment(pool_id)}",
-                request,
-                preserve_nulls=preserve_nulls,
-            ),
-        )
-
     def rename_pool(self, pool_id: str, name: str | None) -> Pool:
         return self.update_pool(pool_id, {"name": name})
-
-    def delete_pool(self, pool_id: str) -> Pool:
-        """Delete the pool and all its VMs. Refused during an active commitment."""
-        return _decode_value(Pool, self._request("DELETE", f"/v1/pools/{_segment(pool_id)}"))
 
     def add_pool_commitment(self, pool_id: str, commitment: PoolCommitment) -> Pool:
         """Read then replace commitments. Serialize concurrent commitment edits."""
@@ -713,52 +520,32 @@ class Arker:
             raise ValueError(f"{pool.type} pools do not support commitments")
         return client.update_pool(pool_id, UpdatePoolRequest(commitments=[*pool.commitments, commitment]))
 
-    def list_pool_workers(self, pool_id: str) -> ListPoolWorkersResponse:
-        return _decode_model(
-            ListPoolWorkersResponse,
-            self._request(
-                "GET",
-                f"/v1/pools/{_segment(pool_id)}/workers",
-            ),
-        )
-
-    def retire_pool_worker(
-        self, pool_id: str, worker_id: str, *, revoke_all_pool_keys: bool
-    ) -> RetirePoolWorkerResponse:
-        """Retire one worker of a pool. A self-hosted pool needs
-        ``revoke_all_pool_keys=True``, which withdraws the shared credentials
-        of every worker in the pool. For BYOC, ``False`` retires only this host."""
-        return _decode_model(
-            RetirePoolWorkerResponse,
-            self._request(
-                "POST",
-                f"/v1/pools/{_segment(pool_id)}/workers/{_segment(worker_id)}/retire",
-                {"revoke_all_pool_keys": revoke_all_pool_keys},
-            ),
-        )
-
     # ── API keys (org-scoped, control-plane) ────────────────────────────
-    def create_api_key(
+    def _call(
         self,
+        returns: Any,
+        method: str,
+        path: str,
         *,
-        name: str | None = None,
-        scopes: Sequence[ApiKeyScope | dict[str, str]] | None = None,
-    ) -> CreatedApiKey:
-        """Create a key with your role. ``scopes`` limits it to 1 to 16 ``{"vm_id"}``
-        or to one ``{"pool_id"}``. The returned ``key`` is shown only once."""
-        request = {"name": name, "scopes": None if scopes is None else list(scopes)}
-        payload = self._request("POST", "/v1/api-keys", request, base_url=self._control_base_url)
-        return _decode_model(CreatedApiKey, payload)
+        query: dict[str, Any] | None = None,
+        body: object | None = None,
+        control: bool = False,
+        keep_nulls: bool = False,
+        base_url: str | None = None,
+    ) -> Any:
+        """Every generated call goes through here."""
+        payload = self._request(
+            method,
+            _build_query(path, query or {}),
+            body,
+            base_url=self._control_base_url if control else base_url,
+            preserve_nulls=keep_nulls,
+        )
+        return None if returns is None else _decode_value(returns, payload)
 
-    def list_api_keys(self) -> ListApiKeysResponse:
-        """List the organization's unrevoked keys, newest first. A key limited to a
-        pool sees that pool's keys only."""
-        payload = self._request("GET", "/v1/api-keys", base_url=self._control_base_url)
-        return _decode_model(ListApiKeysResponse, payload)
-
-    def revoke_api_key(self, api_key_id: str) -> None:
-        """Revoke a key; requests with it are refused from then on."""
-        self._request("DELETE", f"/v1/api-keys/{_segment(api_key_id)}", base_url=self._control_base_url)
+    def _vm_list(self, page: ListVmsResponse) -> VmList:
+        handles = [VM(self, vm.vm_id, self._vm_base_url(vm.provider, vm.region), vm) for vm in page.vms]
+        return VmList(vms=handles, next_cursor=page.next_cursor)
 
     def _request(
         self,
@@ -797,7 +584,7 @@ class Arker:
         return reached_through or self.base_url
 
 
-class VM:
+class VM(VmMethods):
     # Data fields - populated from fork/get/list/refresh; ``None`` on a bare
     # handle from ``arker.vm(id)`` until you call ``refresh()``. Names mirror
     # the contract ``Vm``.
@@ -853,6 +640,9 @@ class VM:
         vm = copy.copy(self)
         vm._client = client
         return vm
+
+    def _call(self, returns: Any, method: str, path: str, **request: Any) -> Any:
+        return self._client._call(returns, method, path, base_url=self.base_url, **request)
 
     def refresh(self) -> VM:
         """Re-fetch this VM and return a fresh, fully-populated handle."""
@@ -1127,44 +917,6 @@ class VM:
             }
         payload = self._client._request("PATCH", _vm_path(self.id), body, base_url=self.base_url)
         return _vm_info(payload)
-
-    def delete(self) -> DeleteVmResponse:
-        payload = self._client._request("DELETE", _vm_path(self.id), base_url=self.base_url)
-        return _decode_model(DeleteVmResponse, payload)
-
-    def restart(self) -> None:
-        """Restart this VM from its disk via ``POST /v1/vms/{id}/restart``.
-        Running commands are cancelled, and anything held only in memory is
-        lost. Sessions keep their working directory and exported environment
-        variables. Returns once the VM is ready."""
-        self._client._request("POST", f"{_vm_path(self.id)}/restart", base_url=self.base_url)
-
-    def get_policies(self) -> PolicyDoc:
-        """Read this VM's network policy via ``GET /v1/vms/{id}/policies``."""
-        payload = self._client._request("GET", f"{_vm_path(self.id)}/policies", base_url=self.base_url)
-        return _decode_model(PolicyDoc, payload)
-
-    def set_policies(self, doc: PolicyDoc | dict[str, Any]) -> PolicyDoc:
-        """Replace this VM's network rules with the ordered list in ``doc`` via
-        ``PUT /v1/vms/{id}/policies``. Schedule rules are kept, and so are
-        secrets ``doc`` does not name. An empty doc (``{}`` or
-        ``{"policies": []}``) removes every network rule, which allows all
-        traffic. To change rules by id, use ``vm.update(policies={"rules": ...})``.
-
-        Returns the stored policy document, including response-only hostname
-        and warning fields::
-
-            vm.set_policies({
-                "policies": [
-                    {"type": "outbound",
-                     "match": {"hosts": ["github.com"], "ports": [443]},
-                     "action": "allow"},
-                    {"type": "outbound", "action": "deny"},
-                ],
-            })
-        """
-        payload = self._client._request("PUT", f"{_vm_path(self.id)}/policies", doc, base_url=self.base_url)
-        return _decode_model(PolicyDoc, payload)
 
     def sync(self, path: str, data: bytes | str | None = None, *, is_secret: bool = False) -> bytes | None:
         """Read or write a file in this VM over ``POST /v1/vms/{id}/sync``.
@@ -1455,61 +1207,7 @@ class VM:
                 os.unlink(tar_local)
 
     # ── Mounts: bindings of a filesystem into this VM at a path ────────
-    def list_mounts(
-        self,
-        *,
-        cursor: str | None = None,
-        limit: int | None = None,
-        filesystem_id: str | None = None,
-    ) -> ListMountsResponse:
-        parameters = ListMountsParameters(
-            id=self.id,
-            cursor=cursor,
-            limit=limit,
-            filesystem_id=filesystem_id,
-        )
-        path = _build_query(f"{_vm_path(self.id)}/mounts", parameters, path_fields={"id"})
-        payload = self._client._request("GET", path, base_url=self.base_url)
-        return _decode_model(ListMountsResponse, payload)
-
-    def create_mount(self, *, filesystem_id: str, path: str | None = None) -> Mount:
-        """Bind a filesystem into this VM at ``path``."""
-        request = MountCreateRequest(filesystem_id=filesystem_id, path=path)
-        payload = self._client._request("POST", f"{_vm_path(self.id)}/mounts", request, base_url=self.base_url)
-        return _mount(payload)
-
-    def delete_mount(self, mount_id: str) -> DeleteMountResponse:
-        payload = self._client._request(
-            "DELETE",
-            f"{_vm_path(self.id)}/mounts/{_segment(mount_id)}",
-            base_url=self.base_url,
-        )
-        return _decode_model(DeleteMountResponse, payload)
-
     # ── Runs ──────────────────────────────────────────────────────────
-    def list_runs(
-        self,
-        *,
-        cursor: str | None = None,
-        limit: int | None = None,
-        state: str | None = None,
-        started_after: str | None = None,
-        started_before: str | None = None,
-        completed_after: str | None = None,
-    ) -> ListRunsResponse:
-        parameters = ListRunsParameters(
-            id=self.id,
-            cursor=cursor,
-            limit=limit,
-            state=state,
-            started_after=started_after,
-            started_before=started_before,
-            completed_after=completed_after,
-        )
-        path = _build_query(f"{_vm_path(self.id)}/runs", parameters, path_fields={"id"})
-        payload = self._client._request("GET", path, base_url=self.base_url)
-        return _decode_model(ListRunsResponse, payload)
-
     def get_run(self, run_id: str) -> RunRecord:
         """Fetch a past run.
 
@@ -1526,82 +1224,7 @@ class VM:
         )
         return _decode_run_record(wire)
 
-    def cancel_run(self, run_id: str) -> CancelRunResponse:
-        payload = self._client._request(
-            "DELETE",
-            f"{_vm_path(self.id)}/runs/{_segment(run_id)}",
-            base_url=self.base_url,
-        )
-        return _decode_model(CancelRunResponse, payload)
-
     # ── Sessions ──────────────────────────────────────────────────────
-    def list_sessions(
-        self,
-        *,
-        cursor: str | None = None,
-        limit: int | None = None,
-        state: str | None = None,
-    ) -> ListSessionsResponse:
-        parameters = ListSessionsParameters(id=self.id, cursor=cursor, limit=limit, state=state)
-        path = _build_query(f"{_vm_path(self.id)}/sessions", parameters, path_fields={"id"})
-        payload = self._client._request("GET", path, base_url=self.base_url)
-        return _decode_model(ListSessionsResponse, payload)
-
-    def create_session(
-        self,
-        *,
-        env: dict[str, str] | None = None,
-        cwd: str | None = None,
-        pty: bool | None = None,
-        cols: int | None = None,
-        rows: int | None = None,
-        command: str | None = None,
-    ) -> Session:
-        """``pty`` marks the session for an interactive terminal; ``cols``,
-        ``rows`` and ``command`` are its advisory initial size and command."""
-        request = CreateSessionRequest(env=env, cwd=cwd, pty=pty, cols=cols, rows=rows, command=command)
-        payload = self._client._request("POST", f"{_vm_path(self.id)}/sessions", request, base_url=self.base_url)
-        return _session_info(payload)
-
-    def get_session(self, session_id: str) -> Session:
-        payload = self._client._request(
-            "GET",
-            f"{_vm_path(self.id)}/sessions/{_segment(session_id)}",
-            base_url=self.base_url,
-        )
-        return _session_info(payload)
-
-    def delete_session(self, session_id: str) -> DeleteSessionResponse:
-        payload = self._client._request(
-            "DELETE",
-            f"{_vm_path(self.id)}/sessions/{_segment(session_id)}",
-            base_url=self.base_url,
-        )
-        return _decode_model(DeleteSessionResponse, payload)
-
-    def update_session(
-        self,
-        session_id: str,
-        *,
-        cols: int | None = None,
-        rows: int | None = None,
-        timeout_secs: int | None = None,
-    ) -> PatchSessionResponse:
-        """Update a session via ``PATCH /v1/vms/{id}/sessions/{sid}``: resize its
-        PTY (``cols``/``rows``) and/or set the idle ``timeout_secs``. Works whether
-        or not a PTY is currently attached - the REST equivalent of
-        :meth:`Pty.resize` (which sends an in-band control frame on the live
-        WebSocket).
-        """
-        request = PatchSessionRequest(cols=cols, rows=rows, timeout_secs=timeout_secs)
-        payload = self._client._request(
-            "PATCH",
-            f"{_vm_path(self.id)}/sessions/{_segment(session_id)}",
-            request,
-            base_url=self.base_url,
-        )
-        return _decode_model(PatchSessionResponse, payload)
-
     # ── Interactive PTY ────────────────────────────────────────────────
     def connect_pty(
         self,
@@ -2045,23 +1668,17 @@ def _reporting_key(key: str | None) -> Iterator[None]:
         raise
 
 
-def _build_query(
-    path: str,
-    parameters: object,
-    *,
-    path_fields: set[str] | frozenset[str] = frozenset(),
-) -> str:
-    values = _drop_none(parameters)
-    if not isinstance(values, dict):
-        raise TypeError("operation parameters must serialize to an object")
+def _build_query(path: str, parameters: dict[str, Any]) -> str:
     pairs = [
         (f"{key}[{name}]" if name else key, str(item))
-        for key, value in values.items()
-        if key not in path_fields
-        for name, item in (value.items() if isinstance(value, dict) else [("", value)])
+        for key, value in _drop_none(parameters).items()
+        for name, item in (value.items() if isinstance(value, dict) else [("", item) for item in _as_list(value)])
     ]
-    qs = urllib.parse.urlencode(pairs)
-    return f"{path}?{qs}" if qs else path
+    return f"{path}?{urllib.parse.urlencode(pairs)}" if pairs else path
+
+
+def _as_list(value: Any) -> list[Any]:
+    return value if isinstance(value, list) else [value]
 
 
 def _env(name: str) -> str | None:
@@ -2195,7 +1812,7 @@ def _drop_none(value: Any) -> Any:
         return None
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         value = {field.name: getattr(value, field.name) for field in dataclasses.fields(value)}
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple)):
         return [_drop_none(item) for item in value]
     if isinstance(value, dict):
         return {key: _drop_none(item) for key, item in value.items() if item is not None}
@@ -2476,18 +2093,6 @@ def _file_hash_cached(
     return digest
 
 
-def _session_info(payload: dict[str, Any]) -> Session:
-    return _decode_model(Session, payload)
-
-
-def _filesystem(payload: dict[str, Any]) -> Filesystem:
-    return _decode_model(Filesystem, payload)
-
-
-def _mount(payload: dict[str, Any]) -> Mount:
-    return _decode_model(Mount, payload)
-
-
 def _vm_info(payload: dict[str, Any]) -> Vm:
     return _decode_model(Vm, payload)
 
@@ -2566,13 +2171,5 @@ def _decode_run_record(wire: Run) -> RunRecord:
     return RunRecord(**fields, stdout_bytes=stdout_bytes, stderr_bytes=stderr_bytes)
 
 
-def _org_runs_response(payload: dict[str, Any]) -> ListOrgRunsResponse:
-    return _decode_model(ListOrgRunsResponse, payload)
-
-
 def _optional_str(value: Any) -> str | None:
     return value if isinstance(value, str) else None
-
-
-def _optional_int(value: Any) -> int | None:
-    return int(value) if isinstance(value, int) else None
