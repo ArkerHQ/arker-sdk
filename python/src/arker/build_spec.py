@@ -186,7 +186,12 @@ def _transfer(name: str, arg: str, lexer: _Lexer) -> Step:
                 f"ADD {arg} is not supported: only `ADD <url> <dest>` is, with a single URL source. Use COPY "
                 "for local files; ADD would extract a local archive, which is not implemented"
             )
-        return Step(name, args, checksum=flags.get("--checksum"))
+        checksum = flags.get("--checksum")
+        if checksum is not None and not re.fullmatch(r"sha(256|384|512):[0-9a-fA-F]+", checksum):
+            raise DockerfileError(
+                f"ADD --checksum must be <algorithm>:<hex> with sha256, sha384 or sha512, got `{checksum}`"
+            )
+        return Step(name, args, checksum=checksum)
     if "--from" in flags:
         raise DockerfileError(
             f"COPY --from={flags['--from']} is not supported: cross-stage copies need multi-stage builds"

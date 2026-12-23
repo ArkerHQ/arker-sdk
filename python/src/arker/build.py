@@ -72,10 +72,6 @@ def _download(step: Step) -> bytes:
         raise BuildError(f"ADD {url}: {error}") from error
     if step.checksum:
         algorithm, _, expected = step.checksum.partition(":")
-        if algorithm not in ("sha256", "sha384", "sha512") or not expected:
-            raise BuildError(
-                f"ADD {url}: --checksum must be <algorithm>:<hex> with sha256, sha384 or sha512, got {step.checksum!r}"
-            )
         digest = hashlib.new(algorithm, payload).hexdigest()
         if digest != expected.lower():
             raise BuildError(

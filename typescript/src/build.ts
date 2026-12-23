@@ -81,12 +81,7 @@ async function download(url: string, checksum?: string, signal?: AbortSignal): P
     throw new BuildError(`ADD ${url}: ${String(error)}`);
   }
   if (checksum) {
-    const [, algorithm, expected] = /^(sha256|sha384|sha512):(.+)$/.exec(checksum) ?? [];
-    if (!algorithm) {
-      throw new BuildError(
-        `ADD ${url}: --checksum must be <algorithm>:<hex> with sha256, sha384 or sha512, got ${checksum}`,
-      );
-    }
+    const [algorithm, expected] = checksum.split(":") as [string, string];
     const digest = crypto.createHash(algorithm).update(payload).digest("hex");
     if (digest !== expected!.toLowerCase()) {
       throw new BuildError(

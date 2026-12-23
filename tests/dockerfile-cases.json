@@ -267,6 +267,8 @@
     { "name": "an unclosed ${", "dockerfile": "FROM ubuntu:24.04\nENV A=${B:-c d}\n", "error": "not parseable" },
     { "name": "a substitution Docker does not have", "dockerfile": "FROM ubuntu:24.04\nENV A=${B^^}\n", "error": "not parseable" },
     { "name": "a quoted } inside ${...}", "dockerfile": "FROM ubuntu:24.04\nENV A=${B:-'{}'}\n", "error": "not parseable" },
+    { "name": "ADD with a checksum Docker does not take", "dockerfile": "FROM ubuntu:24.04\nADD --checksum=md5:00 https://example.com/f /f\n", "error": "--checksum must be" },
+    { "name": "ADD with an empty checksum", "dockerfile": "FROM ubuntu:24.04\nADD --checksum= https://example.com/f /f\n", "error": "--checksum must be" },
     { "name": "COPY with a space inside quotes", "dockerfile": "FROM ubuntu:24.04\nCOPY a \"/a b\"\n", "error": "not parseable" },
     { "name": "LABEL with a bare name", "dockerfile": "FROM ubuntu:24.04\nLABEL a=b c\n", "error": "LABEL c" },
     { "name": "ENV with a bare name", "dockerfile": "FROM ubuntu:24.04\nENV A\n", "error": "ENV A" },
@@ -499,13 +501,6 @@
       "dockerfile": "FROM ubuntu\nADD --checksum=sha256:b71199ebd070b36beab7317920c2c2f1d777df8d05e5527d8458fda57cb17a7a https://example.com/f /f\n",
       "calls": [],
       "error": "checksum mismatch"
-    },
-    {
-      "name": "ADD with a checksum Docker does not take",
-      "downloads": { "https://example.com/f": "remote" },
-      "dockerfile": "FROM ubuntu\nADD --checksum=md5:00 https://example.com/f /f\n",
-      "calls": [],
-      "error": "--checksum must be"
     },
     {
       "name": "ADD of a URL that fails",
