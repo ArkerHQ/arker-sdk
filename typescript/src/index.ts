@@ -313,7 +313,7 @@ export type ForkRequest = ApiSchema<"ForkRequest">;
 export type ForkIdempotency = {
   /** Use this key verbatim instead of a generated one. */
   idempotencyKey?: string;
-  /** @deprecated Does nothing: every fork carries a key. */
+  /** Accepted and does nothing: every fork carries a key. */
   idempotency?: boolean;
 };
 export type ForkOptions = ForkRequest & { context?: string } & ForkIdempotency;
@@ -2765,7 +2765,7 @@ function bufferConstructor(): BufferConstructorLike | undefined {
 
 // ── Transport ───────────────────────────────────────────────────────
 
-interface TransportRequest {
+interface TransportInit {
   method: string;
   headers: Record<string, string>;
   body?: string;
@@ -2844,7 +2844,7 @@ class Http2Connection {
   }
 
   /** The answer, or undefined when the origin does not speak HTTP/2, so nothing was sent. */
-  async request(path: string, init: TransportRequest): Promise<TransportResponse | undefined> {
+  async request(path: string, init: TransportInit): Promise<TransportResponse | undefined> {
     // Ref the socket only while requests are in flight, so a pending request keeps
     // the process alive but an idle connection still lets it exit.
     if (this.requests++ === 0) this.session.ref();
@@ -2863,7 +2863,7 @@ class Http2Connection {
     }
   }
 
-  private exchange(path: string, { method, headers, body, signal }: TransportRequest): Promise<TransportResponse> {
+  private exchange(path: string, { method, headers, body, signal }: TransportInit): Promise<TransportResponse> {
     const bytes = Buffer.from(body ?? "");
     return new Promise<TransportResponse>((resolve, reject) => {
       const stream = this.session.request({
@@ -2911,7 +2911,7 @@ const http2Connections = new Map<string, Http2Connection | null>(); // null => o
 
 async function sendRequest(
   url: string,
-  init: TransportRequest,
+  init: TransportInit,
   fetchImpl: FetchLike,
   http2Enabled: boolean,
 ): Promise<TransportResponse> {
