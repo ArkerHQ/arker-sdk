@@ -15,6 +15,7 @@ ARKER_CLIENT_KEYS = {
     "region",
     "provider",
     "retry",
+    "call_timeout",
 }
 
 
