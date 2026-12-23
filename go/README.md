@@ -70,9 +70,8 @@ vm, err := client.Fork(ctx, arker.ForkRequest{Dockerfile: "app/Dockerfile"})   /
 `Fork` forks the image `FROM` names, applies the other instructions to the new
 VM, and deletes that VM if one fails. `COPY` reads `ForkRequest.Context`, by
 default the Dockerfile's own directory (the working directory for text), and
-leaves out what its `.dockerignore` names. Multi-stage builds, heredocs, `ADD` of
-a local file and instructions with no equivalent on a VM are refused before a VM
-is made.
+leaves out what its `.dockerignore` names. Multi-stage builds, `ADD` of a local
+file and instructions with no equivalent on a VM are refused before a VM is made.
 
 ## Idempotency
 

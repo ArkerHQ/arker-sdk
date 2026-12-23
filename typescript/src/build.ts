@@ -30,7 +30,7 @@ export type BuildTarget = {
   syncDir(localDir: string, remoteDir: string, options?: Record<string, unknown>): Promise<unknown>;
 };
 
-/** The shell word for an `ENV` or `ARG` value, where `$$` is a literal dollar. */
+/** The shell word for an `ENV` or `ARG` value or a heredoc's content, where `$$` is a literal dollar. */
 function envValue(value: string): string {
   if (!value.includes("$")) return shellQuote(value);
   return `"${value.replace(/\$\$|[\\"`]/g, (text) => `\\${text.charAt(0)}`)}"`; // `$$` becomes `\$`
@@ -120,7 +120,7 @@ export async function applySteps(
   };
 
   const start: Step = { instruction: "FROM", args: [] };
-  for (const { instruction, args, chown, checksum } of [start, ...steps]) {
+  for (const { instruction, args, chown, chmod, checksum, files = [] } of [start, ...steps]) {
     const run = async (command: string): Promise<string | undefined> => {
       const result = (await vm.run(command, { queueing_timeout: options.queueingTimeout })) as {
         exitCode?: number | null;
@@ -174,18 +174,34 @@ export async function applySteps(
         // As in Docker, .dockerignore can leave a symlink out by its own name or by what it leads to.
         const found = args.slice(0, -1).flatMap((source) => find(source, root))
           .filter(({ name, real }) => !ignored(name) && !ignored(real));
+        const several = found.length + files.length > 1;
         for (const { name, real } of found) {
           const local = nodePath.join(root, real);
           const stat = fs.statSync(local);
           if (stat.isDirectory()) {
+            const copied = new Set<string>(); // with the directories they are in
             await vm.syncDir(local, resolve(dest), {
-              ignore: (rel: string) => ignored(nodePath.posix.join(real, rel)),
+              ignore: (rel: string) => {
+                if (ignored(nodePath.posix.join(real, rel))) return true;
+                for (let path = rel; path !== "."; path = nodePath.posix.dirname(path)) {
+                  copied.add(nodePath.posix.join(resolve(dest), path));
+                }
+                return false;
+              },
             });
+            if (chmod && copied.size) await run(`chmod ${shellQuote(chmod, ...[...copied].sort())}`);
             continue;
           }
-          const path = target(dest, nodePath.posix.basename(name), found.length > 1);
+          const path = target(dest, nodePath.posix.basename(name), several);
           await vm.sync(path, fs.readFileSync(local));
-          if (stat.mode & 0o111) await run(`chmod +x ${shellQuote(path)}`);
+          if (chmod || stat.mode & 0o111) await run(`chmod ${shellQuote(chmod ?? "+x", path)}`);
+        }
+        for (const [name, content] of files) {
+          const path = target(dest, name, several);
+          await run(
+            `mkdir -p ${shellQuote(nodePath.posix.dirname(path))} && printf %s ${envValue(content)} > ` +
+              `${shellQuote(path)} && chmod ${shellQuote(chmod ?? "644", path)}`,
+          );
         }
         if (chown) await run(`chown -R ${shellQuote(chown, resolve(dest))}`);
         break;

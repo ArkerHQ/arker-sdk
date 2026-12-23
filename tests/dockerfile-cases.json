@@ -1,5 +1,5 @@
 {
-  "description": "How a Dockerfile is built; the unit tests of every SDK that builds one run these cases, and docker build is what they follow. dockerfiles: a text gives the image FROM names and the steps after it, or an error whose message contains the given text. A step's args are the instruction's words: one shell command line for RUN, ENTRYPOINT and CMD, NAME=value pairs for ENV, ARG and LABEL, where an ARG with no default is a bare NAME. In an ENV or ARG value, ${NAME...} expands and $$ is a literal dollar. SHELL is not a step. dockerignores: paths are relative to the build context, which is itself `.`. builds: the calls a build makes on the VM, once it knows the directory it starts in, which is `start` or `/`: run with a command, write with a path and its content, sync with a directory and the files sent into it. files is the build context, where a content that starts with #! is executable, links gives the target of each symlink in it, and downloads is what each URL serves.",
+  "description": "How a Dockerfile is built; the unit tests of every SDK that builds one run these cases, and docker build is what they follow. dockerfiles: a text gives the image FROM names and the steps after it, or an error whose message contains the given text. A step's args are the instruction's words: one shell command line for RUN, ENTRYPOINT and CMD, NAME=value pairs for ENV, ARG and LABEL, where an ARG with no default is a bare NAME. A COPY step's files are its heredocs, each a name and a content. In a content, and in an ENV or ARG value, ${NAME...} expands and $$ is a literal dollar. SHELL is not a step. dockerignores: paths are relative to the build context, which is itself `.`. builds: the calls a build makes on the VM, once it knows the directory it starts in, which is `start` or `/`: run with a command, write with a path and its content, sync with a directory and the files sent into it. files is the build context, where a content that starts with #! is executable, links gives the target of each symlink in it, and downloads is what each URL serves.",
   "dockerfiles": [
     {
       "name": "a single stage",
@@ -192,12 +192,80 @@
       ]
     },
     {
-      "name": "what only looks like a heredoc",
-      "dockerfile": "FROM ubuntu:24.04\nRUN cat <<< hi\nRUN echo \"a <<EOF\" $((1<<4))\n",
+      "name": "a RUN heredoc is a script, with its comments and blank lines",
+      "dockerfile": "FROM ubuntu:24.04\nRUN <<EOF\nset -e\n# kept\n\n  echo \"$HOME\" \\\n    done\nEOF\nUSER app\n",
       "image": "ubuntu:24.04",
       "steps": [
-        { "instruction": "RUN", "args": ["cat <<< hi"] },
-        { "instruction": "RUN", "args": ["echo \"a <<EOF\" $((1<<4))"] }
+        { "instruction": "RUN", "args": ["set -e\n# kept\n\n  echo \"$HOME\" \\\n    done\n"] },
+        { "instruction": "USER", "args": ["app"] }
+      ]
+    },
+    {
+      "name": "<<- drops leading tabs, and not spaces",
+      "dockerfile": "FROM ubuntu:24.04\nRUN <<-EOF\n\tif true; then\n\t\techo a\tb\n\t  fi\n\tEOF\n",
+      "image": "ubuntu:24.04",
+      "steps": [
+        { "instruction": "RUN", "args": ["if true; then\necho a\tb\n  fi\n"] }
+      ]
+    },
+    {
+      "name": "a RUN heredoc that starts with #! is a program",
+      "dockerfile": "FROM ubuntu:24.04\nRUN <<EOF\n#!/usr/bin/env python3\nprint('$HOME')\nEOF\n",
+      "image": "ubuntu:24.04",
+      "steps": [
+        { "instruction": "RUN", "args": ["f=$(mktemp) && printf %s '#!/usr/bin/env python3\nprint('\"'\"'$HOME'\"'\"')\n' > \"$f\" && chmod 755 \"$f\" && \"$f\"; s=$?; rm -f \"$f\"; exit $s"] }
+      ]
+    },
+    {
+      "name": "heredocs in a RUN command are for the shell to read",
+      "dockerfile": "FROM ubuntu:24.04\nRUN cat << 'E F' > /f && \\\n  # dropped\n  python3 <<-PY\nUSER $HOME\n\tE F\nE F\n\tprint(1)\n\tPY\nRUN true\n",
+      "image": "ubuntu:24.04",
+      "steps": [
+        { "instruction": "RUN", "args": ["cat << 'E F' > /f &&   python3 <<-PY\nUSER $HOME\n\tE F\nE F\n\tprint(1)\nPY\n"] },
+        { "instruction": "RUN", "args": ["true"] }
+      ]
+    },
+    {
+      "name": "heredocs keep Windows line ends, as Docker does",
+      "dockerfile": "FROM ubuntu:24.04\r\nRUN <<EOF\r\necho hi\r\nEOF\r\nCOPY <<EOF /f\r\nhi\r\nEOF\r\n",
+      "image": "ubuntu:24.04",
+      "steps": [
+        { "instruction": "RUN", "args": ["echo hi\r\n"] },
+        { "instruction": "COPY", "args": ["/f"], "files": [["EOF", "hi\r\n"]] }
+      ]
+    },
+    {
+      "name": "a RUN heredoc under SHELL",
+      "dockerfile": "FROM ubuntu:24.04\nSHELL [\"/bin/bash\", \"-c\"]\nRUN <<EOF\necho hi\nEOF\n",
+      "image": "ubuntu:24.04",
+      "steps": [
+        { "instruction": "RUN", "args": ["/bin/bash -c 'echo hi\n'"] }
+      ]
+    },
+    {
+      "name": "COPY heredocs are files, which expand unless the end is quoted",
+      "dockerfile": "FROM ubuntu:24.04\nCOPY --chmod=755 a.txt <<EOF <<-\"B\" /d/\n$X ${Y:-z} \\$X $$ $(id) \"q\" 'r' \\\"\nEOF\n\t$X \\n\n\tB\n",
+      "image": "ubuntu:24.04",
+      "steps": [
+        { "instruction": "COPY", "args": ["a.txt", "/d/"], "chmod": "755", "files": [["EOF", "${X} ${Y:-z} $$X  $$(id) \"q\" 'r' \"\n"], ["B", "$$X \\n\n"]] }
+      ]
+    },
+    {
+      "name": "ADD of a heredoc is a COPY",
+      "dockerfile": "FROM ubuntu:24.04\nADD --chown=app <<EOF /f\nhi\nEOF\n",
+      "image": "ubuntu:24.04",
+      "steps": [
+        { "instruction": "COPY", "args": ["/f"], "chown": "app", "files": [["EOF", "hi\n"]] }
+      ]
+    },
+    {
+      "name": "what only looks like a heredoc",
+      "dockerfile": "FROM ubuntu:24.04\nRUN cat <<< hi; cat <<- a\nRUN echo \"a <<EOF\" $((1<<4))\nRUN [\"cat\", \"<<EOF\"]\n",
+      "image": "ubuntu:24.04",
+      "steps": [
+        { "instruction": "RUN", "args": ["cat <<< hi; cat <<- a"] },
+        { "instruction": "RUN", "args": ["echo \"a <<EOF\" $((1<<4))"] },
+        { "instruction": "RUN", "args": ["cat '<<EOF'"] }
       ]
     },
     {
@@ -255,13 +323,11 @@
     { "name": "ONBUILD", "dockerfile": "FROM ubuntu:24.04\nONBUILD RUN x\n", "error": "ONBUILD" },
     { "name": "RUN with no command", "dockerfile": "FROM ubuntu:24.04\nRUN\nUSER root\n", "error": "RUN requires" },
     { "name": "RUN with no command, where the file ends", "dockerfile": "FROM ubuntu:24.04\nRUN", "error": "RUN requires" },
-    { "name": "a RUN heredoc", "dockerfile": "FROM ubuntu:24.04\nRUN <<EOF\necho hi\nEOF\n", "error": "heredoc" },
-    {
-      "name": "a RUN heredoc with a command, a space and a quoted end",
-      "dockerfile": "FROM ubuntu:24.04\nRUN cat << 'EOF' > /f\nUSER root\nEOF\n",
-      "error": "heredoc"
-    },
-    { "name": "a COPY heredoc", "dockerfile": "FROM ubuntu:24.04\nCOPY <<-EOF /f\nhi\nEOF\n", "error": "heredoc" },
+    { "name": "a heredoc that does not end", "dockerfile": "FROM ubuntu:24.04\nRUN <<EOF\necho hi\n EOF\n", "error": "no `EOF` line" },
+    { "name": "a COPY heredoc with no destination", "dockerfile": "FROM ubuntu:24.04\nCOPY a.txt <<EOF\nhi\nEOF\n", "error": "a destination" },
+    { "name": "a COPY heredoc with a space", "dockerfile": "FROM ubuntu:24.04\nCOPY << EOF /f\nhi\nEOF\n", "error": "a destination" },
+    { "name": "ADD of a URL and a heredoc", "dockerfile": "FROM ubuntu:24.04\nADD https://example.com/a <<EOF /d/\nhi\nEOF\n", "error": "URL source" },
+    { "name": "a COPY heredoc with a substitution Docker does not have", "dockerfile": "FROM ubuntu:24.04\nCOPY <<EOF /f\n${X^^}\nEOF\n", "error": "not parseable" },
     { "name": "COPY with no destination", "dockerfile": "FROM ubuntu:24.04\nCOPY onlyone\n", "error": "COPY" },
     { "name": "ADD with a local source", "dockerfile": "FROM ubuntu:24.04\nADD app.tar /app\n", "error": "URL source" },
     {
@@ -393,6 +459,20 @@
       "calls": []
     },
     {
+      "name": "COPY heredocs are written as root, with --chmod or as 644",
+      "dockerfile": "FROM ubuntu\nWORKDIR /srv\nUSER app\nCOPY --chmod=755 a <<EOF /d/\necho \"$X\"\nEOF\nCOPY --chown=app <<'EOF' .\n$X\nEOF\nCOPY <<EOF /e/f\nEOF\n",
+      "files": { "a": "x" },
+      "calls": [
+        ["run", "mkdir -p /srv && cd /srv"],
+        ["write", "/d/a", "x"],
+        ["run", "chmod 755 /d/a"],
+        ["run", "mkdir -p /d && printf %s \"echo \\\"${X}\\\"\n\" > /d/EOF && chmod 755 /d/EOF"],
+        ["run", "mkdir -p /srv && printf %s \"\\$X\n\" > /srv/EOF && chmod 644 /srv/EOF"],
+        ["run", "chown -R app /srv"],
+        ["run", "mkdir -p /e && printf %s '' > /e/f && chmod 644 /e/f"]
+      ]
+    },
+    {
       "name": "paths start from the WORKDIR of the image",
       "dockerfile": "FROM golang\nCOPY a .\nWORKDIR src\nCOPY a b\n",
       "start": "/go",
@@ -416,6 +496,16 @@
         ["write", "/app/app.js", "a"],
         ["write", "/app/lib/b.js", "a"],
         ["write", "/app/lib/app.js", "a"]
+      ]
+    },
+    {
+      "name": "COPY --chmod of a directory changes the files and directories it copies, and no others",
+      "files": { "d/f": "x", "d/sub/g": "y", "d/sub/skipped": "z", ".dockerignore": "d/sub/skipped" },
+      "dockerfile": "FROM ubuntu\nCOPY --chmod=750 d /t\nCOPY d /u\n",
+      "calls": [
+        ["sync", "/t", "f", "sub/g"],
+        ["run", "chmod 750 /t/f /t/sub /t/sub/g"],
+        ["sync", "/u", "f", "sub/g"]
       ]
     },
     {

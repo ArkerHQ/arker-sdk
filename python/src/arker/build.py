@@ -35,7 +35,7 @@ class _VM(Protocol):
 
 
 def _env_value(value: str) -> str:
-    """The shell word for an ENV or ARG value, where ``$$`` is a literal dollar."""
+    """The shell word for an ENV or ARG value or a heredoc's content, where ``$$`` is a literal dollar."""
     if "$" not in value:
         return quote(value)
     return '"' + re.sub(r'\$\$|[\\"`]', lambda match: "\\" + match[0][0], value) + '"'
@@ -143,17 +143,35 @@ def apply_steps(
             *sources, dest = step.args
             # As in Docker, .dockerignore can leave a symlink out by its own name or by what it leads to.
             found = [pair for source in sources for pair in _find(source, root) if not any(map(ignored, pair))]
+            several = len(found) + len(step.files) > 1
             for name, real in found:
                 local = os.path.join(root, real)
                 if os.path.isdir(local):
-                    vm.sync_dir(
-                        local, resolve(dest), ignore=lambda rel, real=real: ignored(posixpath.normpath(f"{real}/{rel}"))
-                    )
+                    copied: set[str] = set()  # with the directories they are in
+
+                    def skip(rel: str, real: str = real, copied: set[str] = copied) -> bool:
+                        if ignored(posixpath.normpath(f"{real}/{rel}")):
+                            return True
+                        while rel:
+                            copied.add(rel)
+                            rel = posixpath.dirname(rel)
+                        return False
+
+                    vm.sync_dir(local, resolve(dest), ignore=skip)
+                    if step.chmod and copied:
+                        paths = (posixpath.join(resolve(dest), rel) for rel in sorted(copied))
+                        run(f"chmod {quote(step.chmod)} {' '.join(map(quote, paths))}")
                     continue
-                path = target(dest, posixpath.basename(name), len(found) > 1)
+                path = target(dest, posixpath.basename(name), several)
                 with open(local, "rb") as handle:
                     vm.sync(path, handle.read())
-                if os.stat(local).st_mode & 0o111:
-                    run(f"chmod +x {quote(path)}")
+                if step.chmod or os.stat(local).st_mode & 0o111:
+                    run(f"chmod {quote(step.chmod or '+x')} {quote(path)}")
+            for name, content in step.files:
+                path = target(dest, name, several)
+                run(
+                    f"mkdir -p {quote(posixpath.dirname(path))} && printf %s {_env_value(content)} > {quote(path)}"
+                    f" && chmod {quote(step.chmod or '644')} {quote(path)}"
+                )
             if step.chown:
                 run(f"chown -R {quote(step.chown)} {quote(resolve(dest))}")
