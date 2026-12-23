@@ -1911,15 +1911,10 @@ def _exchange(
     timeout = min(REQUEST_TIMEOUT_S, _left(deadline))
     with _http_client.stream(method, url, headers=headers, content=data, timeout=timeout) as response:
         chunks = []
-        try:
-            for chunk in response.iter_bytes():
-                if not _left(deadline):
-                    raise httpx.ReadTimeout("no complete answer in time")
-                chunks.append(chunk)
-        except httpx.RequestError:
-            if response.status_code >= 400:
-                return response.status_code, b""
-            raise
+        for chunk in response.iter_bytes():
+            if not _left(deadline):
+                raise httpx.ReadTimeout("no complete answer in time")
+            chunks.append(chunk)
         return response.status_code, b"".join(chunks)
 
 
