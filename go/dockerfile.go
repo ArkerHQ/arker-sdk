@@ -23,6 +23,13 @@ import (
 // forkDockerfile forks the image FROM names and applies the other instructions
 // to the new VM. The SDK drives the build because COPY reads local files.
 func (c *Client) forkDockerfile(ctx context.Context, req ForkRequest) (*VM, error) {
+	refuse := func(why string) error {
+		return &Error{Code: "bad_request", StatusCode: http.StatusBadRequest, Message: "fork: " + why}
+	}
+	if strings.TrimSpace(req.IdempotencyKey) != "" {
+		return nil, refuse("IdempotencyKey is not supported with Dockerfile: a build is many requests, so a key " +
+			"cannot make it repeatable. Fork without a key, or fork the image with the key")
+	}
 	text, root := req.Dockerfile, req.Context
 	if info, err := os.Stat(req.Dockerfile); err == nil && info.Mode().IsRegular() {
 		raw, err := os.ReadFile(req.Dockerfile)
@@ -33,9 +40,6 @@ func (c *Client) forkDockerfile(ctx context.Context, req ForkRequest) (*VM, erro
 		if root == "" {
 			root = filepath.Dir(req.Dockerfile)
 		}
-	}
-	refuse := func(why string) error {
-		return &Error{Code: "bad_request", StatusCode: http.StatusBadRequest, Message: "fork: " + why}
 	}
 	image, steps, err := dockerfile.Parse(text)
 	if err != nil {

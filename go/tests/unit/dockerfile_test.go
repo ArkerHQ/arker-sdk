@@ -262,6 +262,7 @@ func TestABuildThatCannotStartForksNothing(t *testing.T) {
 	for name, req := range map[string]arker.ForkRequest{
 		"a Dockerfile it refuses":        {Dockerfile: "FROM ubuntu\nVOLUME /data\n"},
 		"blank Dockerfile text":          {Dockerfile: " \n"},
+		"a caller's key":                 {Dockerfile: "FROM ubuntu\n", IdempotencyKey: "k"},
 		"a context that is not there":    {Dockerfile: "FROM ubuntu\n", Context: filepath.Join(t.TempDir(), "gone")},
 		"a context without a Dockerfile": {Image: "ubuntu", Context: t.TempDir()},
 	} {

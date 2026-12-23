@@ -87,7 +87,8 @@ type ForkRequest struct {
 	// the same VM. Fork generates one when it is empty and reports it on the
 	// error of a failed call. Set your own when the retry may come from another
 	// process. It is a header, never a body field -- unknown body fields are
-	// rejected.
+	// rejected. With a Dockerfile it is refused: a build is many requests, and
+	// one that fails deletes its VM.
 	IdempotencyKey string `json:"-"`
 	// Deprecated: every fork carries a key.
 	Idempotency bool `json:"-"`

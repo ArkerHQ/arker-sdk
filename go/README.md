@@ -80,7 +80,7 @@ Every `Fork` carries an idempotency key, so a fork whose answer is lost is sent
 again and still makes one VM. If it fails for good, the error's `IdempotencyKey`
 is the key it carried: fork again with it to get the same VM. For retries from
 another process, set `ForkRequest.IdempotencyKey` to a value stable across
-processes.
+processes. A Dockerfile build takes no key: it is many requests, not one.
 
 ```go
 key := "provision-" + installationID + "-" + machineID   // deterministic
