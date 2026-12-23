@@ -125,3 +125,20 @@ func TestAFailedDownloadKeepsTheSignedURLOutOfItsError(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestGetRunIsCompletedOnlyOnceTheRunIs(t *testing.T) {
+	for state, completed := range map[string]bool{
+		"pending": false, "running": false, "completed": true, "failed": true, "cancelled": true,
+	} {
+		c := limitedClient(t, nil, func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprintf(w, `{"run_id":"run_1","state":%q,"exit_code":null,"stdout":"so far","stdout_encoding":"utf-8"}`, state)
+		})
+		run, err := c.VM("vm_1").GetRun(context.Background(), "run_1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run.Completed() != completed || run.State != state || run.Stdout != "so far" {
+			t.Errorf("a %s run reports Completed() = %v, state %q, output %q", state, run.Completed(), run.State, run.Stdout)
+		}
+	}
+}
