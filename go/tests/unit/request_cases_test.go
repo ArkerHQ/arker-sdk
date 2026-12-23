@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/ArkerHQ/arker-sdk/go"
@@ -49,6 +50,13 @@ type requestCases struct {
 			Answer answer
 		}
 	} `json:"failed_forks"`
+	FileErrors struct {
+		Cases []struct {
+			Name     string
+			Error    json.RawMessage
+			Requests int
+		}
+	} `json:"file_errors"`
 }
 
 func readRequestCases(t *testing.T) (cases requestCases) {
@@ -57,25 +65,34 @@ func readRequestCases(t *testing.T) (cases requestCases) {
 	if err == nil {
 		err = json.Unmarshal(raw, &cases)
 	}
-	if err != nil || len(cases.Cases) == 0 || len(cases.FailedForks.Cases) == 0 {
+	if err != nil || len(cases.Cases) == 0 || len(cases.FailedForks.Cases) == 0 || len(cases.FileErrors.Cases) == 0 {
 		t.Fatalf("no request cases: %v", err)
 	}
 	return cases
 }
 
-// answering gives a to the first `times` requests and then succeeds. keys are
+// answering gives a to the first `times` requests and then succeeds. keys gives
 // the idempotency keys of the requests so far.
-func answering(t *testing.T, a answer, times int) (c *arker.Client, keys *[]string) {
+func answering(t *testing.T, a answer, times int) (c *arker.Client, keys func() []string) {
 	t.Helper()
-	keys = new([]string)
+	var mu sync.Mutex
+	var sent []string
+	keys = func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(sent)
+	}
 	c, done := testClient(t, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
-		*keys = append(*keys, r.Header.Get("Idempotency-Key"))
-		if len(*keys) <= times {
+		mu.Lock()
+		sent = append(sent, r.Header.Get("Idempotency-Key"))
+		mu.Unlock()
+		if len(keys()) <= times {
 			a.ServeHTTP(w, r)
 			return
 		}
-		fmt.Fprint(w, `{"vm_id":"vm_1","deleted":true,"run_id":"r","state":"completed","exit_code":0,"stdout":"","stderr":""}`)
+		fmt.Fprint(w, `{"vm_id":"vm_1","deleted":true,"run_id":"r","state":"completed","exit_code":0,"stdout":"","stderr":"",
+			"results":[{"complete":true,"written":true}]}`)
 	})
 	t.Cleanup(done)
 	return c, keys
@@ -107,11 +124,12 @@ func TestRequestsAreRepeatedByTheRuleEverySDKShares(t *testing.T) {
 			t.Run(strings.ReplaceAll(tc.Name, " ", "_")+"/"+kind, func(t *testing.T) {
 				c, keys := answering(t, tc.Answer, 1)
 				err := calls[kind](c)
-				if len(*keys) != want || (err == nil) != (want == 2) {
-					t.Fatalf("made %d requests, want %d (error: %v)", len(*keys), want, err)
+				sent := keys()
+				if len(sent) != want || (err == nil) != (want == 2) {
+					t.Fatalf("made %d requests, want %d (error: %v)", len(sent), want, err)
 				}
-				if len(slices.Compact(slices.Clone(*keys))) != 1 {
-					t.Fatalf("the key changed between attempts: %q", *keys)
+				if len(slices.Compact(sent)) != 1 {
+					t.Fatalf("the key changed between attempts: %q", keys())
 				}
 			})
 		}
@@ -123,8 +141,8 @@ func TestAFailedForkReportsItsKey(t *testing.T) {
 		t.Run(tc.Name, func(t *testing.T) {
 			c, keys := answering(t, tc.Answer, 100)
 			_, err := c.Fork(context.Background(), arker.ForkRequest{SourceVMName: "base"})
-			if got := reportedKey(err); got == "" || got != (*keys)[0] {
-				t.Fatalf("sent key %q, reported %q: %v", (*keys)[0], got, err)
+			if got := reportedKey(err); got == "" || got != keys()[0] {
+				t.Fatalf("sent key %q, reported %q: %v", keys()[0], got, err)
 			}
 		})
 	}
@@ -140,4 +158,17 @@ func reportedKey(err error) string {
 		return apiErr.IdempotencyKey
 	}
 	return ""
+}
+
+func TestAFileThatIsUnavailableIsSentAgain(t *testing.T) {
+	for _, tc := range readRequestCases(t).FileErrors.Cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			body := json.RawMessage(`{"results":[{"complete":false,"written":false,"error":` + string(tc.Error) + `}]}`)
+			c, keys := answering(t, answer{Status: http.StatusOK, Body: body}, 1)
+			err := c.VM("vm_1").WriteFile(context.Background(), "/f", []byte("x"))
+			if len(keys()) != tc.Requests || (err == nil) != (tc.Requests == 2) {
+				t.Fatalf("made %d requests, want %d (error: %v)", len(keys()), tc.Requests, err)
+			}
+		})
+	}
 }

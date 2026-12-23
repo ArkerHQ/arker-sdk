@@ -91,9 +91,13 @@ arker.IsConflict(err)   // 409
 
 `UnknownOutcomeError` means a **mutation** got no usable answer, so whether the
 server acted is unknown. Except for a fork, whose key makes it safe
-to send again, the SDK does not retry those: the work may be done. Reads are
-retried normally, as are responses the server marks retryable (and 429/502/503/504,
-and a 409 that says when to try again).
+to send again, the SDK does not retry those: the work may be done.
+
+When the API answers with an error, the SDK sends the request again after a 5xx, a
+408, a 429 other than `quota_exceeded`, or a 409 that says when to try again. A
+read or a fork is always safe to repeat. Any other call is repeated only when the
+API says the work did not start, or when it carries an `IdempotencyKey` and the
+API does not say the work may have started.
 
 ## Sessions
 

@@ -78,31 +78,47 @@ func (v *VM) writeChunks(ctx context.Context, path string, size int64, source io
 			"path": path, "size": size, "upload_id": uploadID,
 			"content": base64.StdEncoding.EncodeToString(chunk), "start": start, "end": end,
 		}
+		complete, err := v.writeChunk(ctx, entry)
+		if err != nil {
+			return err
+		}
+		if end == size && !complete {
+			return &Error{Code: "internal", StatusCode: 200, Message: "sync write did not complete"}
+		}
+	}
+	return nil
+}
+
+// writeChunk sends one chunk, again while the API answers that the file is
+// unavailable. complete is whether the whole file is written.
+func (v *VM) writeChunk(ctx context.Context, entry map[string]any) (complete bool, err error) {
+	for attempt := 0; ; attempt++ {
 		var out struct {
 			Results []struct {
-				Complete bool   `json:"complete"`
-				Written  bool   `json:"written"`
-				Error    *Error `json:"error"`
+				Complete bool       `json:"complete"`
+				Written  bool       `json:"written"`
+				Error    *errorBody `json:"error"`
 			} `json:"results"`
 		}
 		if _, err := v.client.do(ctx, call{
 			method: http.MethodPost, path: v.path("/sync"), base: v.baseURL,
 			body: map[string]any{"op": "write", "writes": []any{entry}}, out: &out,
 		}); err != nil {
-			return err
+			return false, err
 		}
 		if len(out.Results) != 1 {
-			return &Error{Code: "internal", StatusCode: 200, Message: "sync write response missing result"}
+			return false, &Error{Code: "internal", StatusCode: 200, Message: "sync write response missing result"}
 		}
 		result := out.Results[0]
-		if result.Error != nil {
-			return result.Error
+		if result.Error == nil {
+			return result.Complete && result.Written, nil
 		}
-		if end == size && (!result.Complete || !result.Written) {
-			return &Error{Code: "internal", StatusCode: 200, Message: "sync write did not complete"}
+		failure := result.Error.decode(http.StatusOK)
+		again := failure.Code == "unavailable" && (failure.work == "" || failure.work == "not_started")
+		if !again || attempt+1 >= v.client.retry.Attempts || !v.client.backoff(ctx, attempt, failure) {
+			return false, failure
 		}
 	}
-	return nil
 }
 
 // SyncDirResult reports what a SyncDir call moved.
