@@ -43,6 +43,10 @@ bindings:
 ./scripts/sync-openapi --source-file <path-to-upstream>/openapi.json
 ```
 
+The Go methods for API keys, filesystems and pools are generated into
+`go/generated.go`, which needs `gofmt` on the `PATH`. What the contract does not
+say about them, such as a Go name, is in `scripts/go_contract.py`.
+
 Fix description wording upstream, or the next sync reverts it. Do not edit
 `openapi.json` or the generated models directly.
 
