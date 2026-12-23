@@ -14,7 +14,7 @@
  *   ARKER_SOURCE_VM=<source-name> bun tests/conformance/sync-dir.ts
  */
 
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, chmodSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, chmodSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -101,6 +101,15 @@ async function main(): Promise<void> {
       assert(permissions.stdout.trim() === mode.toString(8), "remote mode mismatch");
       eq(await vm.syncDir(local, remote), 0, 4, "repeat permission sync");
     }
+
+    // Links and empty folders are reported, not sent.
+    symlinkSync("a.txt", join(local, "link"));
+    mkdirSync(join(local, "empty"));
+    const partial = await vm.syncDir(local, remote);
+    eq(partial, 0, 4, "sync with a link and an empty folder");
+    assert(partial.omitted.join() === "empty/,link", `unexpected omitted: ${partial.omitted.join()}`);
+    const listing = await vm.run(`ls ${remote}`);
+    assert(!/^(empty|link)$/m.test(listing.stdout), "an omitted path reached the VM");
 
     console.log("PASS sync-dir");
   } finally {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { closeSync, constants, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, constants, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { createServer as createHttp1Server, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createServer as createHttp2Server } from "node:http2";
@@ -1024,6 +1024,23 @@ async function testPoliciesSetFileReadsPipesAndRejectsDirectories(): Promise<voi
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
+async function testSyncDirWarnsAboutLinksAndEmptyFolders(): Promise<void> {
+  const local = mkdtempSync(join(tmpdir(), "arker-cli-sync-dir-"));
+  try {
+    mkdirSync(join(local, "refs"));
+    symlinkSync("refs", join(local, "link"));
+    await withCapturedServer((_request, res) => jsonResponse(res, { entries: [], truncated: false }), async (baseUrl) => {
+      const plain = await runCli(baseUrl, ["sync-dir", "vm_1", local, "/app"]);
+      assert.equal(plain.code, 0, plain.stderr);
+      assert.match(plain.stderr, /warning: links, special files and empty folders were not sent: link, refs\//);
+      const json = await runCli(baseUrl, ["sync-dir", "vm_1", local, "/app", "--json"]);
+      assert.deepEqual(JSON.parse(stdoutText(json)).omitted, ["link", "refs/"]);
+    });
+  } finally {
+    rmSync(local, { recursive: true, force: true });
+  }
+}
+
 async function testPoliciesSetRejectsInvalidJson(): Promise<void> {
   await withCapturedServer((_request, res) => jsonResponse(res, { ok: true }), async (baseUrl) => {
     const bad = await runCli(baseUrl, ["policies", "set", "vm_1"], { stdin: "{not json" });
@@ -1641,5 +1658,6 @@ await testRemainingHttpCommandSurface();
 await testPoliciesGetAndSet();
 await testPoliciesSetFileReadsPipesAndRejectsDirectories();
 await testPoliciesSetRejectsInvalidJson();
+await testSyncDirWarnsAboutLinksAndEmptyFolders();
 
 console.log("PASS cli");

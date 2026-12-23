@@ -114,13 +114,19 @@ type SyncDirResult struct {
 	// omitted file looks absent, so the diff re-uploads it: correct, but the
 	// delta sync silently degrades to a full one.
 	ManifestTruncated bool
+	// Omitted lists the paths that were not sent because they are not regular
+	// files, relative to the local directory and sorted: symbolic links, special
+	// files such as sockets, and empty folders with a trailing slash. Paths that Ignore drops are not listed.
+	Omitted []string
 }
 
 // SyncDirOptions tunes a directory sync.
 type SyncDirOptions struct {
 	// Ignore is called with each file's context-relative, slash-separated path;
 	// returning true drops it. Applied BEFORE hashing, so an ignored file costs
-	// nothing and cannot perturb the diff.
+	// nothing and cannot perturb the diff. Also called with the paths that
+	// SyncDirResult.Omitted would list. If it panics for one of those, the path
+	// is listed and the sync goes on.
 	Ignore func(relPath string) bool
 	// Cache, if non-nil, skips re-hashing local files whose size and mtime are
 	// unchanged. It never decides remote state, so it cannot cause a stale
@@ -174,6 +180,9 @@ type localFile struct {
 //
 // The remote manifest is authoritative, so a failure fails safe: any file the
 // manifest omits is simply re-sent next call.
+//
+// Only regular files are sent. The result's Omitted lists the symbolic links,
+// special files and empty folders that are not.
 func (v *VM) SyncDir(ctx context.Context, localDir, remoteDir string, opts SyncDirOptions) (*SyncDirResult, error) {
 	localRoot, err := filepath.Abs(localDir)
 	if err != nil {
@@ -186,18 +195,39 @@ func (v *VM) SyncDir(ctx context.Context, localDir, remoteDir string, opts SyncD
 		return nil, err
 	}
 
-	// Regular files only -- the manifest lists regular files, so a symlink
-	// would always look missing and be re-sent forever.
+	// Regular files only -- the manifest lists regular files, so a symlink or an
+	// empty folder would always look missing and be re-sent forever. Report those.
 	var files []*localFile
+	var omitted []string
+	omit := func(rel string) {
+		// A filter that stats its path can panic on a broken link.
+		drop := func() (drop bool) {
+			defer func() { _ = recover() }()
+			return opts.Ignore != nil && opts.Ignore(rel)
+		}()
+		if !drop {
+			omitted = append(omitted, rel)
+		}
+	}
+	empty := map[string]bool{} // folders with no entry seen yet
 	if err := filepath.Walk(localRoot, func(abs string, info os.FileInfo, err error) error {
-		if err != nil || info.IsDir() || !info.Mode().IsRegular() {
+		if err != nil {
 			return err
+		}
+		delete(empty, filepath.Dir(abs))
+		if info.IsDir() {
+			empty[abs] = true
+			return nil
 		}
 		rel, err := filepath.Rel(localRoot, abs)
 		if err != nil {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
+		if !info.Mode().IsRegular() {
+			omit(rel)
+			return nil
+		}
 		if opts.Ignore != nil && opts.Ignore(rel) {
 			return nil
 		}
@@ -206,6 +236,14 @@ func (v *VM) SyncDir(ctx context.Context, localDir, remoteDir string, opts SyncD
 	}); err != nil {
 		return nil, err
 	}
+	for abs := range empty {
+		rel, err := filepath.Rel(localRoot, abs)
+		if err != nil {
+			return nil, err
+		}
+		omit(filepath.ToSlash(rel) + "/")
+	}
+	sort.Strings(omitted)
 	sort.Slice(files, func(i, j int) bool { return files[i].rel < files[j].rel })
 
 	if err := hashAll(files, opts.Cache); err != nil {
@@ -214,7 +252,7 @@ func (v *VM) SyncDir(ctx context.Context, localDir, remoteDir string, opts SyncD
 
 	// Diff in sorted order so the tarball is reproducible and the counters are
 	// deterministic regardless of which hash finished first.
-	result := &SyncDirResult{ManifestTruncated: truncated}
+	result := &SyncDirResult{ManifestTruncated: truncated, Omitted: omitted}
 	var changed []*localFile
 	for _, f := range files {
 		if remote[f.rel] == f.hash {

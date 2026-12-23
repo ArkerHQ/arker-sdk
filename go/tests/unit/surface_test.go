@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -586,6 +587,40 @@ func TestSyncDirRespectsIgnore(t *testing.T) {
 	}
 	if len(names) != 1 || names[0] != "keep.txt" {
 		t.Fatalf("tarball carried %v", names)
+	}
+}
+
+func TestSyncDirReportsTheLinksAndEmptyFoldersItOmits(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "src/app.txt", "a")
+	for _, folder := range []string{"refs/heads", "cache"} {
+		if err := os.MkdirAll(filepath.Join(dir, folder), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, target := range map[string]string{
+		"app-link": "src/app.txt", "broken-link": "missing", "src-link": "src",
+	} {
+		if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := syncDirectoryServer(t, `{"root":"/dst","hash_algo":"sha256","truncated":false,"entries":[]}`, func([]byte) {})
+
+	result, err := c.VM("vm_1").SyncDir(context.Background(), dir, "dst", arker.SyncDirOptions{
+		Ignore: func(rel string) bool {
+			info, _ := os.Stat(filepath.Join(dir, rel)) // nil for the broken link
+			return strings.HasPrefix(rel, "cache/") || info.Size() > 1_000_000
+		},
+	})
+	if err != nil {
+		t.Fatalf("sync_dir: %v", err)
+	}
+	if want := []string{"app-link", "broken-link", "refs/heads/", "src-link"}; !slices.Equal(result.Omitted, want) {
+		t.Fatalf("omitted %v, want %v", result.Omitted, want)
+	}
+	if result.Sent != 1 || result.Skipped != 0 {
+		t.Fatalf("sent=%d skipped=%d", result.Sent, result.Skipped)
 	}
 }
 
