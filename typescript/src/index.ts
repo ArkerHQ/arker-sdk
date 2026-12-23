@@ -309,7 +309,8 @@ export type ForkRequest = ApiSchema<"ForkRequest">;
  *
  * One-shot and bound to the VM it created: reusing it for a different request
  * is a 409, and reusing it once that VM is deleted is a 404 - never a second
- * machine. Maximum 64 characters.
+ * machine. Maximum 64 characters. With a Dockerfile it is refused: a build is
+ * many requests, and one that fails deletes its VM.
  */
 export type ForkIdempotency = {
   /** Use this key verbatim instead of a generated one. */
@@ -780,6 +781,15 @@ export class Arker extends ClientMethods {
     const { DockerfileError, parseDockerfile } = await import("./buildSpec.js");
     const fs = await import("node:fs");
     const nodePath = await import("node:path");
+
+    if (forkOptions.idempotencyKey) {
+      throw new ArkerError(
+        "bad_request",
+        "fork: idempotencyKey is not supported with dockerfile: a build is many requests, so a key cannot " +
+          "make it repeatable. Fork without a key, or fork the image with the key",
+        400,
+      );
+    }
 
     let path: string | undefined;
     try {

@@ -2614,6 +2614,17 @@ async function testAContextAndAFileReachedThroughSymlinks(): Promise<void> {
   });
 }
 
+/** The key would give back the first call's VM, to run every step on again and delete if one failed. */
+async function testADockerfileForkRefusesACallersKey(): Promise<void> {
+  const fetch = new FakeFetch();
+  await assert.rejects(
+    () => client(fetch).fork({ dockerfile: "FROM ubuntu\n", idempotencyKey: "k" }),
+    (thrown: unknown) =>
+      thrown instanceof ArkerError && thrown.code === "bad_request" && thrown.message.includes("many requests"),
+  );
+  assert.deepEqual(fetch.calls, []);
+}
+
 async function testForkDockerfileGivesBuildStepsTheQueueingWindow(): Promise<void> {
   const fetch = new FakeFetch();
   fetch.addJson(
@@ -2699,6 +2710,7 @@ await testRequestsNameTheSdkAndItsPackageVersion();
 await testDockerfileCasesSharedByEverySdk();
 await testAStepThatDoesNotExitZeroEndsTheBuild();
 await testAContextAndAFileReachedThroughSymlinks();
+await testADockerfileForkRefusesACallersKey();
 await testForkDockerfileGivesBuildStepsTheQueueingWindow();
 await testAFailedDockerfileBuildDeletesTheVm();
 
