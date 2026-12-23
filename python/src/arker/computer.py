@@ -474,10 +474,13 @@ class Arker(ClientMethods):
                 "make it repeatable. Fork without a key, or fork the image with the key",
                 400,
             )
-        if any(fork_options.get(source) for source in ("image", "source_vm_id", "source_vm_name")):
+        if any(
+            fork_options.get(source)
+            for source in ("image", "source_vm_id", "source_vm_name", "source_org_id", "source_org_name")
+        ):
             raise ArkerError(
                 "bad_request",
-                "fork: a dockerfile names its own image: leave out image, source_vm_id and source_vm_name",
+                "fork: a dockerfile names its own image: leave out image and every source_ option",
                 400,
             )
 

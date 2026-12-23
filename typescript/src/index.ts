@@ -797,10 +797,10 @@ export class Arker extends ClientMethods {
         400,
       );
     }
-    if (forkOptions.image || forkOptions.source_vm_id || forkOptions.source_vm_name) {
+    if (["image", "source_vm_id", "source_vm_name", "source_org_id", "source_org_name"].some((name) => forkOptions[name])) {
       throw new ArkerError(
         "bad_request",
-        "fork: a dockerfile names its own image: leave out image, source_vm_id and source_vm_name",
+        "fork: a dockerfile names its own image: leave out image and every source_ option",
         400,
       );
     }

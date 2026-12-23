@@ -2722,7 +2722,7 @@ async function testAContextAndAFileReachedThroughSymlinks(): Promise<void> {
 
 async function testADockerfileForkThatCannotStartMakesNoVm(): Promise<void> {
   const fetch = new FakeFetch();
-  for (const source of ["image", "source_vm_id", "source_vm_name"]) {
+  for (const source of ["image", "source_vm_id", "source_vm_name", "source_org_id", "source_org_name"]) {
     await assert.rejects(
       () => client(fetch).fork({ dockerfile: "FROM ubuntu\n", [source]: "x" } as never),
       { code: "bad_request", message: /names its own image/ },

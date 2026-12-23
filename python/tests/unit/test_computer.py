@@ -621,7 +621,7 @@ def test_fork_from_a_dockerfile_forks_the_base_image_then_drives_the_rest() -> N
     assert json.loads(t.calls[1]["body"])["command"] == "echo hi"
 
 
-@pytest.mark.parametrize("source", ["image", "source_vm_id", "source_vm_name"])
+@pytest.mark.parametrize("source", ["image", "source_vm_id", "source_vm_name", "source_org_id", "source_org_name"])
 def test_a_dockerfile_fork_refuses_a_second_source(source: str) -> None:
     t = FakeTransport()
     with use_transport(t), pytest.raises(sdk.ArkerError, match="names its own image") as refused:

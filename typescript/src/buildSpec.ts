@@ -200,6 +200,11 @@ function transfer(name: string, arg: string, lexer: Lexer): Step {
       );
     }
     const checksum = flags.get("--checksum");
+    if (checksum !== undefined && !/^sha(256|384|512):[0-9a-fA-F]+$/.test(checksum)) {
+      throw new DockerfileError(
+        `ADD --checksum must be <algorithm>:<hex> with sha256, sha384 or sha512, got \`${checksum}\``,
+      );
+    }
     return { instruction: name, args, ...(checksum ? { checksum } : {}) };
   }
   if (flags.has("--from")) {
