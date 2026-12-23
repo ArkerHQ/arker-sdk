@@ -46,7 +46,7 @@ bindings:
 The Go types and methods are generated into `go/generated.go`, which needs
 `gofmt` on the `PATH`. `scripts/go_contract.py` holds what the contract does not
 say about them, such as a Go name, and names the calls that are written by hand.
-A few more are built from generated ones, such as `RenamePool` in `go/pools.go`.
+A few helpers, such as those in `go/pools.go`, are written by hand too.
 
 Fix description wording upstream, or the next sync reverts it. Do not edit
 `openapi.json` or the generated models directly.
