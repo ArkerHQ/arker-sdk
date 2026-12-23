@@ -1205,10 +1205,13 @@ class VM:
         path; returning True drops it. Applied BEFORE hashing, so an ignored
         file costs nothing and cannot perturb the incremental diff.
 
+        Only regular files are sent. Symbolic links and empty folders are not;
+        the result's ``omitted`` lists them, except those ``ignore`` drops.
+
         A Windows VM takes a Windows path such as ``C:\\Users\\me\\project``, and
         its files are extracted with the guest's own ``tar.exe``.
 
-        Returns a :class:`SyncDirResult` (sent / skipped / bytes).
+        Returns a :class:`SyncDirResult` (sent / skipped / bytes / omitted).
         """
         local_root = os.path.abspath(local_dir)
         windows = _is_windows_path(remote_dir)
@@ -1220,22 +1223,36 @@ class VM:
         #    doesn't exist yet (or an empty VM) yields {} -> everything is sent.
         remote, manifest_truncated = self._remote_manifest(remote_root)
 
-        # 2. Enumerate local regular files (skip symlinks - the manifest lists
-        #    regular files only, so a symlink would always look "missing").
+        # 2. Enumerate local regular files. The manifest lists regular files
+        #    only, so a symlink or an empty folder would always look "missing";
+        #    report those instead of sending them.
         local_files: dict[str, tuple[str, int, int, int | None]] = {}
-        for root, _dirs, files in os.walk(local_root):
-            for name in files:
+        omitted: list[str] = []
+
+        def relative(path: str) -> str:
+            return os.path.relpath(path, local_root).replace(os.sep, "/")
+
+        def ignored(rel: str) -> bool:
+            return ignore is not None and ignore(rel)
+
+        for root, dirs, files in os.walk(local_root):
+            if not dirs and not files and not ignored(relative(root)):
+                omitted.append(relative(root) + "/")
+            # os.walk lists a link to a folder here and does not follow it.
+            links = [name for name in dirs if os.path.islink(os.path.join(root, name))]
+            for name in links + files:
                 abs_path = os.path.join(root, name)
-                if os.path.islink(abs_path) or not os.path.isfile(abs_path):
+                rel = relative(abs_path)
+                if ignored(rel):
                     continue
-                rel = os.path.relpath(abs_path, local_root).replace(os.sep, "/")
-                if ignore is not None and ignore(rel):
+                if os.path.islink(abs_path) or not os.path.isfile(abs_path):
+                    omitted.append(rel)
                     continue
                 st = os.stat(abs_path)
                 local_files[rel] = (abs_path, st.st_size, st.st_mtime_ns, _sync_mode(st.st_mode, windows))
 
         # 3. Diff local vs the REMOTE manifest → the set of new/changed files.
-        result = SyncDirResult(manifest_truncated=manifest_truncated)
+        result = SyncDirResult(manifest_truncated=manifest_truncated, omitted=sorted(omitted))
         changed: list[tuple[str, str]] = []  # (rel, abs_path)
         entries = sorted(local_files.items())
         # Hash in a thread pool. Unlike Node - where JS is single-threaded and
@@ -2321,6 +2338,10 @@ class SyncDirResult:
     truncated. Everything beyond the cap is invisible to the diff, so it is
     treated as changed and re-uploaded - the sync stays CORRECT but stops being
     a delta. If you see this, split the sync into subdirectories."""
+    omitted: list[str] = dataclasses.field(default_factory=list)
+    """Paths that were not sent because they are not regular files, relative to
+    the local directory and sorted: symbolic links, and empty folders with a
+    trailing ``/``. Paths that ``ignore`` drops are not listed."""
 
 
 def _file_hash_cached(

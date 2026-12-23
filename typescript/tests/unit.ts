@@ -1991,6 +1991,26 @@ async function testSyncDirUploadErrorsStopExtraction(): Promise<void> {
   cleanup();
 }
 
+async function testSyncDirReportsTheLinksAndEmptyFoldersItOmits(): Promise<void> {
+  const { dir, fetch, cleanup } = await syncDirFixture(1);
+  try {
+    fs.symlinkSync("f0.ts", nodePath.join(dir, "file-link"));
+    fs.symlinkSync("missing", nodePath.join(dir, "broken-link"));
+    fs.symlinkSync("refs", nodePath.join(dir, "refs-link"));
+    fs.mkdirSync(nodePath.join(dir, "refs/heads"), { recursive: true });
+    fs.mkdirSync(nodePath.join(dir, "cache/empty"), { recursive: true });
+    fs.symlinkSync("empty", nodePath.join(dir, "cache/link"));
+    acceptSyncArchive(fetch);
+    const result = await client(fetch).vm("vm_1").syncDir(dir, "/home/user/p", {
+      ignore: (rel) => rel.startsWith("cache/"),
+    });
+    assert.deepEqual(result.omitted, ["broken-link", "file-link", "refs-link", "refs/heads/"]);
+    assert.equal(result.sent, 1);
+    assert.equal(result.skipped, 0);
+  } finally { cleanup(); }
+}
+
+await testSyncDirReportsTheLinksAndEmptyFoldersItOmits();
 await testSyncDirUploadsThenExtracts();
 await testSyncDirUploadErrorsStopExtraction();
 

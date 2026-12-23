@@ -3296,6 +3296,36 @@ def test_sync_dir_resends_a_file_whose_permissions_changed(tmp_path, monkeypatch
     assert uploaded == [["run.sh"]]
 
 
+def test_sync_dir_reports_the_links_and_empty_folders_it_omits(tmp_path, monkeypatch) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/app.txt").write_bytes(b"hello\n")
+    (tmp_path / "app-link").symlink_to("src/app.txt")
+    (tmp_path / "broken-link").symlink_to("missing")
+    (tmp_path / "src-link").symlink_to("src")
+    (tmp_path / "refs/heads").mkdir(parents=True)
+    (tmp_path / "cache/empty").mkdir(parents=True)
+    (tmp_path / "cache/link").symlink_to("empty")
+
+    uploaded: list[list[str]] = []
+    vm = client().vm("vm_1")
+    monkeypatch.setattr(
+        vm, "_upload_and_extract_tarball", lambda changed, _root: uploaded.append([r for r, _ in changed])
+    )
+    t = FakeTransport()
+    t.add_json(
+        lambda method, url: method == "POST" and url.endswith("/sync"),
+        200,
+        {"root": "/app", "hash_algo": "sha256", "entries": [], "truncated": False},
+    )
+
+    with use_transport(t):
+        result = vm.sync_dir(str(tmp_path), "/app", ignore=lambda rel: rel.startswith("cache/"))
+
+    assert result.omitted == ["app-link", "broken-link", "refs/heads/", "src-link"]
+    assert (result.sent, result.skipped) == (1, 0)
+    assert uploaded == [["src/app.txt"]]
+
+
 SYNC_RUN_OK = {
     "stdout": "",
     "stdout_encoding": "utf-8",
