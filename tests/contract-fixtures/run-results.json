@@ -196,6 +196,72 @@
         "stderr": "",
         "fail_reason": "the VM became unavailable"
       }
+    },
+    {
+      "name": "a run ended by a prompt has no exit code",
+      "options": {},
+      "responses": [
+        {
+          "method": "POST",
+          "path": "/v1/vms/vm_1/runs",
+          "body": {
+            "run_id": "run_1",
+            "session_id": "ses_1",
+            "state": "completed",
+            "exit_code": null,
+            "stdout": ">>> ",
+            "stdout_encoding": "utf-8",
+            "stderr": "",
+            "stderr_encoding": "utf-8"
+          }
+        }
+      ],
+      "expect": {
+        "type": "completed",
+        "run_id": "run_1",
+        "session_id": "ses_1",
+        "state": "completed",
+        "exit_code": null,
+        "stdout": ">>> ",
+        "stderr": "",
+        "fail_reason": null
+      }
+    },
+    {
+      "name": "a polled run ended by a prompt has no exit code",
+      "options": {},
+      "responses": [
+        {
+          "method": "POST",
+          "path": "/v1/vms/vm_1/runs",
+          "body": { "run_id": "run_1", "session_id": "ses_1", "state": "running" }
+        },
+        {
+          "method": "GET",
+          "path": "/v1/vms/vm_1/runs/run_1",
+          "body": {
+            "run_id": "run_1",
+            "session_id": "ses_1",
+            "state": "completed",
+            "started_at": "2026-01-01T00:00:00Z",
+            "exit_code": null,
+            "stdout": ">>> ",
+            "stdout_encoding": "utf-8",
+            "stderr": "",
+            "stderr_encoding": "utf-8"
+          }
+        }
+      ],
+      "expect": {
+        "type": "completed",
+        "run_id": "run_1",
+        "session_id": "ses_1",
+        "state": "completed",
+        "exit_code": null,
+        "stdout": ">>> ",
+        "stderr": "",
+        "fail_reason": null
+      }
     }
   ]
 }
