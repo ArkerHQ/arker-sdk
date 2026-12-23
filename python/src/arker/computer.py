@@ -113,6 +113,7 @@ HASH_CONCURRENCY = 8
 # Org id for callers that explicitly select an Arker-owned public source.
 ARKER_ORG_ID = "ArkerHQ"
 
+# Retries and waits take the same time in every SDK: tests/request-cases.json checks it.
 DEFAULT_RETRY_ATTEMPTS = 4
 DEFAULT_RETRY_BASE_DELAY_S = 0.2
 DEFAULT_RETRY_MAX_DELAY_S = 2.0
@@ -527,7 +528,7 @@ class Arker(ClientMethods):
             )
         except BaseException:
             # The VM is deleted even when the build used up the call's limit.
-            vm._client = self
+            vm._client = self.with_options(call_timeout=20)
             _delete_after_failed_build(vm)
             raise
         vm._client = self
@@ -831,7 +832,7 @@ class VM(VmMethods):
         deadline = None if budget_s is None else time.monotonic() + budget_s
         limit = self._client._deadline
         left_running = RecoveryContext("unknown", RecoveryDetails(vm_id=self.id, run_id=run_id))
-        delay = RUN_POLL_INITIAL_S
+        delay = 0.0
         consecutive_failures = 0
         while True:
             time.sleep(min(delay, _left(limit)))
@@ -860,7 +861,7 @@ class VM(VmMethods):
                     0,
                     recovery=left_running,
                 )
-            delay = min(RUN_POLL_MAX_S, delay * RUN_POLL_BACKOFF)
+            delay = min(RUN_POLL_MAX_S, max(RUN_POLL_INITIAL_S, delay * RUN_POLL_BACKOFF))
 
     def update(
         self,

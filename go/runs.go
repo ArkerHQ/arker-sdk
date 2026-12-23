@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/ArkerHQ/arker-sdk/go/internal/clock"
 )
 
 const (
@@ -186,7 +188,7 @@ func (v *VM) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 func (v *VM) awaitRun(ctx context.Context, runID string, timeout *int) (*RunResult, error) {
 	var deadline time.Time
 	if timeout != nil && *timeout > 0 {
-		deadline = time.Now().Add(time.Duration(*timeout)*time.Second + runPollMargin)
+		deadline = clock.Now().Add(time.Duration(*timeout)*time.Second + runPollMargin)
 	}
 	stopped := func(code, why string, cause error) error {
 		return &Error{
@@ -196,11 +198,11 @@ func (v *VM) awaitRun(ctx context.Context, runID string, timeout *int) (*RunResu
 			cause:    cause,
 		}
 	}
-	delay, failures := runPollInitial, 0
+	delay, failures := time.Duration(0), 0
 	for {
 		select {
 		case <-ctx.Done():
-		case <-time.After(delay):
+		case <-clock.After(delay):
 		}
 		record, err := v.GetRun(ctx, runID)
 		switch {
@@ -220,10 +222,10 @@ func (v *VM) awaitRun(ctx context.Context, runID string, timeout *int) (*RunResu
 		default:
 			failures = 0
 		}
-		if !deadline.IsZero() && time.Now().After(deadline) {
+		if !deadline.IsZero() && clock.Now().After(deadline) {
 			return nil, stopped("timeout", "the run did not reach a terminal state in time", nil)
 		}
-		delay = min(time.Duration(float64(delay)*runPollBackoff), runPollMax)
+		delay = min(max(runPollInitial, time.Duration(float64(delay)*runPollBackoff)), runPollMax)
 	}
 }
 

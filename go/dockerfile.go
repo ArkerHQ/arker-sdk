@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ArkerHQ/arker-sdk/go/internal/clock"
 	"github.com/ArkerHQ/arker-sdk/go/internal/dockerfile"
 )
 
@@ -80,13 +81,15 @@ func (c *Client) forkDockerfile(ctx context.Context, req ForkRequest) (*VM, erro
 }
 
 // deleteAfterFailedBuild runs even when ctx has ended: nobody else knows the VM.
-func (v *VM) deleteAfterFailedBuild(ctx context.Context) error {
-	window := time.Now().Add(time.Minute)
-	ctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), window)
-	defer cancel()
-	err := v.Delete(ctx)
-	for retry := 0; err != nil && retry < 2 && v.client.backoff(ctx, retry, nil, window); retry++ {
-		err = v.Delete(ctx)
+func (v *VM) deleteAfterFailedBuild(ctx context.Context) (err error) {
+	for attempt := range 3 {
+		<-clock.After(time.Duration(attempt) * time.Second)
+		limited, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+		err = v.Delete(limited)
+		cancel()
+		if err == nil {
+			break
+		}
 	}
 	return err
 }

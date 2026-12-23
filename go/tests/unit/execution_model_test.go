@@ -7,11 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
-	"os"
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/ArkerHQ/arker-sdk/go"
 )
@@ -179,52 +176,6 @@ func TestBackgroundRunAckIsRunning(t *testing.T) {
 	}
 	if res.Type != "background" || res.State != "running" || res.RunID != "run_1" {
 		t.Fatalf("background ack: %+v", res)
-	}
-}
-
-func TestARequestOutlivesTheLongestSyncWindow(t *testing.T) {
-	raw, err := os.ReadFile("../../../openapi.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var spec struct {
-		Components struct {
-			Schemas struct {
-				RunRequest struct {
-					Properties struct {
-						TimeToBackground struct {
-							Maximum int `json:"maximum"`
-						} `json:"time_to_background"`
-					} `json:"properties"`
-				}
-			} `json:"schemas"`
-		} `json:"components"`
-	}
-	if err := json.Unmarshal(raw, &spec); err != nil {
-		t.Fatal(err)
-	}
-	window := time.Duration(spec.Components.Schemas.RunRequest.Properties.TimeToBackground.Maximum) * time.Second
-	if window == 0 {
-		t.Fatal("openapi.json gives time_to_background no maximum")
-	}
-
-	// The default client's transport, stopped before it dials: all this needs is
-	// the deadline the client put on the request.
-	var deadline time.Time
-	original := http.DefaultTransport
-	t.Cleanup(func() { http.DefaultTransport = original })
-	http.DefaultTransport = &http.Transport{Proxy: func(r *http.Request) (*url.URL, error) {
-		deadline, _ = r.Context().Deadline()
-		return nil, errors.New("not sent")
-	}}
-	c, err := arker.New(arker.Options{APIKey: "k", BaseURL: "http://region.invalid"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	start := time.Now()
-	_, _ = c.VM("vm_1").Run(context.Background(), arker.RunRequest{Command: "true"})
-	if allowed := deadline.Sub(start); allowed < window+10*time.Second {
-		t.Fatalf("a request is given up after %s, but its answer can take %s", allowed, window)
 	}
 }
 
