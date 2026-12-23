@@ -187,9 +187,10 @@ func (c *Client) do(ctx context.Context, cl call) (int, error) {
 		apiErr := decodeError(status, raw)
 		apiErr.IdempotencyKey = cl.key
 		// A mutation is sent again only when it cannot act twice: it is
-		// repeatable, the server says no work started, or it carries an
-		// idempotency key and the server does not say work may have started.
-		replaySafe := repeatable || apiErr.work == "not_started" || cl.key != "" && apiErr.work == ""
+		// repeatable, the server did no work, or it carries an idempotency key
+		// and the server does not say work may have started. Every SDK follows
+		// this rule; tests/request-cases.json is the shared definition.
+		replaySafe := repeatable || neverStarted(apiErr) || cl.key != "" && apiErr.work == ""
 		if !replaySafe || !retryable(apiErr) || attempt == c.retry.Attempts-1 || !c.backoff(ctx, attempt, apiErr) {
 			return status, apiErr
 		}
@@ -240,33 +241,26 @@ func drain(resp *http.Response) (int, []byte, error) {
 	return resp.StatusCode, raw, err
 }
 
-// retryable resolves the server's intent; the status is only the fallback,
-// because `retryable` is frequently absent.
+// retryable reports whether the same request could succeed later.
 func retryable(err *Error) bool {
-	if err.Code == "quota_exceeded" {
-		return false
-	}
-	switch {
-	case err.Retryable != nil:
-		return *err.Retryable
-	case retryableStatus[err.StatusCode]:
+	switch err.StatusCode {
+	case http.StatusConflict:
+		return err.RetryAfter != nil
+	case http.StatusRequestTimeout:
 		return true
-	case retryableCodes[err.Code]:
-		return true
-	// A 409 is worth repeating only when the server says when to try again.
-	case err.StatusCode == http.StatusConflict && err.RetryAfter != nil:
-		return true
-	case err.Code != "internal":
-		return false
+	case http.StatusTooManyRequests:
+		return err.Code != "quota_exceeded"
 	}
-	// An `internal` can wrap a transient upstream fault; the message is the
-	// only signal the service gives for those.
-	for _, hint := range []string{"503", "Service Unavailable", "throttle", "SlowDown", "ThrottlingException"} {
-		if strings.Contains(err.Message, hint) {
-			return true
-		}
+	return err.StatusCode >= http.StatusInternalServerError
+}
+
+// neverStarted reports whether the API says the request did no work.
+func neverStarted(err *Error) bool {
+	var details struct {
+		Limiter string `json:"limiter"`
 	}
-	return false
+	_ = json.Unmarshal(err.Details, &details)
+	return err.work == "not_started" || err.Code == "request_timeout" || err.Code == "rate_limited" && details.Limiter == "arker"
 }
 
 // backoff waits, preferring the server's retry_after_seconds hint -- it knows about
