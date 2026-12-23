@@ -147,15 +147,11 @@ def test_a_run_the_api_ends_says_why(case: dict[str, Any]) -> None:
     with serve(lambda _: case["answer"]) as api, pytest.raises(sdk.ArkerError) as caught:
         api.client().vm("vm_1").run("true", idempotency_key="run-1")
     assert api.keys == ["run-1"]
-    want = case["answer"]["body"]["error"]
-    assert caught.value.raw == want
-    body = caught.value.body
-    assert (body.code, body.request_id, body.recovery.work) == (
-        want["code"],
-        want["request_id"],
-        want["recovery"]["work"],
-    )
-    assert (body.recovery.context.vm_id, body.recovery.context.run_id) == ("vm_1", "run_1")
+    error, want = caught.value, case["answer"]["body"]["error"]
+    assert (error.code, error.raw) == (want["code"], want)
+    left = sdk.RecoveryDetails(vm_id="vm_1", run_id="run_1")
+    assert error.recovery == sdk.RecoveryContext(want["recovery"]["work"], left)
+    assert error.body is None or error.body.recovery == error.recovery
 
 
 @pytest.mark.parametrize("case", REQUEST_CASES["file_errors"]["cases"], ids=lambda case: case["name"])

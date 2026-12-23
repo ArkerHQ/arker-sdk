@@ -283,8 +283,10 @@ class ArkerError(Exception):
     recovery: RecoveryContext | None = None
 
     def __post_init__(self) -> None:
-        if self.recovery is None and self.body is not None:
-            self.recovery = self.body.recovery
+        # From raw, because an error this version does not know has no body.
+        sent = _object(self.raw).get("recovery")
+        if self.recovery is None and "work" in _object(sent):
+            self.recovery = _decode_model(RecoveryContext, sent)
         Exception.__init__(self, f"{self.code}: {self.message}")
 
 
@@ -1988,7 +1990,7 @@ def _is_retryable(error: ArkerError) -> bool:
 
 def _work(error: ArkerError) -> str | None:
     """What the API says became of the work, if it says."""
-    return _object(_object(error.raw).get("recovery")).get("work")
+    return error.recovery.work if error.recovery else None
 
 
 def _never_started(error: ArkerError) -> bool:

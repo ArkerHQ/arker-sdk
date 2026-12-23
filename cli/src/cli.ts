@@ -716,17 +716,17 @@ function out(value: unknown): void {
 }
 
 /** Passwords and policy secrets the command was given, which `err` never prints. */
-const hidden: string[] = [];
+const hidden = new Set<string>();
 
 function hide(values: unknown[]): void {
   for (const value of values) {
-    if (typeof value === "string" && value) hidden.push(value, JSON.stringify(value).slice(1, -1));
+    if (typeof value === "string" && value) hidden.add(value).add(JSON.stringify(value).slice(1, -1));
   }
-  hidden.sort((left, right) => right.length - left.length);
 }
 
 function err(msg: string): void {
-  const shown = hidden.reduce((text, value) => text.split(value).join("[REDACTED]"), msg);
+  const longestFirst = [...hidden].sort((left, right) => right.length - left.length);
+  const shown = longestFirst.reduce((text, value) => text.split(value).join("[REDACTED]"), msg);
   process.stderr.write(`arker: ${shown}\n`);
 }
 
@@ -2362,12 +2362,13 @@ async function main(): Promise<void> {
       err(e.message);
       const left = e.recovery?.context;
       if (left?.vm_id && left.run_id) hintRun(left.vm_id, left.run_id);
-      if (left && e.body && "request_id" in e.body) err(`request ${e.body.request_id}`);
+      const { request_id } = (e.raw ?? {}) as { request_id?: string };
+      if (left && request_id) err(`request ${request_id}`);
       if (e.code === "not_found" && client) await hintAuthenticatedOrg(client);
       process.exit(1);
     }
     // Thrown as it is, it would print its stack, message and all.
-    if (hidden.length > 0) die(e instanceof Error ? e.message : String(e));
+    if (hidden.size > 0) die(e instanceof Error ? e.message : String(e));
     throw e;
   }
 }

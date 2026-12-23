@@ -478,9 +478,9 @@ async function testARunTheApiEndsPointsAtTheRun(): Promise<void> {
   try {
     for (const { answer: { status, body } } of failed_runs.cases) {
       const { code, message, request_id } = body.error;
-      for (const secret of ["policy-secret", request_id, "run_1"]) {
+      for (const secret of ["policy-secret", request_id, "run_1", "ACT"]) {
         writeFileSync(policiesFile, JSON.stringify({ policies: [], secrets: { API_TOKEN: secret } }));
-        const answer = { error: { ...body.error, message: `${message} policy-secret` } };
+        const answer = { error: { ...body.error, message: `${message} policy-secret ACT` } };
         await withCapturedServer(
           (request, res) => request.method === "POST" ? jsonResponse(res, answer, status) : jsonResponse(res, { vm_id: "vm_1" }),
           async (baseUrl, requests) => {
@@ -488,7 +488,7 @@ async function testARunTheApiEndsPointsAtTheRun(): Promise<void> {
             assert.equal(result.code, 1);
             assert.deepEqual(requests.map((r) => [r.method, r.url]), [["PATCH", "/api/v1/vms/vm_1"], ["POST", "/api/v1/vms/vm_1/runs"]]);
             assert.equal(result.stderr, [
-              `arker: ${code}: ${message} policy-secret`,
+              `arker: ${code}: ${message} policy-secret ACT`,
               "arker: hint: read the run with: arker runs get vm_1 run_1",
               `arker: request ${request_id}`,
               "",

@@ -552,6 +552,34 @@
             }
           }
         }
+      },
+      {
+        "name": "the API has an error that this SDK does not know",
+        "answer": {
+          "status": 422,
+          "body": {
+            "error": {
+              "code": "a_later_code",
+              "message": "refused for a reason added later",
+              "timestamp": "2026-01-01T00:00:00Z",
+              "request_id": "req_3",
+              "request": {
+                "kind": "matched",
+                "operation_id": "createRun"
+              },
+              "details": {
+                "added": "later"
+              },
+              "recovery": {
+                "work": "unknown",
+                "context": {
+                  "vm_id": "vm_1",
+                  "run_id": "run_1"
+                }
+              }
+            }
+          }
+        }
       }
     ]
   }

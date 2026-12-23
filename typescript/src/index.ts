@@ -611,7 +611,9 @@ export class ArkerError extends Error {
     this.name = "ArkerError";
     this.code = code;
     this.status = status;
-    this.recovery = options?.recovery ?? body?.recovery ?? undefined;
+    // From raw, because an error this version does not know has no body.
+    const sent = isObject(raw) && isObject(raw.recovery) ? raw.recovery as RecoveryContext : undefined;
+    this.recovery = options?.recovery ?? sent;
   }
 }
 
@@ -1672,7 +1674,7 @@ export class VM extends VmMethods {
       const error = result.error ?? undefined;
       if (!error) return result;
       lastError = serverError(error, 200, true);
-      const work = recoveryWork(lastError);
+      const work = lastError.recovery?.work;
       const again = lastError.code === "unavailable" && (work === undefined || work === "not_started");
       if (!again || attempt === attempts - 1) break;
       await this._client._limits().sleep(this._client._retryDelay(attempt));
@@ -2237,7 +2239,7 @@ async function requestJson<T>(
       );
       // Every SDK follows this rule; tests/request-cases.json is the shared definition.
       sendAgain = isRetryable(error)
-        && (repeatable || neverStarted(error) || (Boolean(key) && recoveryWork(error) === undefined));
+        && (repeatable || neverStarted(error) || (Boolean(key) && error.recovery?.work === undefined));
     } catch (cause) {
       if (call.ended) throw cause;
       error = unansweredError(method, url, repeatable, key, cause);
@@ -2312,15 +2314,10 @@ function isRetryable(error: ArkerError): boolean {
   return error.status === 408 || error.status >= 500;
 }
 
-/** The API's word on whether the failed request did any work, if it says. */
-function recoveryWork({ raw }: ArkerError): unknown {
-  return isObject(raw) && isObject(raw.recovery) ? raw.recovery.work : undefined;
-}
-
 /** Whether the API says the request did no work. */
 function neverStarted(error: ArkerError): boolean {
   const details = isObject(error.raw) && isObject(error.raw.details) ? error.raw.details : {};
-  return recoveryWork(error) === "not_started"
+  return error.recovery?.work === "not_started"
     || error.code === "request_timeout"
     || (error.code === "rate_limited" && details.limiter === "arker");
 }

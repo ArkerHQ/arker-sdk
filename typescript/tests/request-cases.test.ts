@@ -15,7 +15,7 @@ const { cases, failed_forks, failed_runs, file_errors } = JSON.parse(
 ) as {
   cases: { name: string; answer: Answer; requests: Record<Kind, number> }[];
   failed_forks: { cases: { name: string; answer: Answer }[] };
-  failed_runs: { cases: { name: string; answer: { status: number; body: { error: unknown } } }[] };
+  failed_runs: { cases: { name: string; answer: { status: number; body: { error: { code: string; recovery: unknown } } } }[] };
   file_errors: { cases: { name: string; error: unknown; requests: number }[] };
 };
 
@@ -110,7 +110,9 @@ for (const { name, answer } of failed_runs.cases) {
       const error: unknown = await client.vm('vm_1').run('true', { idempotencyKey: 'run-1' }).catch((reason: unknown) => reason);
       assert.ok(error instanceof ArkerError);
       assert.deepEqual(keys, ['run-1']);
-      assert.deepEqual(error.body, answer.body.error);
+      const want = answer.body.error;
+      assert.deepEqual([error.code, error.raw, error.recovery], [want.code, want, want.recovery]);
+      if (error.body) assert.deepEqual(error.body, want);
     });
   });
 }
