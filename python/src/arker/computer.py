@@ -501,7 +501,10 @@ class Arker(ClientMethods):
         )
         if not os.path.isdir(context_root):
             raise ArkerError("bad_request", f"fork: context is not a directory: {context_root}", 400)
-        load_dockerignore(context_root)  # one that cannot be read must not cost a VM
+        try:
+            load_dockerignore(context_root)  # one that cannot be read must not cost a VM
+        except OSError as error:
+            raise ArkerError("bad_request", f"fork: cannot read .dockerignore: {error}", 400) from error
 
         vm = self._begin()._fork(
             {**fork_options, "image": parsed.base_image},

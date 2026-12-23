@@ -633,7 +633,7 @@ def test_a_dockerfile_fork_refuses_a_second_source(source: str) -> None:
 def test_a_dockerignore_that_cannot_be_read_forks_nothing(tmp_path: Path) -> None:
     (tmp_path / ".dockerignore").mkdir()
     t = FakeTransport()
-    with use_transport(t), pytest.raises(OSError, match="dockerignore"):
+    with use_transport(t), pytest.raises(sdk.ArkerError, match=r"cannot read \.dockerignore"):
         client().fork(dockerfile="FROM ubuntu:24.04\n", context=str(tmp_path))
     assert t.calls == []
 
