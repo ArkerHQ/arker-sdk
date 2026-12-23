@@ -3059,7 +3059,7 @@ def test_run_result_matches_the_shared_contract_fixture(monkeypatch, case: dict[
     for response in case["responses"]:
         t.add_json(
             lambda method, url, r=response: method == r["method"] and url.endswith(r["path"]),
-            200,
+            response.get("status", 200),
             response["body"],
         )
 
