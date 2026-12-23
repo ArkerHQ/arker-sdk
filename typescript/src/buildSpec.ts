@@ -5,7 +5,7 @@
  * `docker build` does is what it follows. Multi-stage builds, a local `ADD`, an
  * `ARG` in `FROM` and every directive with no equivalent on a VM are refused by
  * name. `$NAME` is left as written: the shell expands it in `RUN`, `ENV`, `ARG`
- * and the heredocs of a `COPY`, and nothing does elsewhere.
+ * and the heredocs of a `COPY` whose end is not quoted, and nothing does elsewhere.
  */
 
 /** A Dockerfile this SDK will not build, with the reason named. */
@@ -62,9 +62,13 @@ const PAIR: Record<string, RegExp> = {
 
 const ESCAPE_DIRECTIVE =
   /^(?:[ \t]*#[ \t]*(?:syntax|check)[ \t]*=.*\n)*[ \t]*#[ \t]*escape[ \t]*=[ \t]*([\\`])[ \t\r]*\n/i;
-/** The words of a line, where a heredoc may have a space before its end, and a word that is one. */
-const WORD = /(?:<<\s*|[^'"\s\\]|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)+/g;
-const HEREDOC = /^\d*<<(-?)\s*([^<]*)$/;
+/**
+ * A line that closes its quotes, the words of one, where a heredoc may have a space before its end, and a word that
+ * is one. Each takes time in proportion to the line, whatever it holds.
+ */
+const CLOSED = /^(?:[^'"\\]|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)*$/;
+const WORD = /(?:\d{0,4}<<\s*)?(?:[^'"\s\\]|'[^']*'?|"(?:[^"\\]|\\.)*"?|\\.)+/g;
+const HEREDOC = /^\d*<<(-?)\s*([^\s<][^<]*|)$/;
 
 /**
  * What a `$` can start; any other, as in `$(id)`, is literal. A shell sets the
@@ -139,7 +143,7 @@ class Lexer {
 
   /** Take the heredocs that `arg` starts off the lines after it. */
   heredocs(arg: string, name: string): Heredoc[] {
-    const words = arg.replace(WORD, "").trim() ? [] : (arg.match(WORD) ?? []);
+    const words = CLOSED.test(arg) ? (arg.match(WORD) ?? []) : [];
     return words.flatMap((word) => {
       const [, tabs, quoted] = HEREDOC.exec(word) ?? [];
       const end = quoted && BACKSLASH.unquote(quoted, name);

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"hash"
 	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"path"
@@ -264,10 +265,22 @@ func (b *build) send(ctx context.Context, src source, dest, mode string, several
 		return err
 	}
 	if info.IsDir() {
+		copied := map[string]bool{} // with the directories they are in
 		_, err := b.vm.SyncDir(ctx, local, b.resolve(dest), SyncDirOptions{
-			Ignore: func(rel string) bool { return b.ignored(path.Join(src.real, rel)) },
+			Ignore: func(rel string) bool {
+				if b.ignored(path.Join(src.real, rel)) {
+					return true
+				}
+				for ; rel != "."; rel = path.Dir(rel) {
+					copied[path.Join(b.resolve(dest), rel)] = true
+				}
+				return false
+			},
 		})
-		return err
+		if err != nil || mode == "" || len(copied) == 0 {
+			return err
+		}
+		return b.run(ctx, "chmod "+dockerfile.Quote(append([]string{mode}, slices.Sorted(maps.Keys(copied))...)...))
 	}
 	data, err := os.ReadFile(local)
 	if err != nil {

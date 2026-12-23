@@ -499,6 +499,16 @@
       ]
     },
     {
+      "name": "COPY --chmod of a directory changes the files and directories it copies, and no others",
+      "files": { "d/f": "x", "d/sub/g": "y", "d/sub/skipped": "z", ".dockerignore": "d/sub/skipped" },
+      "dockerfile": "FROM ubuntu\nCOPY --chmod=750 d /t\nCOPY d /u\n",
+      "calls": [
+        ["sync", "/t", "f", "sub/g"],
+        ["run", "chmod 750 /t/f /t/sub /t/sub/g"],
+        ["sync", "/u", "f", "sub/g"]
+      ]
+    },
+    {
       "name": "COPY keeps a file executable, and chowns as root whatever USER is",
       "files": { "start.sh": "#!/bin/sh" },
       "dockerfile": "FROM ubuntu\nWORKDIR /srv\nUSER app\nCOPY --chown=app:app start.sh ./run.sh\n",

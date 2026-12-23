@@ -4,7 +4,8 @@
 ``docker build`` does is what it follows. Multi-stage builds, a local ``ADD``,
 an ``ARG`` in ``FROM`` and every directive with no equivalent on a VM are
 refused by name. ``$NAME`` is left as written: the shell expands it in ``RUN``,
-``ENV``, ``ARG`` and the heredocs of a ``COPY``, and nothing does elsewhere.
+``ENV``, ``ARG`` and the heredocs of a ``COPY`` whose end is not quoted, and
+nothing does elsewhere.
 """
 
 from __future__ import annotations
@@ -75,10 +76,12 @@ _PAIR = {
 _ESCAPE_DIRECTIVE = re.compile(
     r"([ \t]*#[ \t]*(syntax|check)[ \t]*=.*\n)*[ \t]*#[ \t]*escape[ \t]*=[ \t]*(?P<escape>[\\`])[ \t\r]*\n", re.I
 )
-#: The words of a line, where a heredoc may have a space before its end, and a
-#: word that is one.
-_WORD = re.compile(r"""(?:<<\s*|[^'"\s\\]|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)+""")
-_HEREDOC = re.compile(r"\d*<<(?P<tabs>-?)\s*(?P<end>[^<]*)")
+#: A line that closes its quotes, the words of one, where a heredoc may have a
+#: space before its end, and a word that is one. Each takes time in proportion to
+#: the line, whatever it holds.
+_CLOSED = re.compile(r"""(?:[^'"\\]|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)*""")
+_WORD = re.compile(r"""(?:\d{0,4}<<\s*)?(?:[^'"\s\\]|'[^']*'?|"(?:[^"\\]|\\.)*"?|\\.)+""")
+_HEREDOC = re.compile(r"\d*<<(?P<tabs>-?)\s*(?P<end>[^\s<][^<]*|)")
 
 #: What a ``$`` can start; any other, as in ``$(id)``, is literal. A shell sets
 #: the ``unset`` ones, such as ``$$`` and ``$1``, and Docker leaves them empty.
@@ -146,7 +149,7 @@ class _Lexer:
     def heredocs(self, arg: str, name: str) -> list[_Heredoc]:
         """Take the heredocs that ``arg`` starts off the lines after it."""
         found = []
-        words = [] if _WORD.sub("", arg).strip() else _WORD.findall(arg)
+        words = _WORD.findall(arg) if _CLOSED.fullmatch(arg) else []
         for match in filter(None, map(_HEREDOC.fullmatch, words)):
             doc = _Heredoc(match[0], _BACKSLASH.unquote(match["end"], name), bool(match["tabs"]))
             if not doc.end:
