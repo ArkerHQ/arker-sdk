@@ -52,7 +52,8 @@ Fix description wording upstream, or the next sync reverts it. Do not edit
 `openapi.json` or the generated models directly.
 
 When a sync adds a query parameter, the Python and TypeScript query-parameter
-tests fail until their method takes and sends it. The Go method gets it by itself.
+tests fail until their method takes and sends it. A generated Go method gets it
+by itself, and a test fails for one written by hand.
 
 ## Validation
 
