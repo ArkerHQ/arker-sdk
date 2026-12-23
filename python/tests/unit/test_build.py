@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from arker.build import BuildError, apply_steps
+from arker.build import _START, BuildError, apply_steps
 from arker.build_spec import DockerfileError, Step, parse_dockerfile
 from arker.dockerignore import load_dockerignore
 
@@ -27,14 +27,17 @@ def cases(kind: str):
 class FakeVM:
     """Records what the driver asks a VM to do."""
 
-    def __init__(self, exit_codes=None):
+    def __init__(self, exit_codes=None, start=""):
+        self.start = start
         self.calls: list[list[str]] = []
         self.run_kwargs: list[dict] = []
         self.exit_codes = exit_codes or {}
 
     def run(self, command, **kwargs):
-        self.calls.append(["run", command])
         self.run_kwargs.append(kwargs)
+        if command == _START:
+            return SimpleNamespace(exit_code=0, stdout=f"{self.start}\n")
+        self.calls.append(["run", command])
         return SimpleNamespace(
             exit_code=self.exit_codes.get(command, 0), stdout="", stderr="no space", fail_reason=None
         )
@@ -82,7 +85,7 @@ def test_build_cases_shared_by_every_sdk(case, tmp_path, monkeypatch):
         return contextlib.closing(io.BytesIO(case["downloads"][url].encode()))
 
     monkeypatch.setattr(urllib.request, "urlopen", download)
-    vm = FakeVM()
+    vm = FakeVM(start=case.get("start", ""))
     with pytest.raises(BuildError) if "error" in case else contextlib.nullcontext() as failed:
         apply_steps(vm, parse_dockerfile(case["dockerfile"]).steps, str(tmp_path))
     assert vm.calls == case["calls"]
@@ -92,10 +95,10 @@ def test_build_cases_shared_by_every_sdk(case, tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(("code", "reason"), [(17, "exit code 17: no space"), (None, "no exit status")])
 def test_a_step_that_does_not_exit_0_ends_the_build(code, reason, tmp_path):
-    vm = FakeVM(exit_codes={"boom": code})
+    vm = FakeVM(exit_codes={"(\nboom\n)": code})
     with pytest.raises(BuildError, match=reason):
         apply_steps(vm, parse_dockerfile("FROM x\nRUN ok\nRUN boom\nRUN never\n").steps, str(tmp_path))
-    assert vm.calls == [["run", "ok"], ["run", "boom"]]
+    assert vm.calls == [["run", "(\nok\n)"], ["run", "(\nboom\n)"]]
 
 
 def test_a_context_and_a_file_reached_through_symlinks(tmp_path):
@@ -118,7 +121,7 @@ def test_a_context_and_a_file_reached_through_symlinks(tmp_path):
 def test_build_steps_inherit_the_fork_queueing_window(window, tmp_path):
     vm = FakeVM()
     apply_steps(vm, parse_dockerfile("FROM x\nRUN one\n").steps, str(tmp_path), queueing_timeout=window)
-    assert vm.run_kwargs == [{"queueing_timeout": window}]
+    assert vm.run_kwargs == [{"queueing_timeout": window}] * 2
 
 
 def test_a_step_the_platform_ended_gives_its_reason(tmp_path, monkeypatch):

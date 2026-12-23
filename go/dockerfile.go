@@ -65,8 +65,8 @@ func (c *Client) forkDockerfile(ctx context.Context, req ForkRequest) (*VM, erro
 	if err != nil {
 		return nil, err
 	}
-	b := build{vm: vm, root: resolved, ignored: dockerfile.Ignore(string(ignore)), queueing: req.QueueingTimeout, workdir: "/"}
-	for _, step := range steps {
+	b := build{vm: vm, root: resolved, ignored: dockerfile.Ignore(string(ignore)), queueing: req.QueueingTimeout}
+	for _, step := range append([]dockerfile.Step{{Instruction: "FROM"}}, steps...) {
 		if err := b.apply(ctx, step); err != nil {
 			err = fmt.Errorf("arker: %s step: %w", step.Instruction, err)
 			if left := vm.deleteAfterFailedBuild(ctx); left != nil {
@@ -102,12 +102,18 @@ type build struct {
 
 func (b *build) apply(ctx context.Context, step dockerfile.Step) error {
 	switch step.Instruction {
+	case "FROM":
+		// Go where Docker starts a build: the image's own WORKDIR, where a VM
+		// starts too, or `/` for an image without one, where a VM starts at home.
+		start, err := b.output(ctx, `[ "$PWD" != "$HOME" ] || cd /; pwd`)
+		b.workdir = firstNonEmpty(start, "/")
+		return err
 	case "RUN":
-		command := step.Args[0]
-		if b.user != "" {
-			command = "su -p " + dockerfile.Quote(b.user) + " -c " + dockerfile.Quote(command)
+		// In a shell of its own, so that a `cd` ends with the step.
+		if b.user == "" {
+			return b.run(ctx, "(\n"+step.Args[0]+"\n)")
 		}
-		return b.run(ctx, command)
+		return b.run(ctx, "su -p "+dockerfile.Quote(b.user)+" -c "+dockerfile.Quote(step.Args[0]))
 	case "ENV", "ARG":
 		// USER does not wrap these: `su` is a new process, so the session would
 		// not keep them.
@@ -135,11 +141,16 @@ func (b *build) apply(ctx context.Context, step dockerfile.Step) error {
 	return nil // LABEL, EXPOSE, ENTRYPOINT and CMD do nothing on a VM
 }
 
-// run fails unless the command exits 0.
 func (b *build) run(ctx context.Context, command string) error {
+	_, err := b.output(ctx, command)
+	return err
+}
+
+// output is what a command prints. It fails unless the command exits 0.
+func (b *build) output(ctx context.Context, command string) (string, error) {
 	result, err := b.vm.Run(ctx, RunRequest{Command: command, QueueingTimeout: b.queueing})
 	if err != nil {
-		return err
+		return "", err
 	}
 	problem := "ended with no exit status"
 	if result.FailReason == "" {
@@ -147,14 +158,14 @@ func (b *build) run(ctx context.Context, command string) error {
 	}
 	if result.ExitCode != nil {
 		if *result.ExitCode == 0 {
-			return nil
+			return result.Stdout, nil
 		}
 		problem = fmt.Sprintf("failed with exit code %d", *result.ExitCode)
 	}
 	if output := firstNonEmpty(result.FailReason, result.Stderr, result.Stdout); output != "" {
 		problem += fmt.Sprintf(": %.400s", output)
 	}
-	return errors.New(problem)
+	return "", errors.New(problem)
 }
 
 // envValue is the shell word for an ENV or ARG value, where $$ is a literal

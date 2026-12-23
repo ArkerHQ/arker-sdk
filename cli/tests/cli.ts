@@ -475,11 +475,12 @@ async function testForkUsesDockerfileAndContext(): Promise<void> {
   writeFileSync(dockerfile, "FROM ubuntu:24.04\n");
   try {
     await withCapturedServer(
-      (_request, res) => jsonResponse(res, { vm_id: "vm_built" }),
+      (request, res) => jsonResponse(res, request.url?.endsWith("/runs") ? completedRun() : { vm_id: "vm_built" }),
       async (baseUrl, requests) => {
         const result = await runCli(baseUrl, ["fork", "--dockerfile", dockerfile, "--context", dir]);
         assert.equal(result.code, 0, result.stderr);
-        assert.deepEqual(requestsWithoutKeys(requests), [{
+        assert.equal(requests.length, 2, "the fork, and the command that finds where the build starts");
+        assert.deepEqual(requestsWithoutKeys(requests).slice(0, 1), [{
           method: "POST",
           url: "/api/v1/fork",
           body: { image: "ubuntu:24.04" },

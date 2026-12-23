@@ -600,25 +600,19 @@ def test_fork_from_a_dockerfile_forks_the_base_image_then_drives_the_rest() -> N
         200,
         _fork_response("vm_dockerfile"),
     )
-    t.add_json(
-        lambda method, url: method == "POST" and url.endswith("/runs"),
-        200,
-        {
-            "stdout": "",
-            "stdout_encoding": "utf-8",
-            "stderr": "",
-            "stderr_encoding": "utf-8",
-            "exit_code": 0,
-        },
-    )
+    for _ in range(2):
+        t.add_json(
+            lambda method, url: method == "POST" and url.endswith("/vms/vm_dockerfile/runs"),
+            200,
+            {"stdout": "", "stdout_encoding": "utf-8", "stderr": "", "stderr_encoding": "utf-8", "exit_code": 0},
+        )
 
     with use_transport(t):
         vm = client().fork(dockerfile="FROM ubuntu:24.04\nRUN echo hi\n")
 
     assert vm.id == "vm_dockerfile"
     assert json.loads(t.calls[0]["body"]) == {"image": "ubuntu:24.04"}
-    assert t.calls[1]["url"].endswith("/vms/vm_dockerfile/runs")
-    assert json.loads(t.calls[1]["body"])["command"] == "echo hi"
+    assert json.loads(t.calls[2]["body"])["command"] == "(\necho hi\n)"
 
 
 @pytest.mark.parametrize("source", ["image", "source_vm_id", "source_vm_name", "source_org_id", "source_org_name"])
