@@ -96,7 +96,7 @@ test('only the call limits how long ADD downloads', async () => {
     return silence();
   }) as typeof fetch;
   try {
-    const { arker } = client(() => json({ vm_id: 'vm_1' }));
+    const { arker } = client((request) => json(request.endsWith('/runs') ? COMPLETED : { vm_id: 'vm_1' }));
     const build = arker.withOptions({ signal: controller.signal }).fork({ dockerfile: 'FROM x\nADD https://example.com/f /f' });
     await assert.rejects(build, { code: 'cancelled' });
   } finally {
