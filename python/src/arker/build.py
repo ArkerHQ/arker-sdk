@@ -81,6 +81,11 @@ def _download(step: Step) -> bytes:
     return payload
 
 
+#: Go where Docker starts a build, and print it: the image's own WORKDIR, where
+#: a VM starts too, or `/` for an image without one, where a VM starts at home.
+_START = '[ "$PWD" != "$HOME" ] || cd /; pwd'
+
+
 def apply_steps(
     vm: _VM,
     steps: list[Step],
@@ -93,12 +98,11 @@ def apply_steps(
     root = os.path.realpath(context_root)
     ignored = load_dockerignore(root)
     user = None
-    workdir = "/"
 
-    def run(command: str) -> None:
+    def run(command: str) -> str:
         result = vm.run(command, queueing_timeout=queueing_timeout)
         if result.exit_code == 0:
-            return
+            return result.stdout
         problem = f"failed with exit code {result.exit_code}"
         if result.exit_code is None:
             problem = "ended with no exit status"
@@ -115,8 +119,10 @@ def apply_steps(
         path = resolve(dest)
         return posixpath.join(path, name) if several or dest.endswith("/") or path == workdir else path
 
-    for step in steps:
-        if step.instruction == "RUN":
+    for step in [Step("FROM", []), *steps]:
+        if step.instruction == "FROM":
+            workdir = run(_START).strip() or "/"
+        elif step.instruction == "RUN":
             # In a shell of its own, so that a `cd` ends with the step.
             run(f"su -p {quote(user)} -c {quote(step.args[0])}" if user else f"(\n{step.args[0]}\n)")
         elif step.instruction in ("ENV", "ARG"):

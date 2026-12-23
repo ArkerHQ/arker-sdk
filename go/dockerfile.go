@@ -65,8 +65,8 @@ func (c *Client) forkDockerfile(ctx context.Context, req ForkRequest) (*VM, erro
 	if err != nil {
 		return nil, err
 	}
-	b := build{vm: vm, root: resolved, ignored: dockerfile.Ignore(string(ignore)), queueing: req.QueueingTimeout, workdir: "/"}
-	for _, step := range steps {
+	b := build{vm: vm, root: resolved, ignored: dockerfile.Ignore(string(ignore)), queueing: req.QueueingTimeout}
+	for _, step := range append([]dockerfile.Step{{Instruction: "FROM"}}, steps...) {
 		if err := b.apply(ctx, step); err != nil {
 			err = fmt.Errorf("arker: %s step: %w", step.Instruction, err)
 			if left := vm.deleteAfterFailedBuild(ctx); left != nil {
@@ -102,6 +102,14 @@ type build struct {
 
 func (b *build) apply(ctx context.Context, step dockerfile.Step) error {
 	switch step.Instruction {
+	case "FROM":
+		// Go where Docker starts a build: the image's own WORKDIR, where a VM
+		// starts too, or `/` for an image without one, where a VM starts at home.
+		result, err := b.vm.Run(ctx, RunRequest{Command: `[ "$PWD" != "$HOME" ] || cd /; pwd`, QueueingTimeout: b.queueing})
+		if err != nil {
+			return err
+		}
+		b.workdir = firstNonEmpty(result.Stdout, "/")
 	case "RUN":
 		// In a shell of its own, so that a `cd` ends with the step.
 		if b.user == "" {

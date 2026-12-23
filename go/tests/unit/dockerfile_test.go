@@ -30,9 +30,9 @@ type dockerfileCases struct {
 		Ignored, Kept      []string
 	}
 	Builds []struct {
-		Name, Dockerfile, Error string
-		Files, Links, Downloads map[string]string
-		Calls                   [][]string
+		Name, Dockerfile, Start, Error string
+		Files, Links, Downloads        map[string]string
+		Calls                          [][]string
 	}
 }
 
@@ -103,10 +103,11 @@ func TestDockerfileBuildCasesSharedByEverySDK(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			c, calls := buildServer(t, tc.Downloads, succeed)
+			c, calls := buildServer(t, tc.Start, tc.Downloads, succeed)
 			vm, err := c.Fork(context.Background(), arker.ForkRequest{Dockerfile: tc.Dockerfile, Context: dir})
 			wantError(t, err, tc.Error)
-			want := append([][]string{{"fork", "ubuntu"}}, tc.Calls...)
+			image := strings.Fields(tc.Dockerfile)[1]
+			want := append([][]string{{"fork", image}}, tc.Calls...)
 			if tc.Error != "" {
 				want = append(want, []string{"delete"})
 			} else if vm == nil || vm.ID != "vm_child" {
@@ -140,9 +141,10 @@ func (d downloads) RoundTrip(r *http.Request) (*http.Response, error) {
 	return recorder.Result(), nil
 }
 
-// buildServer records what a build asks of the API. answer may reply to a
+// buildServer records what a build asks of the API. The VM is in the directory
+// start, or in the one Docker starts in if that is empty. answer may reply to a
 // command itself, and returns false to let it succeed.
-func buildServer(t *testing.T, urls downloads, answer func(w http.ResponseWriter, command string) bool) (*arker.Client, *[][]string) {
+func buildServer(t *testing.T, start string, urls downloads, answer func(w http.ResponseWriter, command string) bool) (*arker.Client, *[][]string) {
 	t.Helper()
 	var calls [][]string
 	var archive []byte
@@ -168,6 +170,10 @@ func buildServer(t *testing.T, urls downloads, answer func(w http.ResponseWriter
 			}
 			fmt.Fprint(w, `{"results":[{"complete":true,"written":true}]}`)
 		default:
+			if strings.HasSuffix(body.Command, "; pwd") {
+				fmt.Fprintf(w, `{"state":"completed","exit_code":0,"stdout":%q}`, start+"\n")
+				return
+			}
 			if _, extract, ok := strings.Cut(body.Command, " -C "); ok {
 				root, _, _ := strings.Cut(extract, ";")
 				calls = append(calls, append([]string{"sync", root}, tarNames(t, bytes.NewReader(archive), "tar.gz")...))
@@ -205,7 +211,7 @@ func TestDockerfilePathGivesTheContext(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	c, calls := buildServer(t, nil, succeed)
+	c, calls := buildServer(t, "", nil, succeed)
 	_, err := c.Fork(context.Background(), arker.ForkRequest{Dockerfile: filepath.Join(link, "Dockerfile")})
 	wantError(t, err, "out names a path outside the build context")
 	wantCalls(t, *calls, [][]string{{"fork", "ubuntu"}, {"sync", "/app", "keep.txt"}, {"delete"}})
@@ -231,7 +237,7 @@ func TestAFailedBuildDeletesItsVM(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			failures := tc.failing
-			c, calls := buildServer(t, nil, func(w http.ResponseWriter, command string) bool {
+			c, calls := buildServer(t, "", nil, func(w http.ResponseWriter, command string) bool {
 				if command == "delete" {
 					if failures--; failures >= 0 {
 						w.WriteHeader(http.StatusInternalServerError)
@@ -263,7 +269,7 @@ func TestAFailedBuildDeletesItsVM(t *testing.T) {
 }
 
 func TestABuildThatCannotStartForksNothing(t *testing.T) {
-	c, calls := buildServer(t, nil, succeed)
+	c, calls := buildServer(t, "", nil, succeed)
 	for name, req := range map[string]arker.ForkRequest{
 		"a Dockerfile it refuses":        {Dockerfile: "FROM ubuntu\nVOLUME /data\n"},
 		"blank Dockerfile text":          {Dockerfile: " \n"},
@@ -301,7 +307,7 @@ func TestBuildStepsQueueAsTheForkDoes(t *testing.T) {
 	if _, err := c.Fork(context.Background(), arker.ForkRequest{Dockerfile: "FROM ubuntu\nRUN a\n", QueueingTimeout: arker.Ptr(900)}); err != nil {
 		t.Fatal(err)
 	}
-	if want := []any{900.0, 900.0}; !reflect.DeepEqual(queued, want) {
+	if want := []any{900.0, 900.0, 900.0}; !reflect.DeepEqual(queued, want) {
 		t.Fatalf("queueing_timeout was %v, want %v", queued, want)
 	}
 }
