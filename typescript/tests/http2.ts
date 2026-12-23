@@ -8,7 +8,7 @@ import http2 from "node:http2";
 import http from "node:http";
 import { type AddressInfo } from "node:net";
 
-import { Arker, type CompletedRunResult } from "../src/index.js";
+import { Arker, ArkerError, type CompletedRunResult } from "../src/index.js";
 
 // A completed-run body shaped like the real API response.
 const RUN_BODY = JSON.stringify({
@@ -232,6 +232,35 @@ async function testAbortedRequestSettlesWithoutHanging(): Promise<void> {
   await shutdown(server, sessions);
 }
 
+async function testATimeLimitAndACancelStopTheStream(): Promise<void> {
+  const resets: Promise<void>[] = [];
+  const controller = new AbortController();
+  const server = http2.createServer();
+  const sessions = trackSessions(server);
+  server.on("stream", (stream: http2.ServerHttp2Stream) => {
+    stream.on("error", () => {});
+    resets.push(new Promise((resolve) => stream.on("close", resolve)));
+    if (resets.length === 2) controller.abort();
+  });
+  const port = await listen(server);
+  try {
+    const arker = h2client(port);
+    for (const [code, options] of [
+      ["timeout", { callTimeoutMs: 50 }],
+      ["cancelled", { signal: controller.signal }],
+    ] as const) {
+      await assert.rejects(
+        arker.withOptions(options).vm("vm_1").run("sleep 999"),
+        (error: unknown) => error instanceof ArkerError && error.code === code && error.status === 0,
+      );
+    }
+    assert.equal(resets.length, 2);
+    await Promise.race([Promise.all(resets), sleep(3000).then(() => assert.fail("the server still holds a stream"))]);
+  } finally {
+    await shutdown(server, sessions);
+  }
+}
+
 async function testHttp1MutationWorksWithoutAnEarlierRead(): Promise<void> {
   const requests: string[] = [];
   const server = http.createServer((req, res) => {
@@ -292,6 +321,7 @@ await testHttp2ReceivesABodyLargerThanTheDefaultWindow();
 await testHttp2AnswersParallelLargeRequests();
 await testAbortedRequestSettlesWithoutHanging();
 await testFirstHttp2MutationFailureDoesNotReplayOrDisableHttp2();
+await testATimeLimitAndACancelStopTheStream();
 await testHttp1MutationWorksWithoutAnEarlierRead();
 
 console.log("PASS http2");

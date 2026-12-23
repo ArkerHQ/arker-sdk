@@ -46,12 +46,25 @@ console.log(new TextDecoder().decode(data));
 await vm.delete();
 ```
 
-## Retries
+## Retries, time limits and cancelling
 
 The SDK sends a request again only when that cannot do the work twice. Every
 fork carries an idempotency key, so a fork whose answer is lost is sent again and
 still makes one VM. When a call fails for good, `ArkerError.idempotencyKey` is
 the key it sent, if any: call again with it to get the same result.
+
+`withOptions` returns a copy of a client or VM whose calls are limited or can be
+cancelled. The limit covers a whole call: its retries, the waits between them,
+and the polling in `run()`.
+
+```ts
+const controller = new AbortController();
+const limited = vm.withOptions({ callTimeoutMs: 60_000, signal: controller.signal });
+await limited.run("make test"); // throws ArkerError with code "timeout" or "cancelled"
+```
+
+`callTimeoutMs` and `retry` can also be passed to `new Arker()`. A stopped `run()`
+stops waiting; the command itself keeps running in the VM.
 
 ## Documentation and examples
 

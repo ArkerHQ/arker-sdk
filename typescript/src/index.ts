@@ -182,6 +182,11 @@ const RUN_POLL_MAX_CONSECUTIVE_FAILURES = 10;
 // set is treated as non-terminal, so an unknown future state degrades to
 // "keep polling" rather than a false completion.
 const TERMINAL_RUN_STATES: ReadonlySet<string> = new Set(["completed", "failed", "cancelled"]);
+// Longer than the server's longest wait: its 300 s sync window, plus 60 s for a
+// VM that is being recovered. A shorter limit would drop a request just before
+// its answer.
+const REQUEST_TIMEOUT_MS = 360_000;
+const MAX_TIMER_MS = 2 ** 31 - 1;
 const ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 export type ComputeProvider = string;
 const DEFAULT_CONTROL_BASE_URL = "https://arker.ai/api";
@@ -211,7 +216,19 @@ export interface RetryOptions {
   jitterMs?: number;
 }
 
-export interface ArkerOptions {
+/** What every call made through a client or VM handle shares; see {@link Arker.withOptions}. */
+export interface CallOptions {
+  retry?: RetryOptions | false;
+  /** The longest a whole call may take: its requests, its retries, the waits
+   * between them, and the polling in `run()`. A call that takes longer throws an
+   * ArkerError with code `timeout`. Unset means no limit. */
+  callTimeoutMs?: number;
+  /** Cancels the calls in progress and refuses new ones. A cancelled call throws
+   * an ArkerError with code `cancelled` and the abort reason as its `cause`. */
+  signal?: AbortSignal;
+}
+
+export interface ArkerOptions extends Omit<CallOptions, "signal"> {
   apiKey?: string;
   /** Region combined with `provider` to build the compute endpoint. */
   region?: string;
@@ -225,13 +242,9 @@ export interface ArkerOptions {
    * and `/v1/filesystems`. Default `https://arker.ai/api`. */
   controlBaseUrl?: string;
   fetch?: FetchLike;
-  retry?: RetryOptions | false;
 }
 
-export type RegionDiscoveryOptions = Pick<
-  ArkerOptions,
-  "controlBaseUrl" | "fetch" | "retry"
->;
+export type RegionDiscoveryOptions = Pick<ArkerOptions, "controlBaseUrl" | "fetch"> & CallOptions;
 
 export interface VmPlacement {
   provider: ComputeProvider;
@@ -264,6 +277,7 @@ export async function discoverRegions(
     fetchImpl,
     opts.fetch === undefined,
     normalizeRetry(opts.retry),
+    new Call(checkedTimeout(opts.callTimeoutMs), opts.signal),
   );
 }
 
@@ -605,8 +619,8 @@ export class ArkerError extends Error {
   idempotencyKey?: string;
 
   constructor(code: string, message: string, status: number,
-    readonly body?: ErrorBody | SyncFileError, readonly raw?: unknown) {
-    super(`${code}: ${message}`);
+    readonly body?: ErrorBody | SyncFileError, readonly raw?: unknown, options?: ErrorOptions) {
+    super(`${code}: ${message}`, options);
     this.name = "ArkerError";
     this.code = code;
     this.status = status;
@@ -656,6 +670,10 @@ export class Arker {
   private readonly fetchImpl: FetchLike;
   private readonly http2: boolean;
   private readonly retry: RetryConfig;
+  private readonly callTimeoutMs?: number;
+  private readonly signal?: AbortSignal;
+  /** Set only on the copy that serves one call. */
+  private readonly activeCall?: Call;
 
   constructor(opts: ArkerOptions = {}) {
     const apiKey = opts.apiKey ?? env("ARKER_API_KEY");
@@ -684,8 +702,38 @@ export class Arker {
     // A custom fetch owns transport; otherwise prefer HTTP/2 multiplexing on Node.
     this.http2 = opts.fetch === undefined;
     this.retry = normalizeRetry(opts.retry);
+    this.callTimeoutMs = checkedTimeout(opts.callTimeoutMs);
 
     if (!this.fetchImpl) throw new Error("fetch is required in this runtime");
+  }
+
+  /**
+   * A copy of this client that applies `options` to every call made through it
+   * and through the VMs it returns. An option left out keeps its value.
+   *
+   *     const vm = await arker.withOptions({ callTimeoutMs: 60_000 }).fork({ source_vm_name: "base" });
+   */
+  withOptions(options: CallOptions): Arker {
+    return this.copy({
+      retry: options.retry === undefined ? this.retry : normalizeRetry(options.retry),
+      callTimeoutMs: checkedTimeout(options.callTimeoutMs) ?? this.callTimeoutMs,
+      signal: options.signal ?? this.signal,
+      activeCall: undefined,
+    });
+  }
+
+  private copy(fields: object): Arker {
+    return Object.assign(Object.create(Object.getPrototypeOf(this)), this, fields);
+  }
+
+  /** @internal The limits of the call this client serves, or of a new call. */
+  _call(): Call {
+    return this.activeCall ?? new Call(this.callTimeoutMs, this.signal);
+  }
+
+  /** @internal This client for one call that makes several requests, which share its limits. */
+  _forCall(): Arker {
+    return this.activeCall ? this : this.copy({ activeCall: this._call() });
   }
 
   get baseUrl(): string {
@@ -785,18 +833,23 @@ export class Arker {
       throw new ArkerError("bad_request", `fork: context is not a directory: ${contextRoot}`, 400);
     }
 
-    const vm = await this._fork(
+    const client = this._forCall();
+    const vm = await client._fork(
       { ...forkOptions, image: parsed.baseImage } as ForkRequest,
       this.baseUrl,
     );
     const queueingTimeout = forkOptions.queueing_timeout as number | undefined;
     try {
-      await applySteps(vm, parsed.steps, contextRoot, { queueingTimeout });
+      await client._call().run(() => applySteps(vm, parsed.steps, contextRoot, { queueingTimeout }));
     } catch (error) {
-      await deleteAfterFailedBuild(vm);
+      // What stopped the build must not stop the cleanup, nor the cleanup delay a stopped call.
+      const cleanup = deleteAfterFailedBuild(
+        vm.withOptions({ callTimeoutMs: Infinity, signal: new AbortController().signal }),
+      );
+      if (!client._call().ended) await cleanup;
       throw error;
     }
-    return vm;
+    return vm.withOptions({});
   }
 
   async listVms(opts: ListVmsOptions = {}): Promise<{ vms: VM[]; nextCursor: string | null }> {
@@ -903,9 +956,10 @@ export class Arker {
 
   /** Read then replace commitments. Serialize concurrent commitment edits. */
   async addPoolCommitment(poolId: string, commitment: PoolCommitment): Promise<Pool> {
-    const pool = await this.getPool(poolId);
+    const client = this._forCall();
+    const pool = await client.getPool(poolId);
     if (pool.type !== "managed") throw new Error(`${pool.type} pools do not support commitments`);
-    return this.updatePool(poolId, { commitments: [...pool.commitments, commitment] });
+    return client.updatePool(poolId, { commitments: [...pool.commitments, commitment] });
   }
 
   async listPoolWorkers(poolId: string): Promise<ListPoolWorkersResponse> {
@@ -962,6 +1016,7 @@ export class Arker {
       this.fetchImpl,
       this.http2,
       this.retry,
+      this._call(),
       options,
     );
   }
@@ -1062,6 +1117,20 @@ export class VM {
     Object.defineProperty(this, "_client", { enumerable: false });
   }
 
+  /** This VM with `options` applied to every call made through the returned handle; see {@link Arker.withOptions}. */
+  withOptions(options: CallOptions): VM {
+    return this.through(this._client.withOptions(options));
+  }
+
+  private through(client: Arker): VM {
+    return new VM(client, this.id, this.baseUrl, this as unknown as Vm);
+  }
+
+  /** This VM for one call that makes several requests, which share its limits. */
+  private forCall(): VM {
+    return this.through(this._client._forCall());
+  }
+
   /** Re-fetch this VM and return a fresh, fully-populated handle. */
   async refresh(): Promise<VM> {
     const data = await this._client._request<Vm>("GET", vmPath(this.id), undefined, this.baseUrl);
@@ -1106,12 +1175,13 @@ export class VM {
   async run(command: string, options: RunOptions = {}): Promise<RunResult> {
     rejectUnsupportedRunNetworkInputs(options);
     const { idempotencyKey, onOutput, policies, ...body } = options;
+    const vm = this.forCall();
     // A run's policies are set with update() first, and the command runs only
     // once they are applied.
-    if (policies != null) await this.update({ policies });
+    if (policies != null) await vm.update({ policies });
     const request: RunRequest = { ...body, command };
     return reportingKey(idempotencyKey, async () => {
-      const response = await this._client._request<unknown>(
+      const response = await vm._client._request<unknown>(
         "POST",
         `${vmPath(this.id)}/runs`,
         request,
@@ -1124,7 +1194,7 @@ export class VM {
       // and hand back the completed run so the synchronous call is transparent.
       // Explicit zero is a pure pass-through - return the ack immediately.
       if (result.type === "background" && options.time_to_background !== 0) {
-        return this._awaitRun(result.runId, options.timeout, onOutput);
+        return vm._awaitRun(result.runId, options.timeout, onOutput);
       }
       if (result.type === "completed" && (result.stdoutBytes.length || result.stderrBytes.length)) {
         onOutput?.({ stdout: result.stdoutBytes, stderr: result.stderrBytes });
@@ -1207,6 +1277,7 @@ export class VM {
     timeoutSecs?: number | null,
     onOutput?: RunOptions["onOutput"],
   ): Promise<CompletedRunResult> {
+    const call = this._client._call();
     const budgetMs = runPollBudgetMs(timeoutSecs);
     const stdoutCursor: RunOutputCursor = { emitted: new Uint8Array(0), replaced: false };
     const stderrCursor: RunOutputCursor = { emitted: new Uint8Array(0), replaced: false };
@@ -1215,11 +1286,19 @@ export class VM {
     // budgetMs without a non-null assertion.
     let consecutiveFailures = 0;
     for (let delay = 0; ; delay = delay ? Math.min(RUN_POLL_MAX_MS, Math.ceil(delay * RUN_POLL_BACKOFF)) : RUN_POLL_INITIAL_MS) {
-      await sleep(delay);
       let run: RunRecord;
       try {
+        await call.sleep(delay);
         run = await this.getRun(runId);
       } catch (error) {
+        if (call.ended) {
+          throw new ArkerError(
+            call.ended.code,
+            `stopped waiting for run ${runId}; it continues server-side - poll ` +
+              `getRun(${JSON.stringify(runId)}) to retrieve it`,
+            0, undefined, undefined, { cause: call.ended.cause },
+          );
+        }
         consecutiveFailures += 1;
         if (consecutiveFailures >= RUN_POLL_MAX_CONSECUTIVE_FAILURES) {
           const code = error instanceof ArkerError ? error.code : "unavailable";
@@ -1273,9 +1352,10 @@ export class VM {
   async sync(path: string): Promise<Uint8Array>;
   async sync(path: string, data: Uint8Array | string, options?: { isSecret?: boolean }): Promise<void>;
   async sync(path: string, data?: Uint8Array | string, options: { isSecret?: boolean } = {}): Promise<Uint8Array | void> {
-    if (data === undefined) return this.syncRead(path);
+    const vm = this.forCall();
+    if (data === undefined) return vm.syncRead(path);
     const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
-    await this.syncWriteInline(path, bytes, options.isSecret ?? false);
+    await vm.syncWriteInline(path, bytes, options.isSecret ?? false);
   }
 
   /**
@@ -1300,6 +1380,16 @@ export class VM {
     localDir: string,
     remoteDir: string,
     options: SyncDirOptions & { ignore?: (rel: string) => boolean } = {},
+  ): Promise<SyncDirResult> {
+    const vm = this.forCall();
+    // Hashing a large tree makes no request, so the limit has to cover it here.
+    return vm._client._call().run(() => vm.syncChanges(localDir, remoteDir, options));
+  }
+
+  private async syncChanges(
+    localDir: string,
+    remoteDir: string,
+    options: SyncDirOptions & { ignore?: (rel: string) => boolean },
   ): Promise<SyncDirResult> {
     const fs = await import("node:fs");
     const nodePath = await import("node:path");
@@ -1604,9 +1694,11 @@ export class VM {
       { repeatable: true },
     );
     if ("content" in response) return decodeBytes(response.content, response.encoding);
-    const signed = await this._client._fetch(response.presigned_url);
-    if (!signed.ok) throw new ArkerError("internal", `signed GET failed: ${signed.status}`, signed.status);
-    return new Uint8Array(await signed.arrayBuffer());
+    return this._client._call().run(async (signal) => {
+      const signed = await this._client._fetch(response.presigned_url, { signal });
+      if (!signed.ok) throw new ArkerError("internal", `signed GET failed: ${signed.status}`, signed.status);
+      return new Uint8Array(await signed.arrayBuffer());
+    });
   }
 
   private async syncWriteInline(path: string, data: Uint8Array, isSecret: boolean): Promise<void> {
@@ -1644,7 +1736,7 @@ export class VM {
       if (!error) return result;
       lastError = serverError(error, 200, true);
       if (!neverStarted(lastError) || attempt === attempts - 1) break;
-      await sleep(this._client._retryDelay(attempt));
+      await this._client._call().sleep(this._client._retryDelay(attempt));
     }
     throw lastError ?? new ArkerError("internal", "write failed", 200);
   }
@@ -1842,7 +1934,8 @@ export class VM {
 
   async connectPty(options: PtyConnectOptions = {}): Promise<PtyConnection> {
     if (this.pool_id) throw new Error("Pool VMs do not support interactive shells; use run instead.");
-    const sessionId = options.sessionId ?? sessionIdFrom(await this.createSession());
+    const vm = this.forCall();
+    const sessionId = options.sessionId ?? sessionIdFrom(await vm.createSession());
     const useTicket = options.useTicket ?? !isNodeRuntime();
     const params = {
       cols: options.cols,
@@ -1853,7 +1946,7 @@ export class VM {
     };
     let ticket: string | undefined;
     if (useTicket) {
-      const response = await this._client._request<PtyTicketResponse>(
+      const response = await vm._client._request<PtyTicketResponse>(
         "POST",
         `${vmPath(this.id)}/sessions/${pathSegment(sessionId)}/pty-ticket`,
         {},
@@ -2276,6 +2369,7 @@ async function requestJson<T>(
   fetchImpl: FetchLike,
   http2: boolean,
   retry: RetryConfig,
+  call: Call,
   { key, queueingSecs, repeatable = method === "GET" }: RequestOptions = {},
 ): Promise<T> {
   const headers = { ...requestHeaders };
@@ -2307,11 +2401,9 @@ async function requestJson<T>(
     let error: ArkerError;
     let sendAgain = repeatable;
     try {
-      const { status, ok, text } = await sendRequest(
-        url,
-        { method, headers, body: requestBody },
-        fetchImpl,
-        http2,
+      const { status, ok, text } = await call.run(
+        (signal) => sendRequest(url, { method, headers, body: requestBody, signal }, fetchImpl, http2),
+        REQUEST_TIMEOUT_MS,
       );
       const payload = parseJson(text);
       const refusal = extractError(payload, status);
@@ -2325,11 +2417,12 @@ async function requestJson<T>(
       sendAgain = isRetryable(error)
         && (repeatable || neverStarted(error) || (Boolean(key) && recoveryWork(error) === undefined));
     } catch (cause) {
+      if (call.ended) throw cause;
       error = unansweredError(method, url, repeatable, key, cause);
     }
     const delay = retryDelay(retry, attempt, error);
     if (!sendAgain || !canRetryAgain(retry, attempt, queueingDeadline, delay)) throw error;
-    await sleep(delay);
+    await call.sleep(delay);
   }
 }
 
@@ -2449,7 +2542,63 @@ async function reportingKey<T>(key: string | undefined, work: () => Promise<T>):
 
 function jitter(maxMs: number): number { return Math.floor(Math.random() * (maxMs + 1)); }
 
-async function sleep(ms: number): Promise<void> { await new Promise((resolve) => setTimeout(resolve, ms)); }
+function checkedTimeout(ms: number | undefined): number | undefined {
+  if (ms !== undefined && !(ms > 0)) throw new Error("callTimeoutMs must be greater than 0");
+  return ms;
+}
+
+/** Rejects with the signal's reason once it aborts. */
+function whenAborted(signal: AbortSignal): Promise<never> {
+  return new Promise((_, reject) => {
+    if (signal.aborted) reject(signal.reason);
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
+}
+
+/** The time limit and cancel signal of one call, which all its requests and waits share. */
+class Call {
+  /** Why the call stopped, once its limit passed or the caller cancelled it. */
+  ended?: ArkerError;
+  private readonly deadline: number;
+
+  constructor(private readonly timeoutMs = Infinity, private readonly cancel?: AbortSignal) {
+    this.deadline = Date.now() + timeoutMs;
+  }
+
+  /** Runs `step` for at most `limitMs`. Rejects at once when it has to stop, even if `step` ignores its signal. */
+  async run<T>(step: (signal: AbortSignal) => Promise<T>, limitMs = Infinity): Promise<T> {
+    const controller = new AbortController();
+    const left = this.deadline - Date.now();
+    const end = (code: string, why: string, cause?: unknown) => controller.abort(this.ended ??= new ArkerError(
+      code, `${why}; work it started may continue server-side`, 0, undefined, undefined, { cause },
+    ));
+    const onCancel = () => end("cancelled", "the caller cancelled the call", this.cancel?.reason);
+    const onTimeout = () => {
+      if (left <= limitMs) end("timeout", `the call took longer than its limit of ${this.timeoutMs} ms`);
+      else controller.abort(new Error(`no answer within ${limitMs / 1000} s`));
+    };
+    if (this.cancel?.aborted) onCancel();
+    else if (left <= 0) onTimeout();
+    controller.signal.throwIfAborted();
+
+    const wait = Math.min(left, limitMs);
+    const timer = wait < Infinity ? setTimeout(onTimeout, Math.min(wait, MAX_TIMER_MS)) : undefined;
+    this.cancel?.addEventListener("abort", onCancel);
+    try {
+      return await Promise.race([whenAborted(controller.signal), step(controller.signal)]);
+    } finally {
+      clearTimeout(timer);
+      this.cancel?.removeEventListener("abort", onCancel);
+    }
+  }
+
+  sleep(ms: number): Promise<void> {
+    return this.run((signal) => new Promise((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      signal.addEventListener("abort", () => clearTimeout(timer));
+    }));
+  }
+}
 
 function objectPayload(value: unknown, context: string): JsonObject {
   if (!isObject(value)) throw new ArkerError("internal", `${context} must be an object`, 200);
@@ -2614,6 +2763,13 @@ function bufferConstructor(): BufferConstructorLike | undefined {
 
 // ── Transport ───────────────────────────────────────────────────────
 
+interface TransportRequest {
+  method: string;
+  headers: Record<string, string>;
+  body?: string;
+  signal: AbortSignal;
+}
+
 interface TransportResponse {
   status: number;
   ok: boolean;
@@ -2636,10 +2792,6 @@ function loadHttp2(): Promise<Http2Module | null> {
   })());
 }
 
-// Longer than the server's longest wait: its 300 s sync window, plus 60 s for a
-// VM that is being recovered. A shorter limit would drop a request just before
-// its answer.
-const HTTP2_REQUEST_TIMEOUT_MS = 360_000;
 const BUN_RUNTIME = Boolean((globalThis as unknown as {
   process?: { versions?: { bun?: string } };
 }).process?.versions?.bun);
@@ -2661,8 +2813,9 @@ const HTTP2_WRITE_BYTES = 16 * 1024;
 // server's SETTINGS arrive. Cleartext, or a TLS server that ignores ALPN, has no
 // such proof, so it waits for SETTINGS.
 class Http2Connection {
-  readonly ready: Promise<void>;
-  private streams = 0;
+  /** Whether the origin speaks HTTP/2. */
+  private readonly negotiated: Promise<boolean>;
+  private requests = 0;
   private readonly session: Http2Session;
 
   constructor(http2: Http2Module, origin: string) {
@@ -2674,38 +2827,32 @@ class Http2Connection {
     if (!BUN_RUNTIME) {
       this.session.once("connect", () => this.session.setLocalWindowSize(HTTP2_RECEIVE_WINDOW_BYTES));
     }
-    this.ready = new Promise<void>((resolve, reject) => {
-      const cleanup = () => {
-        clearTimeout(timeout);
-        this.session.off("connect", onConnect);
-        this.session.off("remoteSettings", onReady);
-        this.session.off("error", onError);
-        this.session.off("close", onClose);
-      };
-      const onReady = () => { cleanup(); resolve(); };
-      const onConnect = () => { if (this.session.alpnProtocol === "h2") onReady(); };
-      const onError = (error: Error) => { cleanup(); this.session.destroy(); reject(error); };
-      const onClose = () => onError(new Error("HTTP/2 connection closed before protocol negotiation"));
-      const timeout = setTimeout(() => {
-        onError(new Error("HTTP/2 protocol negotiation timed out"));
-      }, HTTP2_REQUEST_TIMEOUT_MS);
-      timeout.unref();
-      this.session.once("connect", onConnect);
-      this.session.once("remoteSettings", onReady);
-      this.session.once("error", onError);
-      this.session.once("close", onClose);
-    }).finally(() => this.session.unref());
+    this.negotiated = new Promise((resolve) => {
+      this.session.once("connect", () => { if (this.session.alpnProtocol === "h2") resolve(true); });
+      this.session.once("remoteSettings", () => resolve(true));
+      this.session.once("error", () => resolve(false));
+      this.session.once("close", () => resolve(false));
+    });
   }
 
-  get closed(): boolean {
-    return this.session.closed || this.session.destroyed;
+  get usable(): boolean {
+    return !this.session.closed && !this.session.destroyed;
   }
 
-  request(method: string, path: string, headers: Record<string, string>, body?: string): Promise<TransportResponse> {
+  /** The answer, or undefined when the origin does not speak HTTP/2, so nothing was sent. */
+  async request(path: string, init: TransportRequest): Promise<TransportResponse | undefined> {
     // Ref the socket only while requests are in flight, so a pending request keeps
     // the process alive but an idle connection still lets it exit.
-    if (this.streams === 0) this.session.ref();
-    this.streams++;
+    if (this.requests++ === 0) this.session.ref();
+    try {
+      const negotiated = await Promise.race([whenAborted(init.signal), this.negotiated]);
+      return negotiated ? await this.exchange(path, init) : undefined;
+    } finally {
+      if (--this.requests === 0) this.session.unref();
+    }
+  }
+
+  private exchange(path: string, { method, headers, body, signal }: TransportRequest): Promise<TransportResponse> {
     const bytes = Buffer.from(body ?? "");
     return new Promise<TransportResponse>((resolve, reject) => {
       const stream = this.session.request({
@@ -2714,31 +2861,16 @@ class Http2Connection {
         ":method": method,
         ":path": path,
       });
+      signal.addEventListener("abort", () => stream.destroy(signal.reason));
       let status = 0;
       let length: number | undefined;
       const chunks: Uint8Array[] = [];
-      let timeout: ReturnType<typeof setTimeout> | undefined;
-      if (BUN_RUNTIME) {
-        // Bun attaches stream timeouts to the shared session socket.
-        timeout = setTimeout(
-          () => stream.destroy(new Error("HTTP/2 request timed out")),
-          HTTP2_REQUEST_TIMEOUT_MS,
-        );
-        timeout.unref();
-      } else {
-        stream.setTimeout(HTTP2_REQUEST_TIMEOUT_MS, () => stream.destroy(new Error("HTTP/2 request timed out")));
-      }
       stream.on("response", (responseHeaders) => {
-        timeout?.refresh();
         status = Number(responseHeaders[":status"]) || 0;
         if (responseHeaders["content-length"] !== undefined) length = Number(responseHeaders["content-length"]);
       });
-      stream.on("data", (chunk: Uint8Array) => {
-        timeout?.refresh();
-        chunks.push(chunk);
-      });
+      stream.on("data", (chunk: Uint8Array) => chunks.push(chunk));
       stream.on("end", () => {
-        if (timeout) clearTimeout(timeout);
         const received = Buffer.concat(chunks);
         // A reset stream also ends, with whatever part of the body had arrived.
         const complete = length === undefined ? !stream.rstCode : received.length === length;
@@ -2748,10 +2880,7 @@ class Http2Connection {
         }
         resolve({ status, ok: status >= 200 && status < 300, text: received.toString("utf8") });
       });
-      stream.on("error", (error) => {
-        if (timeout) clearTimeout(timeout);
-        reject(error);
-      });
+      stream.on("error", reject);
       let sent = 0;
       const send = () => {
         while (bytes.length - sent > HTTP2_WRITE_BYTES) {
@@ -2763,51 +2892,33 @@ class Http2Connection {
         stream.end(bytes.length === 0 ? undefined : bytes.subarray(sent));
       };
       send();
-    }).finally(() => {
-      if (--this.streams === 0) this.session.unref();
     });
   }
 }
 
-const http2Connections = new Map<string, Http2Connection | null>();
+const http2Connections = new Map<string, Http2Connection | null>(); // null => origin known not to speak HTTP/2
 
 async function sendRequest(
   url: string,
-  init: { method: string; headers: Record<string, string>; body?: string },
+  init: TransportRequest,
   fetchImpl: FetchLike,
   http2Enabled: boolean,
 ): Promise<TransportResponse> {
-  let failedNegotiation: Http2Connection | undefined;
-  let origin: string | undefined;
-  if (http2Enabled) {
-    const http2 = await loadHttp2();
-    if (http2) {
-      const parsed = new URL(url);
-      origin = parsed.origin;
-      const { pathname, search } = parsed;
-      const cached = http2Connections.get(origin); // null => origin known not to speak HTTP/2
-      if (cached !== null) {
-        let connection = cached;
-        if (!connection || connection.closed) {
-          connection = new Http2Connection(http2, origin);
-          http2Connections.set(origin, connection);
-        }
-        try {
-          await connection.ready;
-        } catch {
-          // No request stream exists yet, so switching transport cannot replay
-          // an operation. Do not cache HTTP/1 until it returns a response.
-          failedNegotiation = connection;
-        }
-        if (!failedNegotiation) {
-          return connection.request(init.method, `${pathname}${search}`, init.headers, init.body);
-        }
-      }
+  const http2 = http2Enabled ? await loadHttp2() : null;
+  const target = http2 ? new URL(url) : undefined;
+  let connection = target && http2Connections.get(target.origin);
+  if (http2 && target && connection !== null) {
+    if (!connection?.usable) {
+      connection = new Http2Connection(http2, target.origin);
+      http2Connections.set(target.origin, connection);
     }
+    const answer = await connection.request(`${target.pathname}${target.search}`, init);
+    if (answer) return answer;
   }
-  const response = await fetchImpl(url, init as RequestInit);
-  if (origin && failedNegotiation && http2Connections.get(origin) === failedNegotiation) {
-    http2Connections.set(origin, null);
+  const response = await fetchImpl(url, init);
+  // Do not cache HTTP/1 until it returns a response.
+  if (target && connection && http2Connections.get(target.origin) === connection) {
+    http2Connections.set(target.origin, null);
   }
   return { status: response.status, ok: response.ok, text: await response.text() };
 }
