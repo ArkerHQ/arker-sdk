@@ -201,8 +201,9 @@ func (c *Client) ListVMs(ctx context.Context, opts ListVMsOptions) (*VMList, err
 // first error.
 func (c *Client) AllVMs(ctx context.Context, opts ListVMsOptions) iter.Seq2[*VM, error] {
 	return pages(opts.Cursor, func(cursor string) ([]*VM, string, error) {
-		opts.Cursor = cursor
-		page, err := c.ListVMs(ctx, opts)
+		next := opts
+		next.Cursor = cursor
+		page, err := c.ListVMs(ctx, next)
 		if err != nil {
 			return nil, "", err
 		}
