@@ -141,20 +141,14 @@ type ForkRequest struct {
 	// client-side. Go does not implement that build yet; see Client.Fork.
 	Dockerfile string `json:"-"`
 
-	// IdempotencyKey is used verbatim. The only form that survives across
-	// processes, so it is what makes YOUR retry after an UnknownOutcomeError
-	// converge instead of building a second machine. Wins over Idempotency.
-	//
-	// Idempotency generates a key for this call instead. Bound once, before the
-	// retry loop, so every attempt of a single fork presents the same one --
-	// which is what makes the SDK's OWN retry safe, since a 502/504 is a
-	// *response* and is retried even on a mutation.
-	//
-	// Neither set is the default: the fork sends no key and is never
-	// deduplicated, matching the API. Both are headers, never body fields --
-	// unknown body fields are rejected.
+	// IdempotencyKey names this fork: forking again with the same key returns
+	// the same VM. Fork generates one when it is empty and reports it on the
+	// error of a failed call. Set your own when the retry may come from another
+	// process. It is a header, never a body field -- unknown body fields are
+	// rejected.
 	IdempotencyKey string `json:"-"`
-	Idempotency    bool   `json:"-"`
+	// Deprecated: every fork carries a key.
+	Idempotency bool `json:"-"`
 }
 
 // VMInfo is a virtual machine as the API reports it, mirroring the contract Vm.
@@ -236,41 +230,37 @@ func (c *Client) vmBaseURL(info *VMInfo, reachedThrough string) string {
 
 // Fork creates a VM from a source.
 //
-// Idempotency is opt-in: see ForkRequest.IdempotencyKey and .Idempotency. A
-// fork with neither sends no key and is never deduplicated, which is the API's
-// own behaviour.
+// A call that gets no answer is sent again with the same idempotency key, so it
+// makes one VM. Calling Fork again makes another, unless you pass the key the
+// error carries: see ForkRequest.IdempotencyKey.
 func (c *Client) Fork(ctx context.Context, req ForkRequest) (*VM, error) {
 	if strings.TrimSpace(req.Dockerfile) != "" {
 		return nil, errors.New("arker: Dockerfile forks are not implemented in the Go SDK; fork the base image and apply steps with VM.Run, or use the Python or TypeScript SDK")
 	}
-	key := forkIdempotencyKey(req)
+	key := strings.TrimSpace(req.IdempotencyKey)
+	if key == "" {
+		key = newIdempotencyKey("sdk-fork-")
+	}
 	base, err := c.BaseURL()
 	if err != nil {
 		return nil, err
 	}
 	var info VMInfo
-	if _, err := c.do(ctx, call{
-		method: http.MethodPost, path: "/v1/fork", base: base, body: req, key: key, out: &info,
-	}); err != nil {
+	_, err = c.do(ctx, call{
+		method: http.MethodPost, path: "/v1/fork", base: base, body: req, key: key, out: &info, repeatable: true,
+	})
+	if err == nil && strings.TrimSpace(info.VMID) == "" {
+		err = errors.New("arker: fork returned no vm_id")
+	}
+	if err != nil {
+		var apiErr *Error
+		if !errors.As(err, &apiErr) {
+			// The VM may exist, whatever ended the call: report the key that finds it.
+			err = &UnknownOutcomeError{http.MethodPost, "/v1/fork", key, err}
+		}
 		return nil, err
 	}
-	if strings.TrimSpace(info.VMID) == "" {
-		return nil, errors.New("arker: fork returned no vm_id")
-	}
 	return c.newVM(&info, base), nil
-}
-
-// forkIdempotencyKey resolves the header for one fork, or "" to send none.
-// An explicit key wins over the flag: it is the more specific instruction, and
-// the only one the caller can act on later.
-func forkIdempotencyKey(req ForkRequest) string {
-	if key := strings.TrimSpace(req.IdempotencyKey); key != "" {
-		return key
-	}
-	if req.Idempotency {
-		return newIdempotencyKey("sdk-fork-")
-	}
-	return ""
 }
 
 // GetVM fetches one VM. found is false on 404.

@@ -26,9 +26,12 @@ const (
 	// ArkerOrgID selects an Arker-owned public source in a ForkRequest.
 	ArkerOrgID = "ArkerHQ"
 
-	// Must exceed the server's sync window or the request is abandoned exactly
-	// as the background ack arrives, and Run never gets to poll.
-	defaultTimeout    = 300 * time.Second
+	// maxSyncWindow is the longest a run can hold its request open once the VM
+	// has it. The request must outlive that and the wait for a VM that is being
+	// recovered, or it is abandoned just as the background ack arrives, and Run
+	// never gets to poll.
+	maxSyncWindow     = 300 * time.Second
+	defaultTimeout    = maxSyncWindow + time.Minute
 	defaultAttempts   = 4 // TOTAL wire attempts, not four on top of the first
 	defaultBaseDelay  = 200 * time.Millisecond
 	defaultMaxDelay   = 2 * time.Second
@@ -42,16 +45,6 @@ const (
 // unknown future state degrades to "keep polling" rather than a false
 // completion. "pending" is a run queued behind an earlier one on its session.
 var terminalRunStates = map[string]bool{"completed": true, "failed": true, "cancelled": true}
-
-// Codes the service marks retryable by name when it omits the `retryable` flag.
-var retryableCodes = map[string]bool{
-	"unavailable": true, "bad_gateway": true, "stale_route": true, "capacity_unavailable": true,
-}
-
-// 429 and 503 are refusals -- the origin did no work. 502 and 504 are gateway
-// errors where it may already have acted, and are only safe to retry because
-// Fork carries an Idempotency-Key.
-var retryableStatus = map[int]bool{429: true, 502: true, 503: true, 504: true}
 
 // PlainPTYEnv makes a PTY emit plain text. The usual consumer of a PTY here is
 // a program, and stripping escape sequences after the fact is lossy: "\x1b[2K"
