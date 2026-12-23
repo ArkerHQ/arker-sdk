@@ -6,3 +6,4 @@ files:
     destinationFilename: generated.go
 typeMappings:
   integer: int64
+  number: float64

@@ -155,5 +155,3 @@ func capture(t *testing.T, call func(context.Context, *arker.Client) error) []se
 	_ = call(context.Background(), client)
 	return requests
 }
-
-func ptr[T any](v T) *T { return &v }
