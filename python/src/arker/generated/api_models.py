@@ -2579,6 +2579,7 @@ class Event:
     requested_at: str
     started_at: str | None
     ended_at: str | None
+    updated_at: str
     duration_ms: int | None
     actor: EventActor | None
     region: str | None
