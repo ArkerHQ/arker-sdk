@@ -243,15 +243,15 @@ function transfer(name: string, arg: string, lexer: Lexer): Step {
   let files: [string, string][] = [];
   if (!args) {
     const heredocs = new Map(lexer.heredocs(rest, name).map((doc) => [doc.word, doc]));
-    const words = rest.match(/\S+/g) ?? [];
-    if (heredocs.has(words.at(-1)!)) {
-      throw new DockerfileError(`${name} requires a destination after its heredoc, got: ${arg}`);
+    const words: string[] = rest.match(/\S+/g) ?? [];
+    if (![...heredocs.keys()].every((word) => words.includes(word) && word !== words.at(-1))) {
+      throw new DockerfileError(`${name} takes a heredoc with no space in it, then a destination, got: ${arg}`);
     }
     args = words.filter((word) => !heredocs.has(word)).map((word) => lexer.unquote(word, name));
     files = words.filter((word) => heredocs.has(word)).map((word) => file(heredocs.get(word)!, name));
   }
   if (name === "ADD" && !(files.length && args.length === 1)) {
-    if (args.length !== 2 || !/^https?:\/\//.test(args[0]!)) {
+    if (files.length || args.length !== 2 || !/^https?:\/\//.test(args[0]!)) {
       throw new DockerfileError(
         `ADD ${arg} is not supported: only \`ADD <url> <dest>\` is, with a single URL source. Use COPY ` +
           "for local files; ADD would extract a local archive, which is not implemented",

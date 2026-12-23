@@ -226,6 +226,15 @@
       ]
     },
     {
+      "name": "heredocs keep Windows line ends, as Docker does",
+      "dockerfile": "FROM ubuntu:24.04\r\nRUN <<EOF\r\necho hi\r\nEOF\r\nCOPY <<EOF /f\r\nhi\r\nEOF\r\n",
+      "image": "ubuntu:24.04",
+      "steps": [
+        { "instruction": "RUN", "args": ["echo hi\r\n"] },
+        { "instruction": "COPY", "args": ["/f"], "files": [["EOF", "hi\r\n"]] }
+      ]
+    },
+    {
       "name": "a RUN heredoc under SHELL",
       "dockerfile": "FROM ubuntu:24.04\nSHELL [\"/bin/bash\", \"-c\"]\nRUN <<EOF\necho hi\nEOF\n",
       "image": "ubuntu:24.04",
@@ -316,6 +325,8 @@
     { "name": "RUN with no command, where the file ends", "dockerfile": "FROM ubuntu:24.04\nRUN", "error": "RUN requires" },
     { "name": "a heredoc that does not end", "dockerfile": "FROM ubuntu:24.04\nRUN <<EOF\necho hi\n EOF\n", "error": "no `EOF` line" },
     { "name": "a COPY heredoc with no destination", "dockerfile": "FROM ubuntu:24.04\nCOPY a.txt <<EOF\nhi\nEOF\n", "error": "a destination" },
+    { "name": "a COPY heredoc with a space", "dockerfile": "FROM ubuntu:24.04\nCOPY << EOF /f\nhi\nEOF\n", "error": "a destination" },
+    { "name": "ADD of a URL and a heredoc", "dockerfile": "FROM ubuntu:24.04\nADD https://example.com/a <<EOF /d/\nhi\nEOF\n", "error": "URL source" },
     { "name": "a COPY heredoc with a substitution Docker does not have", "dockerfile": "FROM ubuntu:24.04\nCOPY <<EOF /f\n${X^^}\nEOF\n", "error": "not parseable" },
     { "name": "COPY with no destination", "dockerfile": "FROM ubuntu:24.04\nCOPY onlyone\n", "error": "COPY" },
     { "name": "ADD with a local source", "dockerfile": "FROM ubuntu:24.04\nADD app.tar /app\n", "error": "URL source" },

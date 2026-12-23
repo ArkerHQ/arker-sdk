@@ -149,15 +149,16 @@ func (s *Step) readTransfer(lex *lexer, arg string) error {
 		if err != nil {
 			return err
 		}
+		words := strings.Fields(rest)
 		heredocs := map[string]heredoc{}
 		for _, doc := range found {
+			if !slices.Contains(words, doc.word) || doc.word == words[len(words)-1] {
+				return fmt.Errorf("takes a heredoc with no space in it, then a destination, got: %s", arg)
+			}
 			heredocs[doc.word] = doc
 		}
-		words := strings.Fields(rest)
-		for i, word := range words {
-			if doc, ok := heredocs[word]; ok && i == len(words)-1 {
-				return fmt.Errorf("requires a destination after its heredoc, got: %s", arg)
-			} else if ok {
+		for _, word := range words {
+			if doc, ok := heredocs[word]; ok {
 				var file [2]string
 				file, err = doc.file()
 				s.Files = append(s.Files, file)
@@ -175,7 +176,7 @@ func (s *Step) readTransfer(lex *lexer, arg string) error {
 		if s.Checksum = sum; given && !checksum.MatchString(sum) {
 			return fmt.Errorf("--checksum must be <algorithm>:<hex> with sha256, sha384 or sha512, got `%s`", sum)
 		}
-		if len(s.Args) != 2 || !strings.HasPrefix(s.Args[0], "http://") && !strings.HasPrefix(s.Args[0], "https://") {
+		if s.Files != nil || len(s.Args) != 2 || !strings.HasPrefix(s.Args[0], "http://") && !strings.HasPrefix(s.Args[0], "https://") {
 			return fmt.Errorf("%s is not supported: only `ADD <url> <dest>` is, with a single URL source. Use COPY "+
 				"for local files; ADD would extract a local archive, which is not implemented", arg)
 		}

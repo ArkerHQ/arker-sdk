@@ -243,12 +243,12 @@ def _transfer(name: str, arg: str, lexer: _Lexer) -> Step:
     if args is None:
         heredocs = {doc.word: doc for doc in lexer.heredocs(rest, name)}
         words = rest.split()
-        if words and words[-1] in heredocs:
-            raise DockerfileError(f"{name} requires a destination after its heredoc, got: {arg}")
+        if not set(heredocs) <= set(words) - set(words[-1:]):
+            raise DockerfileError(f"{name} takes a heredoc with no space in it, then a destination, got: {arg}")
         args = [lexer.unquote(word, name) for word in words if word not in heredocs]
         files = [_file(heredocs[word], name) for word in words if word in heredocs]
     if name == "ADD" and not (files and len(args) == 1):
-        if len(args) != 2 or not args[0].startswith(("http://", "https://")):
+        if files or len(args) != 2 or not args[0].startswith(("http://", "https://")):
             raise DockerfileError(
                 f"ADD {arg} is not supported: only `ADD <url> <dest>` is, with a single URL source. Use COPY "
                 "for local files; ADD would extract a local archive, which is not implemented"
