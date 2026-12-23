@@ -32,7 +32,8 @@ export type BuildTarget = {
 
 /** The shell word for an `ENV` or `ARG` value, where `$$` is a literal dollar. */
 function envValue(value: string): string {
-  return value.includes("$") ? `"${value.replace(/\$\$|[\\"`]/g, (match) => `\\${match[0]}`)}"` : shellQuote(value);
+  if (!value.includes("$")) return shellQuote(value);
+  return `"${value.replace(/\$\$|[\\"`]/g, (text) => `\\${text.charAt(0)}`)}"`; // `$$` becomes `\$`
 }
 
 /** What a COPY source names, relative to the context root, and the file or directory each one leads to. */
