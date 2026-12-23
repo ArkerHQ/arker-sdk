@@ -13,8 +13,9 @@ import {
   type PtyWebSocketFactory,
 } from "../src/index.js";
 import { runPollBudgetMs } from "../src/internal/run-poll.js";
-import { parseDockerfile, DockerfileError } from "../src/buildSpec.js";
+import { parseDockerfile, DockerfileError, type Step } from "../src/buildSpec.js";
 import { applySteps, BuildError, type BuildTarget } from "../src/build.js";
+import { loadDockerignore } from "../src/dockerignore.js";
 import { isExpectedSurfaceStub } from "./helpers/surface-errors.js";
 
 type FetchCall = {
@@ -2493,470 +2494,124 @@ await testAPollBlipDoesNotEndAnUnboundedWait();
 await testTimeToBackgroundZeroReturnsTheAckWithoutPolling();
 
 // ── Dockerfile builds ────────────────────────────────────────────────────
-//
-// The build runs from the CLIENT, not the server, and COPY is why: its sources
-// are files on this machine, which no server-side build could reach without
-// being handed a build context first. These cover the part that is ours:
-// parsing, ordering, shell state, and how COPY resolves against the context.
 
 class FakeBuildVM implements BuildTarget {
-  readonly calls: { kind: string; a: string; b?: string }[] = [];
-  readonly ignores: ((rel: string) => boolean)[] = [];
-  readonly runOptions: (Record<string, unknown> | undefined)[] = [];
-  constructor(private readonly exitCodes: Record<string, number> = {}) {}
-  async run(command: string, options?: Record<string, unknown>): Promise<unknown> {
-    this.calls.push({ kind: "run", a: command });
-    this.runOptions.push(options);
-    let code = 0;
-    for (const [needle, value] of Object.entries(this.exitCodes)) {
-      if (command.includes(needle)) code = value;
-    }
-    return { exit_code: code, stdout: "", stderr: "" };
+  readonly calls: string[][] = [];
+  constructor(private readonly exitCodes: Record<string, number | null> = {}) {}
+  async run(command: string): Promise<unknown> {
+    this.calls.push(["run", command]);
+    return { exitCode: command in this.exitCodes ? this.exitCodes[command] : 0, stdout: "", stderr: "no space" };
   }
   async sync(path: string, data: Uint8Array | string): Promise<void> {
-    this.calls.push({ kind: "sync", a: path, b: String(data.length) });
+    this.calls.push(["write", path, Buffer.from(data).toString()]);
   }
   async syncDir(localDir: string, remoteDir: string, options?: Record<string, unknown>): Promise<unknown> {
-    this.calls.push({ kind: "syncDir", a: nodePath.basename(localDir), b: remoteDir });
-    this.ignores.push((options?.ignore as ((rel: string) => boolean)) ?? (() => false));
+    const ignore = options?.ignore as (rel: string) => boolean;
+    const files = (fs.readdirSync(localDir, { recursive: true }) as string[])
+      .filter((file) => fs.statSync(nodePath.join(localDir, file)).isFile() && !ignore(file));
+    this.calls.push(["sync", remoteDir, ...files.sort()]);
     return undefined;
   }
-  get commands(): string[] {
-    return this.calls.filter((c) => c.kind === "run").map((c) => c.a);
-  }
 }
 
-function makeBuildContext(): string {
+type DockerfileCases = {
+  dockerfiles: { name: string; dockerfile: string; image?: string; steps?: Step[]; error?: string }[];
+  dockerignores: { name: string; dockerignore: string; ignored: string[]; kept: string[] }[];
+  builds: {
+    name: string;
+    dockerfile: string;
+    files?: Record<string, string>;
+    downloads?: Record<string, string>;
+    calls: string[][];
+    error?: string;
+  }[];
+};
+
+async function withBuildContext(
+  files: Record<string, string>,
+  body: (dir: string) => Promise<void>,
+): Promise<void> {
   const dir = fs.mkdtempSync(nodePath.join(os.tmpdir(), "arker-build-"));
-  fs.writeFileSync(nodePath.join(dir, "app.js"), "console.log(1)\n");
-  fs.writeFileSync(nodePath.join(dir, "package.json"), "{}\n");
-  fs.writeFileSync(nodePath.join(dir, "package-lock.json"), "{}\n");
-  fs.writeFileSync(nodePath.join(dir, "ignored.txt"), "no\n");
-  fs.mkdirSync(nodePath.join(dir, "src"));
-  fs.writeFileSync(nodePath.join(dir, "src", "index.js"), "//\n");
-  return dir;
+  try {
+    for (const [name, content] of Object.entries(files)) {
+      fs.mkdirSync(nodePath.dirname(nodePath.join(dir, name)), { recursive: true });
+      fs.writeFileSync(nodePath.join(dir, name), content, { mode: content.startsWith("#!") ? 0o755 : 0o644 });
+    }
+    await body(dir);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
-async function buildAgainst(text: string, contextRoot: string): Promise<FakeBuildVM> {
-  const vm = new FakeBuildVM();
-  await applySteps(vm, parseDockerfile(text).steps, contextRoot);
-  return vm;
-}
+async function testDockerfileCasesSharedByEverySdk(): Promise<void> {
+  const cases = JSON.parse(
+    fs.readFileSync(new URL("../../tests/dockerfile-cases.json", import.meta.url), "utf8"),
+  ) as DockerfileCases;
 
-function testDockerfileParsingBasics(): void {
-  const parsed = parseDockerfile(
-    "# comment\nFROM ubuntu:24.04\nRUN apt-get update \\\n  && echo done\nENV A=1 B=2\n",
-  );
-  assert.equal(parsed.baseImage, "ubuntu:24.04");
-  assert.equal(parsed.steps.length, 2, JSON.stringify(parsed.steps));
-  // Comment dropped and the continuation joined, both by the parser library.
-  assert.equal(parsed.steps[0]!.kind, "run");
-  assert.ok((parsed.steps[0] as { command: string }).command.includes("&& echo done"));
-  assert.deepEqual(
-    (parsed.steps[1] as { pairs: [string, string][] }).pairs,
-    [["A", "1"], ["B", "2"]],
-  );
-}
-
-// Docker's SHELL replaces the interpreter for the SHELL FORM of RUN. Its usual
-// real-world use is ["/bin/bash", "-o", "pipefail", "-c"]: plain sh reports only
-// the last exit code in a pipeline, so a failed download in `curl bad | tar xz`
-// looks green. Kept in step with the Python SDK, which parses the same files.
-function testDockerfileShell(): void {
-  const applied = parseDockerfile(
-    'FROM ubuntu:24.04\nSHELL ["/bin/bash", "-o", "pipefail", "-c"]\nRUN curl -f url | tar xz\n',
-  );
-  assert.deepEqual(
-    applied.steps.map((step) => (step as { command: string }).command),
-    ["/bin/bash -o pipefail -c 'curl -f url | tar xz'"],
-  );
-
-  // Applies forward only, and the last SHELL wins.
-  const ordered = parseDockerfile(
-    'FROM a\nRUN echo early\nSHELL ["/bin/bash", "-c"]\nSHELL ["/bin/zsh", "-c"]\nRUN echo late\n',
-  );
-  assert.deepEqual(
-    ordered.steps.map((step) => (step as { command: string }).command),
-    ["echo early", "/bin/zsh -c 'echo late'"],
-  );
-
-  // Exec form does not go through an interpreter, so SHELL cannot apply.
-  const execForm = parseDockerfile('FROM a\nSHELL ["/bin/bash", "-c"]\nRUN ["echo", "hi"]\n');
-  assert.deepEqual(
-    execForm.steps.map((step) => (step as { command: string }).command),
-    ["echo hi"],
-  );
-
-  // Docker rewrites the shell form of CMD and ENTRYPOINT too, not just RUN.
-  const entry = parseDockerfile(
-    'FROM a\nSHELL ["/bin/bash", "-c"]\nENTRYPOINT echo hi\nCMD echo bye\n',
-  );
-  assert.deepEqual(
-    entry.steps.map((step) => (step as { value: string }).value),
-    ["/bin/bash -c 'echo hi'", "/bin/bash -c 'echo bye'"],
-  );
-
-  // ...and leaves their exec form alone, as for RUN.
-  const entryExec = parseDockerfile(
-    'FROM a\nSHELL ["/bin/bash", "-c"]\nENTRYPOINT ["echo", "hi"]\nCMD ["echo", "bye"]\n',
-  );
-  assert.deepEqual(
-    entryExec.steps.map((step) => (step as { value: string }).value),
-    ["echo hi", "echo bye"],
-  );
-
-  // Instructions that become driver-generated export/cd never take it.
-  const other = parseDockerfile('FROM a\nSHELL ["/bin/bash", "-c"]\nENV A=b\nWORKDIR /app\n');
-  assert.deepEqual(other.steps, [
-    { kind: "env", pairs: [["A", "b"]] },
-    { kind: "workdir", path: "/app" },
-  ]);
-
-  // Byte-identical to the Python SDK, which asserts this same string. The two
-  // parsers read the same Dockerfiles, so their quoting must not diverge.
-  const quoted = parseDockerfile('FROM a\nSHELL ["/bin/bash", "-c"]\nRUN echo \'hi\'\n');
-  assert.deepEqual(
-    quoted.steps.map((step) => (step as { command: string }).command),
-    [`/bin/bash -c 'echo '"'"'hi'"'"''`],
-  );
-
-  for (const [text, needle] of [
-    ['FROM a\nSHELL /bin/bash -c\n', "exec form"],
-    ['FROM a\nSHELL []\n', "at least one"],
-  ] as [string, string][]) {
+  for (const { name, dockerfile, image, steps, error } of cases.dockerfiles) {
+    if (error === undefined) {
+      assert.deepEqual(parseDockerfile(dockerfile), { baseImage: image, steps }, name);
+      continue;
+    }
     assert.throws(
-      () => parseDockerfile(text),
-      (error: unknown) => error instanceof DockerfileError && error.message.includes(needle),
-      `expected ${needle} named for: ${text}`,
+      () => parseDockerfile(dockerfile),
+      (thrown: unknown) => thrown instanceof DockerfileError && thrown.message.includes(error),
+      name,
     );
   }
-}
 
-function testDockerfileRefusalsAreNamed(): void {
-  const cases: [string, string][] = [
-    ["RUN echo hi\n", "FROM"],
-    ["FROM a AS x\nFROM b\n", "multi-stage"],
-    ["FROM a\nCOPY --from=x /a /a\n", "--from"],
-    ["ARG B=a\nFROM ${B}\n", "ARG"],
-    ["FROM a\nVOLUME /data\n", "VOLUME"],
-    ["FROM a\nADD ./local /d\n", "ADD"],
-  ];
-  for (const [text, needle] of cases) {
-    assert.throws(
-      () => parseDockerfile(text),
-      (error: unknown) => error instanceof DockerfileError && error.message.includes(needle),
-      `expected ${needle} named for: ${text}`,
-    );
+  for (const { name, dockerignore, ignored, kept } of cases.dockerignores) {
+    await withBuildContext({ ".dockerignore": dockerignore }, async (dir) => {
+      assert.deepEqual([...ignored, ...kept].filter(loadDockerignore(dir)), ignored, name);
+    });
   }
-}
 
-async function testBuildAppliesShellStateInOrder(): Promise<void> {
-  const dir = makeBuildContext();
-  try {
-    const vm = await buildAgainst('FROM x\nWORKDIR /app\nENV G="hello world"\nRUN pwd\n', dir);
-    // WORKDIR is created before it is entered: Docker makes a missing one, and
-    // a bare `cd` would fail on a fresh image.
-    assert.equal(vm.commands[0], "mkdir -p /app && cd /app");
-    // Quoted only where needed, so a value with a space survives intact.
-    assert.equal(vm.commands[1], "export G='hello world'");
-    assert.equal(vm.commands[2], "pwd");
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-async function testUserWrapsOnlyLaterRuns(): Promise<void> {
-  const dir = makeBuildContext();
-  try {
-    const vm = await buildAgainst("FROM x\nRUN first\nUSER app\nRUN second\n", dir);
-    assert.equal(vm.commands[0], "first");
-    assert.equal(vm.commands[1], "su -p app -c second");
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-async function testCopyResolvesAgainstTheContext(): Promise<void> {
-  const dir = makeBuildContext();
-  try {
-    let vm = await buildAgainst("FROM x\nCOPY app.js /srv/app.js\n", dir);
-    assert.ok(
-      vm.calls.some((c) => c.kind === "sync" && c.a === "/srv/app.js"),
-      JSON.stringify(vm.calls),
-    );
-
-    // A directory source copies its CONTENTS to the destination.
-    vm = await buildAgainst("FROM x\nCOPY src /app/src\n", dir);
-    assert.ok(
-      vm.calls.some((c) => c.kind === "syncDir" && c.a === "src" && c.b === "/app/src"),
-      JSON.stringify(vm.calls),
-    );
-
-    // A glob matches what it should and nothing else.
-    vm = await buildAgainst("FROM x\nCOPY package*.json /app/\n", dir);
-    const synced = vm.calls.filter((c) => c.kind === "sync").map((c) => c.a).sort();
-    assert.deepEqual(synced, ["/app/package-lock.json", "/app/package.json"]);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-async function testCopyRefusesToEscapeTheContext(): Promise<void> {
-  const dir = makeBuildContext();
-  try {
-    // The context root is the boundary, exactly as `docker build` treats it.
-    await assert.rejects(
-      () => buildAgainst("FROM x\nCOPY ../secrets /app\n", dir),
-      (error: unknown) =>
-        error instanceof BuildError && error.message.includes("outside the build context"),
-    );
-    await assert.rejects(
-      () => buildAgainst("FROM x\nCOPY nope.txt /app\n", dir),
-      (error: unknown) => error instanceof BuildError && error.message.includes("no such file"),
-    );
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-async function testCopyIsNotWrappedInTheUserShell(): Promise<void> {
-  const dir = makeBuildContext();
-  try {
-    // Docker writes copied files as root regardless of USER unless --chown
-    // says otherwise, and the sync APIs write as the guest agent.
-    const vm = await buildAgainst("FROM x\nUSER app\nCOPY --chown=app:app src /app/src\n", dir);
-    assert.ok(vm.calls.some((c) => c.kind === "syncDir"));
-    assert.equal(vm.commands.at(-1), "chown -R app:app /app/src");
-    assert.ok(!vm.commands.some((c) => c.startsWith("su -p")), vm.commands.join(" | "));
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-async function testAddUrlIsFetchedByTheClient(): Promise<void> {
-  // Docker downloads an ADD url on the BUILDER and copies the bytes in, so the
-  // image needs no curl or wget. Fetching inside the guest instead made ADD
-  // fail on any minimal base (ubuntu:24.04 ships neither) - a divergence from
-  // Docker, not a limitation of it.
-  const dir = makeBuildContext();
   const realFetch = globalThis.fetch;
-  globalThis.fetch = (async () =>
-    new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 })) as typeof fetch;
   try {
-    const vm = new FakeBuildVM();
-    // A public IP LITERAL, so the SSRF guard's DNS lookup is skipped and the
-    // test needs no network. A hostname would be resolved for real.
-    await applySteps(vm, parseDockerfile("FROM x\nADD https://93.184.216.34/f /opt/f\n").steps, dir);
-    assert.ok(
-      vm.calls.some((c) => c.kind === "sync" && c.a === "/opt/f" && c.b === "4"),
-      JSON.stringify(vm.calls),
-    );
-    // Nothing is asked of the guest: no curl, no wget, no shell at all.
-    assert.deepEqual(vm.commands, []);
+    for (const { name, dockerfile, files = {}, downloads = {}, calls, error } of cases.builds) {
+      globalThis.fetch = (async (url: string) =>
+        url in downloads ? new Response(downloads[url]) : new Response("", { status: 404 })) as typeof fetch;
+      await withBuildContext(files, async (dir) => {
+        const vm = new FakeBuildVM();
+        const build = applySteps(vm, parseDockerfile(dockerfile).steps, dir);
+        if (error === undefined) await build;
+        else {
+          await assert.rejects(
+            build,
+            (thrown: unknown) => thrown instanceof BuildError && thrown.message.includes(error),
+            name,
+          );
+        }
+        assert.deepEqual(vm.calls, calls, name);
+      });
+    }
   } finally {
     globalThis.fetch = realFetch;
-    fs.rmSync(dir, { recursive: true, force: true });
   }
 }
 
-async function testAFailingRunAbortsTheBuild(): Promise<void> {
-  // Docker fails a build on a non-zero RUN, and so must this. Without it a
-  // Dockerfile whose `RUN npm install` fails hands back a VM that looks built
-  // and is not, with every later instruction applied on top of the failure.
-  const dir = makeBuildContext();
-  try {
-    const vm = new FakeBuildVM({ boom: 17 });
-    await assert.rejects(
-      () => applySteps(vm, parseDockerfile("FROM x\nRUN ok-one\nRUN boom\nRUN never\n").steps, dir),
-      (error: unknown) => error instanceof BuildError && error.message.includes("17"),
-    );
-    assert.deepEqual(vm.commands, ["ok-one", "boom"], "the step after the failure must not run");
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-
-async function testGlobDoesNotMatchDotfiles(): Promise<void> {
-  // `COPY * /app` must not ship `.env`. The hand-rolled matcher turned `*`
-  // into `.*`, which matches a leading dot - so TypeScript copied dotfiles
-  // where Python (glob) and Docker do not. Same Dockerfile, two images.
-  const dir = makeBuildContext();
-  fs.writeFileSync(nodePath.join(dir, ".env"), "AWS_SECRET=hunter2\n");
-  try {
-    const vm = new FakeBuildVM();
-    await applySteps(vm, parseDockerfile("FROM x\nCOPY * /app/\n").steps, dir);
-    const synced = vm.calls.filter((c) => c.kind === "sync").map((c) => c.a);
-    assert.ok(!synced.some((p) => p.endsWith("/.env")), `dotfile copied: ${synced.join(", ")}`);
-    assert.ok(synced.some((p) => p.endsWith("/app.js")), synced.join(", "));
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-async function testDockerignoreExcludesFromACopiedDirectory(): Promise<void> {
-  // `COPY . /app` shipped .git and .env. actions/checkout writes a
-  // GITHUB_TOKEN into .git/config, so this leaked CI credentials.
-  const dir = makeBuildContext();
-  fs.writeFileSync(nodePath.join(dir, ".dockerignore"), ".git\nsecrets.env\n");
-  fs.writeFileSync(nodePath.join(dir, "secrets.env"), "TOKEN=hunter2\n");
-  fs.mkdirSync(nodePath.join(dir, ".git"));
-  fs.writeFileSync(nodePath.join(dir, ".git", "config"), "[remote]\n");
-  try {
-    const vm = new FakeBuildVM();
-    await applySteps(vm, parseDockerfile("FROM x\nCOPY . /app\n").steps, dir);
-    const ignore = vm.ignores.at(-1)!;
-    assert.ok(ignore(".git/config"), "an ignored directory's contents must be excluded");
-    assert.ok(ignore("secrets.env"));
-    assert.ok(!ignore("app.js"));
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-async function testEnvAndWorkdirAfterUserAreNotWrapped(): Promise<void> {
-  // `su -c` is a fresh process, so wrapping an export or a cd threw the state
-  // away: ENV after USER silently did nothing at all.
-  const dir = makeBuildContext();
-  try {
-    const vm = new FakeBuildVM();
-    await applySteps(
-      vm,
-      parseDockerfile("FROM x\nUSER app\nENV AFTER=1\nWORKDIR /srv\nRUN hi\n").steps,
-      dir,
-    );
-    assert.deepEqual(vm.commands, [
-      "export AFTER=1",
-      "mkdir -p /srv && cd /srv",
-      "su -p app -c hi",
-    ]);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-async function testEnvWithAVariableExpands(): Promise<void> {
-  // `ENV PATH=/opt/bin:$PATH` set the LITERAL string when single-quoted.
-  const dir = makeBuildContext();
-  try {
-    const vm = new FakeBuildVM();
-    await applySteps(vm, parseDockerfile("FROM x\nENV PATH=/opt/bin:$PATH\n").steps, dir);
-    assert.deepEqual(vm.commands, ['export PATH="/opt/bin:$PATH"']);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-await testGlobDoesNotMatchDotfiles();
-await testDockerignoreExcludesFromACopiedDirectory();
-await testEnvAndWorkdirAfterUserAreNotWrapped();
-await testEnvWithAVariableExpands();
-
-
-async function testCopyPreservesTheExecutableBit(): Promise<void> {
-  const dir = makeBuildContext();
-  fs.writeFileSync(nodePath.join(dir, "entrypoint.sh"), "#!/bin/sh\necho hi\n", { mode: 0o755 });
-  try {
-    const vm = new FakeBuildVM();
-    await applySteps(vm, parseDockerfile("FROM x\nCOPY entrypoint.sh /app/e.sh\n").steps, dir);
-    assert.ok(
-      vm.commands.some((c) => c.includes("chmod") && c.includes("+x")),
-      vm.commands.join(", "),
-    );
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-async function testCopyLeavesAPlainFileUnexecutable(): Promise<void> {
-  const dir = makeBuildContext();
-  try {
-    const vm = new FakeBuildVM();
-    await applySteps(vm, parseDockerfile("FROM x\nCOPY app.js /app/app.js\n").steps, dir);
-    assert.ok(!vm.commands.some((c) => c.includes("chmod")), vm.commands.join(", "));
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-async function testMultipleDirectorySourcesMergeIntoTheDestination(): Promise<void> {
-  const dir = makeBuildContext();
-  for (const name of ["x", "y"]) {
-    fs.mkdirSync(nodePath.join(dir, name));
-    fs.writeFileSync(nodePath.join(dir, name, `${name}.txt`), name);
-  }
-  try {
-    const vm = new FakeBuildVM();
-    await applySteps(vm, parseDockerfile("FROM x\nCOPY x y /dest/\n").steps, dir);
-    const targets = vm.calls.filter((c) => c.kind === "syncDir").map((c) => c.b);
-    assert.deepEqual(targets, ["/dest", "/dest"], JSON.stringify(targets));
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-async function testAddChecksumMismatchFailsTheBuild(): Promise<void> {
-  const dir = makeBuildContext();
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async () => new Response(new Uint8Array([1, 2, 3]))) as typeof fetch;
-  try {
-    const wrong = `sha256:${"0".repeat(64)}`;
-    const steps = parseDockerfile(
-      `FROM x\nADD --checksum=${wrong} https://example.com/f /f\n`,
-    ).steps;
-    await assert.rejects(() => applySteps(new FakeBuildVM(), steps, dir), /checksum/);
-  } finally {
-    globalThis.fetch = realFetch;
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-async function testAddChecksumMatchIsAccepted(): Promise<void> {
-  const dir = makeBuildContext();
-  const payload = new Uint8Array([1, 2, 3]);
-  const digest = createHash("sha256").update(payload).digest("hex");
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async () => new Response(payload)) as typeof fetch;
-  try {
-    const steps = parseDockerfile(
-      `FROM x\nADD --checksum=sha256:${digest} https://example.com/f /f\n`,
-    ).steps;
-    const vm = new FakeBuildVM();
-    await applySteps(vm, steps, dir);
-    assert.ok(vm.calls.some((c) => c.kind === "sync" && c.a.endsWith("/f")), JSON.stringify(vm.calls));
-  } finally {
-    globalThis.fetch = realFetch;
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-await testCopyPreservesTheExecutableBit();
-await testCopyLeavesAPlainFileUnexecutable();
-await testMultipleDirectorySourcesMergeIntoTheDestination();
-await testAddChecksumMismatchFailsTheBuild();
-await testAddChecksumMatchIsAccepted();
-
-await testAddUrlIsFetchedByTheClient();
-await testAFailingRunAbortsTheBuild();
-async function testBuildStepsInheritTheForkQueueingWindow(): Promise<void> {
-  const dir = makeBuildContext();
-  const vm = new FakeBuildVM();
-  await applySteps(vm, parseDockerfile("FROM x\nRUN one\nRUN two\n").steps, dir, {
-    queueingTimeout: 900,
+async function testAStepThatDoesNotExitZeroEndsTheBuild(): Promise<void> {
+  await withBuildContext({}, async (dir) => {
+    for (const [code, reason] of [[17, /exit code 17: no space/], [null, /no exit status/]] as const) {
+      const vm = new FakeBuildVM({ boom: code });
+      const { steps } = parseDockerfile("FROM x\nRUN ok\nRUN boom\nRUN never\n");
+      await assert.rejects(() => applySteps(vm, steps, dir), reason);
+      assert.deepEqual(vm.calls, [["run", "ok"], ["run", "boom"]]);
+    }
   });
-  assert.ok(vm.commands.length > 0, "expected RUN commands");
-  for (const options of vm.runOptions) {
-    assert.equal(options?.queueing_timeout, 900);
-  }
 }
 
-async function testBuildStepsOmitTheWindowWhenTheForkHadNone(): Promise<void> {
-  const dir = makeBuildContext();
-  const vm = new FakeBuildVM();
-  await applySteps(vm, parseDockerfile("FROM x\nRUN one\n").steps, dir);
-  for (const options of vm.runOptions) {
-    assert.equal(options?.queueing_timeout, undefined);
-  }
+/** The rules still apply to a symlinked context, and a symlink cannot lead out of it. */
+async function testAContextAndAFileReachedThroughSymlinks(): Promise<void> {
+  const files = { "context/.dockerignore": "*\n!keep.txt\n!out\n", "context/keep.txt": "k", secret: "s" };
+  await withBuildContext(files, async (dir) => {
+    fs.symlinkSync(nodePath.join(dir, "secret"), nodePath.join(dir, "context", "out"));
+    fs.symlinkSync(nodePath.join(dir, "context"), nodePath.join(dir, "link"));
+    const vm = new FakeBuildVM();
+    const { steps } = parseDockerfile("FROM x\nCOPY keep.txt /\nCOPY out /\n");
+    await assert.rejects(() => applySteps(vm, steps, nodePath.join(dir, "link")), /outside the build context/);
+    assert.deepEqual(vm.calls, [["write", "/keep.txt", "k"]]);
+  });
 }
 
 async function testForkDockerfileGivesBuildStepsTheQueueingWindow(): Promise<void> {
@@ -3041,16 +2696,9 @@ async function testAFailedBuildWarnsWithTheVmIdWhenCleanupNeverSucceeds(): Promi
 testVmEndpointCasesSharedByEverySdk();
 await testForkThroughTheControlPlaneAddressesTheVmRegion();
 await testRequestsNameTheSdkAndItsPackageVersion();
-testDockerfileParsingBasics();
-testDockerfileRefusalsAreNamed();
-testDockerfileShell();
-await testBuildAppliesShellStateInOrder();
-await testUserWrapsOnlyLaterRuns();
-await testCopyResolvesAgainstTheContext();
-await testCopyRefusesToEscapeTheContext();
-await testCopyIsNotWrappedInTheUserShell();
-await testBuildStepsInheritTheForkQueueingWindow();
-await testBuildStepsOmitTheWindowWhenTheForkHadNone();
+await testDockerfileCasesSharedByEverySdk();
+await testAStepThatDoesNotExitZeroEndsTheBuild();
+await testAContextAndAFileReachedThroughSymlinks();
 await testForkDockerfileGivesBuildStepsTheQueueingWindow();
 await testAFailedDockerfileBuildDeletesTheVm();
 
