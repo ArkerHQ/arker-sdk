@@ -10,11 +10,12 @@ import { Arker, ArkerError } from '../src/index';
 
 type Answer = { status?: number; body?: unknown; text?: string; drop?: boolean; cut_short?: boolean };
 type Kind = keyof typeof calls;
-const { cases, failed_forks } = JSON.parse(
+const { cases, failed_forks, file_errors } = JSON.parse(
   readFileSync(new URL('../../tests/request-cases.json', import.meta.url), 'utf8'),
 ) as {
   cases: { name: string; answer: Answer; requests: Record<Kind, number> }[];
   failed_forks: { cases: { name: string; answer: Answer }[] };
+  file_errors: { cases: { name: string; error: unknown; requests: number }[] };
 };
 
 const calls = {
@@ -27,6 +28,7 @@ const calls = {
 const SUCCESS = {
   vm_id: 'vm_1', deleted: true, run_id: 'r', state: 'completed', exit_code: 0,
   stdout: '', stdout_encoding: 'utf-8', stderr: '', stderr_encoding: 'utf-8',
+  ok: true, op: 'write', results: [{ complete: true, written: true }],
 };
 
 function give(answer: Answer, req: http.IncomingMessage | http2.Http2ServerRequest, res: http.ServerResponse): void {
@@ -96,4 +98,15 @@ for (const protocol of ['HTTP/1.1', 'HTTP/2'] as const) {
       });
     });
   }
+}
+
+for (const { name, error, requests } of file_errors.cases) {
+  test(`a file write: ${name}`, async () => {
+    const answer = { status: 200, body: { ...SUCCESS, results: [{ complete: false, written: false, error }] } };
+    await answering('HTTP/1.1', answer, 1, async (client, keys) => {
+      const failure = await client.vm('vm_1').sync('/f', 'x').then(() => undefined, (reason: unknown) => reason);
+      assert.equal(keys.length, requests, `made ${keys.length} requests: ${failure}`);
+      assert.equal(failure === undefined, requests === 2, String(failure));
+    });
+  });
 }

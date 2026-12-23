@@ -1735,7 +1735,9 @@ export class VM {
       const error = result.error ?? undefined;
       if (!error) return result;
       lastError = serverError(error, 200, true);
-      if (!neverStarted(lastError) || attempt === attempts - 1) break;
+      const work = recoveryWork(lastError);
+      const again = lastError.code === "unavailable" && (work === undefined || work === "not_started");
+      if (!again || attempt === attempts - 1) break;
       await this._client._call().sleep(this._client._retryDelay(attempt));
     }
     throw lastError ?? new ArkerError("internal", "write failed", 200);
