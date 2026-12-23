@@ -124,7 +124,7 @@ func (v *VM) writeChunk(ctx context.Context, entry map[string]any) (complete boo
 			return result.Complete && result.Written, nil
 		}
 		failure := result.Error.decode(http.StatusOK)
-		again := failure.Code == "unavailable" && (failure.work == "" || failure.work == "not_started")
+		again := failure.Code == "unavailable" && (failure.work() == "" || failure.work() == "not_started")
 		if !again || !v.client.backoff(ctx, attempt, failure, time.Time{}) {
 			return false, failure
 		}

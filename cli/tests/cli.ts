@@ -469,6 +469,22 @@ async function testForkForwardsImageOptionsAndRedactsSecrets(): Promise<void> {
   }
 }
 
+async function testARunTheApiEndsPointsAtTheRun(): Promise<void> {
+  const { failed_runs } = JSON.parse(readFileSync(new URL("../../tests/request-cases.json", import.meta.url), "utf8")) as {
+    failed_runs: { cases: { answer: { status: number; body: { error: { message: string; request_id: string } } } }[] };
+  };
+  for (const { answer: { status, body } } of failed_runs.cases) {
+    await withCapturedServer((_request, res) => jsonResponse(res, body, status), async (baseUrl, requests) => {
+      const result = await runCli(baseUrl, ["run", "vm_1", "--idempotency-key", "run-1", "true"]);
+      assert.equal(result.code, 1);
+      assert.equal(requests.length, 1);
+      for (const said of [body.error.message, "arker runs get vm_1 run_1", body.error.request_id]) {
+        assert.ok(result.stderr.includes(said), `${said} is not in ${result.stderr}`);
+      }
+    });
+  }
+}
+
 async function testForkUsesDockerfileAndContext(): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "arker-cli-dockerfile-"));
   const dockerfile = join(dir, "Dockerfile");
@@ -1591,6 +1607,7 @@ await testInvalidNumbersFailBeforeRequest();
 await testForkOmitsRetiredGpuResourceKeys();
 await testForkForwardsVgpu();
 await testForkForwardsImageOptionsAndRedactsSecrets();
+await testARunTheApiEndsPointsAtTheRun();
 await testForkUsesDockerfileAndContext();
 await testOrgRunListForwardsFilters();
 await testGlobalOptionsBeforeCommand();

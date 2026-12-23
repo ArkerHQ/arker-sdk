@@ -482,5 +482,77 @@
         "requests": 1
       }
     ]
+  },
+  "failed_runs": {
+    "description": "What an error says when the API ends a run. The API gives `answer` to every attempt. The SDK sends the run once, and its error has the code, details, request ID and recovery of `answer`: the caller needs them to find the limit and the run.",
+    "cases": [
+      {
+        "name": "the VM has too many open sessions",
+        "answer": {
+          "status": 429,
+          "body": {
+            "error": {
+              "code": "quota_exceeded",
+              "message": "this VM has too many open sessions; delete sessions you no longer use, then retry",
+              "timestamp": "2026-01-01T00:00:00Z",
+              "request_id": "req_1",
+              "request": {
+                "kind": "matched",
+                "operation_id": "createRun"
+              },
+              "details": {
+                "limit": {
+                  "metric": "pty_sessions",
+                  "unit": "sessions"
+                },
+                "scope": {
+                  "kind": "vm",
+                  "vm_id": "vm_1"
+                },
+                "enforcement": "worker_local",
+                "measurements": {
+                  "kind": "unmeasured"
+                }
+              },
+              "recovery": {
+                "work": "unknown",
+                "context": {
+                  "vm_id": "vm_1",
+                  "run_id": "run_1"
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "name": "the run that the key started has failed",
+        "answer": {
+          "status": 409,
+          "body": {
+            "error": {
+              "code": "conflict",
+              "message": "The run this Idempotency-Key started has failed, and a key runs its command at most once.",
+              "timestamp": "2026-01-01T00:00:00Z",
+              "request_id": "req_2",
+              "request": {
+                "kind": "matched",
+                "operation_id": "createRun"
+              },
+              "details": {
+                "resource": "run"
+              },
+              "recovery": {
+                "work": "stopped",
+                "context": {
+                  "vm_id": "vm_1",
+                  "run_id": "run_1"
+                }
+              }
+            }
+          }
+        }
+      }
+    ]
   }
 }

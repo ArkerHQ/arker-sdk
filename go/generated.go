@@ -672,6 +672,38 @@ type PoolWorkerList struct {
 	Workers []PoolWorker `json:"workers"`
 }
 
+// RecoveryContext: Required when work has effects, may continue, or its outcome
+// is unknown for an effectful execution. A known read-only execution with no
+// work to recover can omit recovery. Producers determine applicability from
+// actual execution, not operationId. Stage is recorded only on the containing
+// error.
+type RecoveryContext struct {
+	Work string `json:"work"`
+	// Keep every known safe VM/run handle and applicable build-step value. Step
+	// counts must agree with the actual build; these relational constraints are
+	// enforced by the producer.
+	Context *RecoveryDetails `json:"context,omitempty"`
+}
+
+// RecoveryDetails: Keep every known safe VM/run handle and applicable
+// build-step value. Step counts must agree with the actual build; these
+// relational constraints are enforced by the producer.
+type RecoveryDetails struct {
+	// Known safe VM handle, including a VM created before a failed build.
+	VMID string `json:"vm_id,omitempty"`
+	// Known safe background run handle.
+	RunID string `json:"run_id,omitempty"`
+	// Zero-based failing or continuing build step.
+	StepIndex *int `json:"step_index,omitempty"`
+	// Total number of build steps.
+	StepCount *int `json:"step_count,omitempty"`
+	// Number of completed build steps.
+	CompletedSteps *int `json:"completed_steps,omitempty"`
+	// Known command exit code; omit while the command is still running or its
+	// result is unknown.
+	ExitCode *int `json:"exit_code,omitempty"`
+}
+
 type RegionPlacement struct {
 	// Infrastructure provider identifier for the placement.
 	Provider string `json:"provider"`

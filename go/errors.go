@@ -20,8 +20,19 @@ type Error struct {
 	// IdempotencyKey is the key the failed request carried, if any. A fork sent
 	// again with it returns the VM the first one made.
 	IdempotencyKey string
-	// work is the error's recovery.work: whether the server may have acted.
-	work string
+	// RequestID is what to give Arker's support to find the request.
+	RequestID string
+	// Recovery says whether the work was done, and which VM and run the request
+	// left. It is nil when the API does not say.
+	Recovery *RecoveryContext
+}
+
+// work is recovery.work, or "" when the API does not say.
+func (e *Error) work() string {
+	if e.Recovery == nil {
+		return ""
+	}
+	return e.Recovery.Work
 }
 
 func (e *Error) Error() string {

@@ -182,7 +182,7 @@ func (c *Client) do(ctx context.Context, cl call) (int, error) {
 			// repeatable, the server did no work, or it carries an idempotency key
 			// and the server does not say work may have started. Every SDK follows
 			// this rule; tests/request-cases.json is the shared definition.
-			again = retryable(apiErr) && (repeatable || neverStarted(apiErr) || cl.key != "" && apiErr.work == "")
+			again = retryable(apiErr) && (repeatable || neverStarted(apiErr) || cl.key != "" && apiErr.work() == "")
 		}
 		if !again || !c.backoff(ctx, attempt, apiErr, window) {
 			switch {
@@ -281,7 +281,7 @@ func neverStarted(err *Error) bool {
 		Limiter string `json:"limiter"`
 	}
 	_ = json.Unmarshal(err.Details, &details)
-	return err.work == "not_started" || err.Code == "request_timeout" || err.Code == "rate_limited" && details.Limiter == "arker"
+	return err.work() == "not_started" || err.Code == "request_timeout" || err.Code == "rate_limited" && details.Limiter == "arker"
 }
 
 // backoff waits before the next attempt, for as long as the server's
@@ -312,20 +312,19 @@ func (c *Client) backoff(ctx context.Context, attempt int, err *Error, window ti
 
 // errorBody is an API error on the wire.
 type errorBody struct {
-	Details    json.RawMessage `json:"details"`
-	Code       string          `json:"code"`
-	Message    string          `json:"message"`
-	Retryable  *bool           `json:"retryable"`
-	RetryAfter *float64        `json:"retry_after_seconds"`
-	Recovery   struct {
-		Work string `json:"work"`
-	} `json:"recovery"`
+	Details    json.RawMessage  `json:"details"`
+	Code       string           `json:"code"`
+	Message    string           `json:"message"`
+	Retryable  *bool            `json:"retryable"`
+	RetryAfter *float64         `json:"retry_after_seconds"`
+	RequestID  string           `json:"request_id"`
+	Recovery   *RecoveryContext `json:"recovery"`
 }
 
 func (b errorBody) decode(status int) *Error {
 	return &Error{
 		StatusCode: status, Code: b.Code, Message: b.Message, Details: b.Details,
-		Retryable: b.Retryable, RetryAfter: b.RetryAfter, work: b.Recovery.Work,
+		Retryable: b.Retryable, RetryAfter: b.RetryAfter, RequestID: b.RequestID, Recovery: b.Recovery,
 	}
 }
 

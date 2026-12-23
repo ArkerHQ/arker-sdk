@@ -142,6 +142,22 @@ def test_a_failed_fork_reports_its_key(case: dict[str, Any]) -> None:
     assert caught.value.idempotency_key == api.keys[0]
 
 
+@pytest.mark.parametrize("case", REQUEST_CASES["failed_runs"]["cases"], ids=lambda case: case["name"])
+def test_a_run_the_api_ends_says_why(case: dict[str, Any]) -> None:
+    with serve(lambda _: case["answer"]) as api, pytest.raises(sdk.ArkerError) as caught:
+        api.client().vm("vm_1").run("true", idempotency_key="run-1")
+    assert api.keys == ["run-1"]
+    want = case["answer"]["body"]["error"]
+    assert caught.value.raw == want
+    body = caught.value.body
+    assert (body.code, body.request_id, body.recovery.work) == (
+        want["code"],
+        want["request_id"],
+        want["recovery"]["work"],
+    )
+    assert (body.recovery.context.vm_id, body.recovery.context.run_id) == ("vm_1", "run_1")
+
+
 @pytest.mark.parametrize("case", REQUEST_CASES["file_errors"]["cases"], ids=lambda case: case["name"])
 def test_a_file_that_is_unavailable_is_sent_again(case: dict[str, Any]) -> None:
     failed = {"status": 200, "body": {"results": [{"complete": False, "written": False, "error": case["error"]}]}}

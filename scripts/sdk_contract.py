@@ -12,6 +12,7 @@ from sdk_operations import operations
 
 def sdk_contract(contract: dict) -> dict:
     go = GoContract(contract)
+    go.object("RecoveryContext")  # no call returns one, but the client's Error holds it
     paths: dict[str, dict] = {}
     for op in operations(contract):
         generated = {"operationId": op.id, "tags": ["sdk"], "responses": {"200": {"description": "Success"}}}

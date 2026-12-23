@@ -2378,6 +2378,11 @@ async function main(): Promise<void> {
   } catch (e) {
     if (e instanceof ArkerError) {
       err(e.message);
+      const body = e.body && "request_id" in e.body ? e.body : undefined;
+      const left = body?.recovery?.context;
+      if (left?.run_id) {
+        err(`hint: request ${body!.request_id} left a run; see it with: arker runs get ${left.vm_id} ${left.run_id}`);
+      }
       if (e.code === "not_found" && client) await hintAuthenticatedOrg(client);
       process.exit(1);
     }
