@@ -183,10 +183,11 @@ def run_poll_budget_s(timeout: int | None) -> float | None:
 # "keep polling" rather than a false completion.
 TERMINAL_RUN_STATES = frozenset({"completed", "failed", "cancelled"})
 # The contract's longest sync window (`time_to_background`). A request must
-# outlive it, or it is given up on just as the background ack arrives and run()
-# never gets to poll.
+# outlive it and the wait for a VM that is being recovered, or it is given up on
+# just as the background ack arrives and run() never gets to poll.
 MAX_TIME_TO_BACKGROUND_S = 300
-REQUEST_TIMEOUT_S = MAX_TIME_TO_BACKGROUND_S + RUN_POLL_MARGIN_S
+VM_RECOVERY_S = 60
+REQUEST_TIMEOUT_S = MAX_TIME_TO_BACKGROUND_S + VM_RECOVERY_S
 RETRYABLE_HTTP = {429, 502, 503, 504}
 RETRYABLE_CODES = {"unavailable", "capacity_unavailable", "rate_limited", "gateway_timeout"}
 ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"

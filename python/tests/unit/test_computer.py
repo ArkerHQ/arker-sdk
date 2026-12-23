@@ -3233,11 +3233,11 @@ def test_env_values_are_trimmed(monkeypatch) -> None:
     assert arker.base_url == "https://provider-one-region-one.arker.ai/api"
 
 
-def test_request_timeout_outlives_the_longest_sync_window() -> None:
+def test_request_timeout_outlives_the_longest_sync_window_and_a_recovery() -> None:
     contract = json.loads(sdk.package_files("arker").joinpath("_openapi.json").read_text())
     window = contract["components"]["schemas"]["RunRequest"]["properties"]["time_to_background"]
     assert window["maximum"] == sdk.MAX_TIME_TO_BACKGROUND_S
-    assert sdk.REQUEST_TIMEOUT_S > sdk.MAX_TIME_TO_BACKGROUND_S
+    assert sdk.REQUEST_TIMEOUT_S >= sdk.MAX_TIME_TO_BACKGROUND_S + 60
 
 
 def test_failed_presigned_read_raises_arker_error() -> None:
