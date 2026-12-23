@@ -1,0 +1,11 @@
+{{#options}}
+
+export interface {{options}} {
+{{#fields}}
+{{#doc}}
+{{{doc}}}
+{{/doc}}
+  {{name}}?: {{{type}}};
+{{/fields}}
+}
+{{/options}}

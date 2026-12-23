@@ -10,6 +10,7 @@ import { validateHttpError, validateFileError } from "./generated/error-validato
 import { RUN_POLL_MARGIN_MS, runPollBudgetMs } from "./internal/run-poll.js";
 import { trimSlashes, trimTrailingSlashes } from "./internal/slashes.js";
 import type { components, operations } from "./generated/api-types.js";
+import { ClientMethods, VmMethods, pages, type CallRequest } from "./generated/methods.js";
 
 type ApiSchema<Name extends keyof components["schemas"]> = components["schemas"][Name];
 type ApiQuery<Name extends keyof operations> = NonNullable<
@@ -516,37 +517,12 @@ export interface BackgroundRunResult {
  */
 export type RunResult = CompletedRunResult | BackgroundRunResult;
 
-export type ListOrgRunsOptions = Omit<
-  ListOrgRunsParameters,
-  "vms" | "actions" | "status" | "status_min" | "status_max"
-> & {
-  vmIds?: string[];
-  actions?: string[];
-  status?: string[];
-  statusMin?: ListOrgRunsParameters["status_min"];
-  statusMax?: ListOrgRunsParameters["status_max"];
-};
-
 export type ListVmsOptions = ListVmsParameters;
 
-export type ListFilesystemsOptions = Omit<ListFilesystemsParameters, "name_prefix"> & {
-  namePrefix?: ListFilesystemsParameters["name_prefix"];
-};
-
-export type ListMountsOptions = Omit<ListMountsParameters, "filesystem_id"> & {
-  filesystemId?: ListMountsParameters["filesystem_id"];
-};
-
-export type ListRunsOptions = Omit<
-  ListRunsParameters,
-  "started_after" | "started_before" | "completed_after"
-> & {
-  startedAfter?: ListRunsParameters["started_after"];
-  startedBefore?: ListRunsParameters["started_before"];
-  completedAfter?: ListRunsParameters["completed_after"];
-};
-
-export type ListSessionsOptions = ListSessionsParameters;
+export type {
+  GetVmMetricsOptions, ListEventsOptions, ListFilesystemsOptions, ListMountsOptions, ListOrgRunsOptions,
+  ListPoolsOptions, ListRunsOptions, ListSessionsOptions,
+} from "./generated/methods.js";
 
 export type PtyInput = string | Uint8Array | ArrayBuffer;
 
@@ -663,7 +639,7 @@ async function deleteAfterFailedBuild(vm: VM, attempts = 3, baseDelayMs = 1000):
   }
 }
 
-export class Arker {
+export class Arker extends ClientMethods {
   /** Regional API base URL for per-VM operations. */
   private readonly computeBaseUrl?: string;
   /** Control API base URL for cross-region administrative calls. */
@@ -682,6 +658,7 @@ export class Arker {
   private readonly activeCall?: Call;
 
   constructor(opts: ArkerOptions = {}) {
+    super();
     const apiKey = opts.apiKey ?? env("ARKER_API_KEY");
     const explicitBaseUrl = opts.baseUrl ?? env("ARKER_BASE_URL");
     const rawRegion = opts.region ?? (explicitBaseUrl ? undefined : env("ARKER_REGION"));
@@ -733,13 +710,13 @@ export class Arker {
   }
 
   /** @internal The limits of the call this client serves, or of a new call. */
-  _call(): Call {
+  _limits(): Call {
     return this.activeCall ?? new Call(this.callTimeoutMs, this.signal);
   }
 
   /** @internal This client for one call that makes several requests, which share its limits. */
   _forCall(): Arker {
-    return this.activeCall ? this : this.copy({ activeCall: this._call() });
+    return this.activeCall ? this : this.copy({ activeCall: this._limits() });
   }
 
   get baseUrl(): string {
@@ -846,7 +823,7 @@ export class Arker {
     );
     const queueingTimeout = forkOptions.queueing_timeout as number | undefined;
     try {
-      await client._call().run(() => applySteps(vm, parsed.steps, contextRoot, { queueingTimeout }));
+      await client._limits().run(() => applySteps(vm, parsed.steps, contextRoot, { queueingTimeout }));
     } catch (error) {
       // What stopped the build must not stop the cleanup. Wait for it: nobody else knows the VM.
       await deleteAfterFailedBuild(vm.withOptions({ callTimeoutMs: Infinity, signal: AbortSignal.timeout(20_000) }));
@@ -865,40 +842,12 @@ export class Arker {
     return { vms, nextCursor: resp.next_cursor ?? null };
   }
 
-  /** List available public provider and region placements. */
-  async listRegions(): Promise<ListRegionsResponse> {
-    return this._request("GET", "/v1/regions", undefined, this.controlBaseUrl);
-  }
-
-  /** Return the organization associated with the configured credentials. */
-  async whoami(): Promise<WhoamiResponse> {
-    return this._request("GET", "/v1/whoami", undefined, this.controlBaseUrl);
-  }
-
-  /**
-   * List run activity visible to the authenticated caller across VMs in the
-   * serving region. Admin call - routed through the control plane.
-   */
-  async listRuns(opts: ListOrgRunsOptions = {}): Promise<ListOrgRunsResponse> {
-    const query: ListOrgRunsParameters = {
-      since: opts.since,
-      until: opts.until,
-      vm: opts.vm,
-      vms: opts.vmIds && opts.vmIds.length > 0 ? opts.vmIds.join(",") : undefined,
-      search: opts.search,
-      limit: opts.limit,
-      offset: opts.offset,
-      lite: opts.lite === undefined ? undefined : opts.lite,
-      runtime: opts.runtime,
-      endpoint: opts.endpoint,
-      actions: opts.actions && opts.actions.length > 0 ? opts.actions.join(",") : undefined,
-      status: opts.status && opts.status.length > 0 ? opts.status.join(",") : undefined,
-      status_min: opts.statusMin,
-      status_max: opts.statusMax,
-      sort: opts.sort,
-      dir: opts.dir,
-    };
-    return this._request("GET", buildQuery("/v1/runs", query), undefined, this.controlBaseUrl);
+  /** Walk every page of {@link listVms}, from `cursor` on. */
+  allVms(opts: ListVmsOptions = {}): AsyncGenerator<VM, void, undefined> {
+    return pages(opts, async (page) => {
+      const { vms, nextCursor } = await this.listVms(page);
+      return { vms, next_cursor: nextCursor };
+    }, (page) => page.vms);
   }
 
   /** Fetch a VM from its regional endpoint. */
@@ -908,53 +857,8 @@ export class Arker {
     return new VM(this, vmId, this._baseUrlFor(vmId, data, baseUrl), data);
   }
 
-  // ── Filesystems (region-scoped) ────────────────────────────────────
-  // Filesystem operations are region-scoped.
-  async listFilesystems(opts: ListFilesystemsOptions = {}): Promise<ListFilesystemsResponse> {
-    const query: ListFilesystemsParameters = {
-      cursor: opts.cursor, limit: opts.limit, name_prefix: opts.namePrefix,
-    };
-    return this._request("GET", buildQuery("/v1/filesystems", query), undefined, this.baseUrl);
-  }
-
-  async createFilesystem(request: FilesystemCreateRequest): Promise<Filesystem> {
-    return this._request("POST", "/v1/filesystems", request, this.baseUrl);
-  }
-
-  async getFilesystem(filesystemId: string): Promise<Filesystem> {
-    return this._request("GET", `/v1/filesystems/${pathSegment(filesystemId)}`, undefined, this.baseUrl);
-  }
-
-  async deleteFilesystem(filesystemId: string): Promise<DeleteFilesystemResponse> {
-    return this._request("DELETE", `/v1/filesystems/${pathSegment(filesystemId)}`, undefined, this.baseUrl);
-  }
-
-  /** List pools across regions through the control plane. */
-  async listPools(opts: ListOpts = {}): Promise<ListPoolsResponse> {
-    const query: ListPoolsParameters = { cursor: opts.cursor, limit: opts.limit };
-    return this._request("GET", buildQuery("/v1/pools", query), undefined, this.controlBaseUrl);
-  }
-
-  async getPool(poolId: string): Promise<Pool> {
-    return this._request("GET", `/v1/pools/${pathSegment(poolId)}`);
-  }
-
-  /** Create in the client's region. For BYOC, open the returned byoc.setup_url. */
-  async createPool(request: CreatePoolRequest): Promise<Pool> {
-    return this._request("POST", "/v1/pools", request);
-  }
-
-  async updatePool(poolId: string, request: UpdatePoolRequest): Promise<Pool> {
-    return this._request("PATCH", `/v1/pools/${pathSegment(poolId)}`, request);
-  }
-
   async renamePool(poolId: string, name: string | null): Promise<Pool> {
     return this.updatePool(poolId, { name });
-  }
-
-  /** Deletes all VMs in the pool. Refused while a commitment is active. */
-  async deletePool(poolId: string): Promise<Pool> {
-    return this._request("DELETE", `/v1/pools/${pathSegment(poolId)}`);
   }
 
   /** Read then replace commitments. Serialize concurrent commitment edits. */
@@ -965,42 +869,9 @@ export class Arker {
     return client.updatePool(poolId, { commitments: [...pool.commitments, commitment] });
   }
 
-  async listPoolWorkers(poolId: string): Promise<ListPoolWorkersResponse> {
-    return this._request("GET", `/v1/pools/${pathSegment(poolId)}/workers`);
-  }
-
-  /**
-   * Retire one worker of a pool. A self-hosted pool needs `revokeAllPoolKeys: true`,
-   * which withdraws the shared credentials of every worker in the pool. For BYOC,
-   * `false` retires only this host.
-   */
-  async retirePoolWorker(
-    poolId: string,
-    workerId: string,
-    options: { revokeAllPoolKeys: boolean },
-  ): Promise<RetirePoolWorkerResponse> {
-    return this._request("POST", `/v1/pools/${pathSegment(poolId)}/workers/${pathSegment(workerId)}/retire`, {
-      revoke_all_pool_keys: options.revokeAllPoolKeys,
-    });
-  }
-
-  // ── API keys (org-scoped, control plane) ──────────────────────────
-  /**
-   * Create a key with your role. `scopes` limits it to 1 to 16 `{ vm_id }`
-   * or to one `{ pool_id }`. The returned `key` is shown only once.
-   */
-  async createApiKey(request: CreateApiKeyRequest = {}): Promise<CreatedApiKey> {
-    return this._request("POST", "/v1/api-keys", request, this.controlBaseUrl);
-  }
-
-  /** List the organization's unrevoked keys, newest first. A key limited to a pool sees that pool's keys only. */
-  async listApiKeys(): Promise<ListApiKeysResponse> {
-    return this._request("GET", "/v1/api-keys", undefined, this.controlBaseUrl);
-  }
-
-  /** Revoke a key; requests with it are refused from then on. */
-  async revokeApiKey(apiKeyId: string): Promise<void> {
-    await this._request("DELETE", `/v1/api-keys/${pathSegment(apiKeyId)}`, undefined, this.controlBaseUrl);
+  /** @internal Every generated call goes through here. */
+  _call<T>(method: string, path: string, { query, body, control }: CallRequest = {}): Promise<T> {
+    return this._request(method as HttpMethod, buildQuery(path, query), body, control ? this.controlBaseUrl : this.baseUrl);
   }
 
   /** @internal */
@@ -1019,7 +890,7 @@ export class Arker {
       this.fetchImpl,
       this.http2,
       this.retry,
-      this._call(),
+      this._limits(),
       options,
     );
   }
@@ -1079,7 +950,7 @@ export interface ListOpts {
   limit?: ListVmsParameters["limit"];
 }
 
-export class VM {
+export class VM extends VmMethods {
   readonly id: string;
   readonly baseUrl: string;
   /** @internal */
@@ -1111,6 +982,7 @@ export class VM {
   readonly policies?: Vm["policies"];
 
   constructor(client: Arker, vmId: string, baseUrl = client._baseUrlFor(vmId), data?: Vm) {
+    super();
     this._client = client;
     this.id = vmId;
     this.baseUrl = baseUrl;
@@ -1132,6 +1004,11 @@ export class VM {
   /** This VM for one call that makes several requests, which share its limits. */
   private forCall(): VM {
     return this.through(this._client._forCall());
+  }
+
+  /** @internal Every generated call goes through here. */
+  _call<T>(method: string, path: string, { query, body }: CallRequest = {}): Promise<T> {
+    return this._client._request(method as HttpMethod, buildQuery(path, query), body, this.baseUrl);
   }
 
   /** Re-fetch this VM and return a fresh, fully-populated handle. */
@@ -1280,7 +1157,7 @@ export class VM {
     timeoutSecs?: number | null,
     onOutput?: RunOptions["onOutput"],
   ): Promise<CompletedRunResult> {
-    const call = this._client._call();
+    const call = this._client._limits();
     const budgetMs = runPollBudgetMs(timeoutSecs);
     const stdoutCursor: RunOutputCursor = { emitted: new Uint8Array(0), replaced: false };
     const stderrCursor: RunOutputCursor = { emitted: new Uint8Array(0), replaced: false };
@@ -1389,7 +1266,7 @@ export class VM {
   ): Promise<SyncDirResult> {
     const vm = this.forCall();
     // Hashing a large tree makes no request, so the limit has to cover it here.
-    return vm._client._call().run(() => vm.syncChanges(localDir, remoteDir, options));
+    return vm._client._limits().run(() => vm.syncChanges(localDir, remoteDir, options));
   }
 
   private async syncChanges(
@@ -1700,7 +1577,7 @@ export class VM {
       { repeatable: true },
     );
     if ("content" in response) return decodeBytes(response.content, response.encoding);
-    return this._client._call().run(async (signal) => {
+    return this._client._limits().run(async (signal) => {
       const signed = await this._client._fetch(response.presigned_url, { signal });
       if (!signed.ok) throw new ArkerError("internal", `signed GET failed: ${signed.status}`, signed.status);
       return new Uint8Array(await signed.arrayBuffer());
@@ -1769,7 +1646,7 @@ export class VM {
       const work = recoveryWork(lastError);
       const again = lastError.code === "unavailable" && (work === undefined || work === "not_started");
       if (!again || attempt === attempts - 1) break;
-      await this._client._call().sleep(this._client._retryDelay(attempt));
+      await this._client._limits().sleep(this._client._retryDelay(attempt));
     }
     throw lastError ?? new ArkerError("internal", "write failed", 200);
   }
@@ -1827,78 +1704,6 @@ export class VM {
     return this._client._request("PATCH", vmPath(this.id), body, this.baseUrl);
   }
 
-  async delete(): Promise<DeleteVmResponse> {
-    return this._client._request("DELETE", vmPath(this.id), undefined, this.baseUrl);
-  }
-
-  /**
-   * Restart this VM from its disk. Running commands are cancelled, and anything
-   * held only in memory is lost. Sessions keep their working directory and
-   * exported environment variables. Resolves once the VM is ready.
-   */
-  async restart(): Promise<void> {
-    await this._client._request("POST", `${vmPath(this.id)}/restart`, undefined, this.baseUrl);
-  }
-
-  /**
-   * Read this VM's network policy document.
-   */
-  async getPolicies(): Promise<PolicyDoc> {
-    return this._client._request<PolicyDoc>("GET", `${vmPath(this.id)}/policies`, undefined, this.baseUrl);
-  }
-
-  /**
-   * Replace this VM's network rules with the ordered list in `doc`. Schedule
-   * rules are kept, and so are secrets `doc` does not name. An empty doc
-   * removes every network rule, which allows all traffic. To change rules by
-   * id, use `update({ policies: { rules } })`. The response is the stored
-   * policy document, including response-only hostname and warning fields.
-   *
-   *     await vm.setPolicies({
-   *       policies: [
-   *         { type: "outbound",
-   *           match: { hosts: ["github.com"], ports: [443] },
-   *           action: "allow" },
-   *         { type: "outbound", action: "deny" },
-   *       ],
-   *     });
-   */
-  async setPolicies(doc: PolicyDoc): Promise<PolicyDoc> {
-    return this._client._request<PolicyDoc>("PUT", `${vmPath(this.id)}/policies`, doc, this.baseUrl);
-  }
-
-  // ── Mounts: bindings of a filesystem into this VM at a path ────────
-  async listMounts(opts: ListMountsOptions = {}): Promise<ListMountsResponse> {
-    const query: ListMountsParameters = {
-      cursor: opts.cursor, limit: opts.limit, filesystem_id: opts.filesystemId,
-    };
-    return this._client._request("GET", buildQuery(`${vmPath(this.id)}/mounts`, query), undefined, this.baseUrl);
-  }
-
-  async createMount(request: {
-    filesystemId: MountCreateRequest["filesystem_id"];
-    path?: MountCreateRequest["path"];
-  }): Promise<Mount> {
-    const body: MountCreateRequest = {
-      filesystem_id: request.filesystemId,
-      path: request.path,
-    };
-    return this._client._request<Mount>("POST", `${vmPath(this.id)}/mounts`, body, this.baseUrl);
-  }
-
-  async deleteMount(mountId: string): Promise<DeleteMountResponse> {
-    return this._client._request("DELETE", `${vmPath(this.id)}/mounts/${pathSegment(mountId)}`, undefined, this.baseUrl);
-  }
-
-  // ── Runs ──────────────────────────────────────────────────────────
-  async listRuns(opts: ListRunsOptions = {}): Promise<ListRunsResponse> {
-    const query: ListRunsParameters = {
-      cursor: opts.cursor, limit: opts.limit, state: opts.state,
-      started_after: opts.startedAfter, started_before: opts.startedBefore, completed_after: opts.completedAfter,
-    };
-    return this._client._request("GET", buildQuery(`${vmPath(this.id)}/runs`, query), undefined, this.baseUrl);
-  }
-
   /** Fetch a past run.
    *
    * `stdout`/`stderr` come back decoded, the same as {@link run}, alongside
@@ -1911,57 +1716,6 @@ export class VM {
         undefined,
         this.baseUrl,
       ),
-    );
-  }
-
-  async cancelRun(runId: string): Promise<CancelRunResponse> {
-    return this._client._request("DELETE", `${vmPath(this.id)}/runs/${pathSegment(runId)}`, undefined, this.baseUrl);
-  }
-
-  // ── Sessions ──────────────────────────────────────────────────────
-  async listSessions(opts: ListSessionsOptions = {}): Promise<ListSessionsResponse> {
-    const query: ListSessionsParameters = {
-      cursor: opts.cursor, limit: opts.limit, state: opts.state,
-    };
-    return this._client._request("GET", buildQuery(`${vmPath(this.id)}/sessions`, query), undefined, this.baseUrl);
-  }
-
-  async createSession(request: CreateSessionRequest = {}): Promise<Session> {
-    return this._client._request("POST", `${vmPath(this.id)}/sessions`, request, this.baseUrl);
-  }
-
-  async getSession(sessionId: string): Promise<Session> {
-    return this._client._request("GET", `${vmPath(this.id)}/sessions/${pathSegment(sessionId)}`, undefined, this.baseUrl);
-  }
-
-  async deleteSession(sessionId: string): Promise<DeleteSessionResponse> {
-    return this._client._request("DELETE", `${vmPath(this.id)}/sessions/${pathSegment(sessionId)}`, undefined, this.baseUrl);
-  }
-
-  /**
-   * Update a session via `PATCH /v1/vms/{id}/sessions/{sid}`: resize its PTY
-   * (`cols`/`rows`) and/or set the idle `timeoutSecs`. Works whether or not a
-   * PTY is currently attached - the REST equivalent of {@link PtyConnection.resize}
-   * (which sends an in-band control frame on the live WebSocket).
-   */
-  async updateSession(
-    sessionId: string,
-    update: {
-      cols?: PatchSessionRequest["cols"];
-      rows?: PatchSessionRequest["rows"];
-      timeoutSecs?: PatchSessionRequest["timeout_secs"];
-    },
-  ): Promise<PatchSessionResponse> {
-    const request: PatchSessionRequest = {
-      cols: update.cols,
-      rows: update.rows,
-      timeout_secs: update.timeoutSecs,
-    };
-    return this._client._request<PatchSessionResponse>(
-      "PATCH",
-      `${vmPath(this.id)}/sessions/${pathSegment(sessionId)}`,
-      request,
-      this.baseUrl,
     );
   }
 
@@ -1989,7 +1743,7 @@ export class VM {
     }
     const url = buildPtyWebSocketUrl(this.baseUrl, this.id, sessionId, { ...params, ticket });
     const factory = options.webSocketFactory ?? (useTicket ? browserPtyWebSocketFactory : nodePtyWebSocketFactory);
-    const socket = await vm._client._call().run(async (signal) => {
+    const socket = await vm._client._limits().run(async (signal) => {
       const opened = await factory(url, useTicket ? {} : { headers: this._client._authHeaders() });
       if (signal.aborted) opened.close();
       return opened;
@@ -2000,11 +1754,13 @@ export class VM {
 
 // ── Helpers ────────────────────────────────────────────────────────
 
-function buildQuery(path: string, params: Record<string, unknown>): string {
+function buildQuery(path: string, params: Record<string, unknown> = {}): string {
   const usp = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (value === undefined || value === null) continue;
-    if (typeof value === "object") {
+    if (Array.isArray(value)) {
+      for (const item of value) usp.append(key, String(item));
+    } else if (typeof value === "object") {
       for (const [name, item] of Object.entries(value)) usp.append(`${key}[${name}]`, String(item));
     } else usp.append(key, String(value));
   }

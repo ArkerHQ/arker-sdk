@@ -15,10 +15,11 @@ MANAGED_PATHS = (
     Path("typescript/src/generated/api-types.ts"),
     Path("python/src/arker/generated/api_models.py"),
     Path("go/generated.go"),
+    Path("python/src/arker/generated/methods.py"),
+    Path("typescript/src/generated/methods.ts"),
 )
 TYPESCRIPT_PATH = MANAGED_PATHS[1]
 PYTHON_PATH = MANAGED_PATHS[2]
-GO_PATH = MANAGED_PATHS[3]
 
 
 def run(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -42,7 +43,7 @@ def test_generation_is_deterministic_for_every_language() -> None:
                 output,
             )
 
-        for relative_path in (TYPESCRIPT_PATH, PYTHON_PATH, GO_PATH):
+        for relative_path in MANAGED_PATHS[1:]:
             first_bytes = (Path(first) / relative_path).read_bytes()
             second_bytes = (Path(second) / relative_path).read_bytes()
             assert first_bytes == second_bytes
@@ -109,16 +110,8 @@ def test_public_wire_types_are_generated() -> None:
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
     }
     assert {
-        "ListFilesystemsParameters",
-        "ListOrgRunsParameters",
-        "ListRunsParameters",
-        "ListSessionsParameters",
-        "ListMountsParameters",
-        "ListVmsParameters",
-        "PatchSessionRequest",
         "PatchVmRequest",
         "RunRequest",
-        "MountCreateRequest",
         "SyncReadOperationRequest",
         "SyncWriteOperationRequest",
     }.issubset(called_python_models)

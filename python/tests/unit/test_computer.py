@@ -16,6 +16,7 @@ import httpx2 as httpx
 import pytest
 
 import arker.computer as sdk
+from arker import ListOrgRunsResponse, WhoamiResponse
 from arker.generated.api_models import PolicyDoc, PolicyEntry, PolicyMatch
 
 
@@ -274,7 +275,7 @@ def test_whoami_uses_authenticated_control_plane() -> None:
             retry=False,
         ).whoami()
 
-    assert isinstance(identity, sdk.WhoamiResponse)
+    assert isinstance(identity, WhoamiResponse)
     assert identity.org_id == "org_01"
     assert identity.org_name == "ArkerHQ"
 
@@ -685,7 +686,7 @@ def test_list_uses_configured_base_url() -> None:
     t.add_json(
         lambda method, url: (
             method == "GET"
-            and url == "https://arker.ai/api/v1/vms?region=us-west-2&provider=aws&org_id=ArkerHQ&public=True&state=idle"
+            and url == "https://arker.ai/api/v1/vms?region=us-west-2&provider=aws&org_id=ArkerHQ&public=true&state=idle"
         ),
         200,
         {
@@ -788,7 +789,7 @@ def test_list_runs_uses_control_plane_and_filters() -> None:
         lambda method, url: (
             method == "GET"
             and url
-            == "https://control.invalid/api/v1/runs?since=10&until=20&vm=vm_1&vms=vm_2%2Cvm_3&search=pytest&limit=25&offset=5&lite=True&runtime=fc&endpoint=run&actions=run%2Cfork&status=success%2Cinternal&status_min=200&status_max=599&sort=when&dir=asc"
+            == "https://control.invalid/api/v1/runs?since=10&until=20&vm=vm_1&vms=vm_2%2Cvm_3&search=pytest&limit=25&offset=5&lite=true&runtime=fc&endpoint=run&actions=run%2Cfork&status=success%2Cinternal&status_min=200&status_max=599&sort=when&dir=asc"
         ),
         200,
         {
@@ -858,7 +859,7 @@ def test_list_runs_uses_control_plane_and_filters() -> None:
             dir="asc",
         )
 
-    assert isinstance(result, sdk.ListOrgRunsResponse)
+    assert isinstance(result, ListOrgRunsResponse)
     assert result.lite is True
     assert result.rows[0].region == "us-west-2"
     assert result.rows[0].vm_vcpus == 2
@@ -3058,7 +3059,7 @@ def test_run_result_matches_the_shared_contract_fixture(monkeypatch, case: dict[
     for response in case["responses"]:
         t.add_json(
             lambda method, url, r=response: method == r["method"] and url.endswith(r["path"]),
-            200,
+            response.get("status", 200),
             response["body"],
         )
 

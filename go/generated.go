@@ -1258,9 +1258,9 @@ func (c *Client) DeletePool(ctx context.Context, poolID string) (*Pool, error) {
 // complete it returns 503, and the session stays hidden and refuses new runs
 // until a retried delete finishes it. An id that is not a session of this VM,
 // including one already deleted, returns 404.
-func (v *VM) DeleteSession(ctx context.Context, sid string) error {
+func (v *VM) DeleteSession(ctx context.Context, sessionID string) error {
 	status, err := v.client.do(ctx, call{
-		method: http.MethodDelete, base: v.baseURL, path: "/v1/vms/" + segment(v.ID) + "/sessions/" + segment(sid),
+		method: http.MethodDelete, base: v.baseURL, path: "/v1/vms/" + segment(v.ID) + "/sessions/" + segment(sessionID),
 	})
 	if status == http.StatusNotFound {
 		return nil
@@ -1321,10 +1321,10 @@ func (v *VM) getRun(ctx context.Context, runID string) (*runWire, error) {
 // GetSession calls GET /v1/vms/{id}/sessions/{sid}.
 //
 // Return one persistent VM session.
-func (v *VM) GetSession(ctx context.Context, sid string) (*Session, error) {
+func (v *VM) GetSession(ctx context.Context, sessionID string) (*Session, error) {
 	var out Session
 	_, err := v.client.do(ctx, call{
-		method: http.MethodGet, base: v.baseURL, path: "/v1/vms/" + segment(v.ID) + "/sessions/" + segment(sid),
+		method: http.MethodGet, base: v.baseURL, path: "/v1/vms/" + segment(v.ID) + "/sessions/" + segment(sessionID),
 		out: &out,
 	})
 	return &out, err
@@ -1895,9 +1895,9 @@ func (c *Client) listVMs(ctx context.Context, opts ListVMsOptions) (*vmPage, err
 // session's open terminal, attached or detached, and is the size the next
 // attach opens at. REST equivalent of the WebSocket {"type":"resize"} control
 // frame - usable from any client, attached or not.
-func (v *VM) UpdateSession(ctx context.Context, sid string, req UpdateSessionRequest) error {
+func (v *VM) UpdateSession(ctx context.Context, sessionID string, req UpdateSessionRequest) error {
 	_, err := v.client.do(ctx, call{
-		method: http.MethodPatch, base: v.baseURL, path: "/v1/vms/" + segment(v.ID) + "/sessions/" + segment(sid),
+		method: http.MethodPatch, base: v.baseURL, path: "/v1/vms/" + segment(v.ID) + "/sessions/" + segment(sessionID),
 		body: req,
 	})
 	return err

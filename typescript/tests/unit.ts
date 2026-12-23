@@ -3161,7 +3161,7 @@ await testAFailedDockerfileBuildDeletesTheVm();
 type RunResultFixture = {
   name: string;
   options: Record<string, unknown>;
-  responses: Array<{ method: string; path: string; body: unknown }>;
+  responses: Array<{ method: string; path: string; status?: number; body: unknown }>;
   expect: Record<string, unknown>;
 };
 
@@ -3185,7 +3185,7 @@ async function testRunResultsMatchTheSharedContractFixtures(): Promise<void> {
     for (const response of fixture.responses) {
       fetch.addJson(
         (method, url) => method === response.method && url.endsWith(response.path),
-        200,
+        response.status ?? 200,
         response.body,
       );
     }

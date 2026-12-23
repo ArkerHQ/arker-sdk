@@ -1,9 +1,0 @@
-# OpenAPI Generator settings for go/generated.go.
-templateDir: scripts/go-client
-files:
-  client.mustache:
-    templateType: SupportingFiles
-    destinationFilename: generated.go
-typeMappings:
-  integer: int64
-  number: float64
