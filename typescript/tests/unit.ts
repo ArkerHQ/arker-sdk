@@ -1225,7 +1225,7 @@ async function testSyncWriteDoesNotRetryAmbiguousNetworkFailure(): Promise<void>
 
 /** Holds every upload chunk until the test answers it. */
 class HeldUpload {
-  readonly chunks: Array<{ start: number; end: number; content: string; answer: (result: object) => void }> = [];
+  readonly chunks: Array<{ path: string; start: number; end: number; content: string; answer: (result: object) => void }> = [];
   readonly vm = new Arker({
     apiKey: "test",
     baseUrl: "https://example.test",
@@ -1256,23 +1256,23 @@ class HeldUpload {
 
 async function testSyncWriteSendsMiddleChunksInParallel(): Promise<void> {
   const upload = new HeldUpload();
-  const content = new Uint8Array(11 * CHUNK_SIZE + 5).map((_, index) => index % 251);
+  const content = new Uint8Array(7 * CHUNK_SIZE + 5).map((_, index) => index % 251);
   const done = upload.vm.sync("/home/user/x", content);
 
   await upload.arrived(1);
   upload.chunks[0]!.answer({});
-  await upload.arrived(9);
-  upload.chunks[8]!.answer({});
-  await upload.arrived(10);
-  for (const index of [9, 7, 6, 5, 4, 3, 2]) upload.chunks[index]!.answer({});
-  await upload.arrived(11);
-  upload.chunks[10]!.answer({});
+  await upload.arrived(5);
+  upload.chunks[4]!.answer({});
+  await upload.arrived(6);
+  for (const index of [5, 3, 2]) upload.chunks[index]!.answer({});
+  await upload.arrived(7);
+  upload.chunks[6]!.answer({});
   // The last chunk waits for the one still unanswered.
-  await upload.arrived(11);
+  await upload.arrived(7);
   upload.chunks[1]!.answer({});
-  await upload.arrived(12);
-  assert.equal(upload.chunks[11]!.end, content.length);
-  upload.chunks[11]!.answer({ complete: true, written: true });
+  await upload.arrived(8);
+  assert.equal(upload.chunks[7]!.end, content.length);
+  upload.chunks[7]!.answer({ complete: true, written: true });
   await done;
 
   const received = new Uint8Array(content.length);
@@ -1283,19 +1283,33 @@ async function testSyncWriteSendsMiddleChunksInParallel(): Promise<void> {
 async function testSyncWriteStopsAfterAFailedChunk(): Promise<void> {
   const upload = new HeldUpload();
   let settled = false;
-  const done = upload.vm.sync("/home/user/x", new Uint8Array(12 * CHUNK_SIZE)).finally(() => { settled = true; });
+  const done = upload.vm.sync("/home/user/x", new Uint8Array(8 * CHUNK_SIZE)).finally(() => { settled = true; });
   const rejected = assert.rejects(done, /disk full/);
 
   await upload.arrived(1);
   upload.chunks[0]!.answer({});
-  await upload.arrived(9);
+  await upload.arrived(5);
   upload.chunks[2]!.answer({ error: { code: "internal", message: "disk full" } });
-  for (const index of [1, 3, 4, 5, 6, 7]) upload.chunks[index]!.answer({});
-  await upload.arrived(9);
+  for (const index of [1, 3]) upload.chunks[index]!.answer({});
+  await upload.arrived(5);
   assert.equal(settled, false);
-  upload.chunks[8]!.answer({});
+  upload.chunks[4]!.answer({});
   await rejected;
-  await upload.arrived(9);
+  await upload.arrived(5);
+}
+
+async function testSyncWriteSendsOneChunkAtATimeBesideAnotherUpload(): Promise<void> {
+  const upload = new HeldUpload();
+  const paths = ["/home/user/a", "/home/user/b"];
+  const done = Promise.all(paths.map((path) => upload.vm.sync(path, new Uint8Array(4 * CHUNK_SIZE))));
+
+  for (let sent = 2; sent <= 8; sent += 2) {
+    await upload.arrived(sent);
+    const round = upload.chunks.slice(sent - 2);
+    assert.deepEqual(round.map((chunk) => chunk.path).sort(), paths);
+    for (const chunk of round) chunk.answer(sent === 8 ? { complete: true, written: true } : {});
+  }
+  await done;
 }
 
 async function testSyncSecretWriteSetsWireFlag(): Promise<void> {
@@ -1787,6 +1801,7 @@ await testMutationDoesNotRetryServerUnknownOutcome();
 await testSyncWriteDoesNotRetryAmbiguousNetworkFailure();
 await testSyncWriteSendsMiddleChunksInParallel();
 await testSyncWriteStopsAfterAFailedChunk();
+await testSyncWriteSendsOneChunkAtATimeBesideAnotherUpload();
 await testSyncSecretWriteSetsWireFlag();
 await testRestart();
 await testGetAndSetPolicies();
