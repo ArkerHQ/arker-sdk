@@ -245,7 +245,10 @@ export abstract class ClientMethods {
     return this._call("GET", `/v1/api-keys`, { control: true });
   }
 
-  /** A complete record of compute and administrative operations. */
+  /**
+   * A record of compute and administrative operations. Requests to a VM's ports and refused outbound
+   * requests are not listed.
+   */
   async listEvents(opts: ListEventsOptions = {}): Promise<Schemas["ListEventsResponse"]> {
     return this._call("GET", `/v1/events`, { query: { search: opts.search, category: opts.category, actions: opts.actions, states: opts.states, regions: opts.regions, vm_ids: opts.vmIds, actors: opts.actors, actor_types: opts.actorTypes, request_ids: opts.requestIds, error_codes: opts.errorCodes, exit_code: opts.exitCode, requested_at_gte: opts.requestedAtGte, requested_at_lt: opts.requestedAtLt, started_at_gte: opts.startedAtGte, started_at_lt: opts.startedAtLt, ended_at_gte: opts.endedAtGte, ended_at_lt: opts.endedAtLt, duration_ms_gte: opts.durationMsGte, duration_ms_lt: opts.durationMsLt, order_by: opts.orderBy, order: opts.order, limit: opts.limit, cursor: opts.cursor }, control: true });
   }
@@ -320,8 +323,8 @@ export abstract class ClientMethods {
   }
 
   /**
-   * Revoke an API key; requests with it are refused from then on. A key limited to a pool manages that
-   * pool's keys only; a key limited to VMs manages none.
+   * Revoke an API key; requests with it are refused within about 30 seconds. A key limited to a pool
+   * manages that pool's keys only; a key limited to VMs manages none.
    */
   async revokeApiKey(apiKeyId: string): Promise<void> {
     await this._call("DELETE", `/v1/api-keys/${segment(apiKeyId)}`, { control: true });

@@ -902,7 +902,7 @@ export interface paths {
         post?: never;
         /**
          * Revoke an API key
-         * @description Revoke an API key; requests with it are refused from then on. A key limited to a pool manages that pool's keys only; a key limited to VMs manages none.
+         * @description Revoke an API key; requests with it are refused within about 30 seconds. A key limited to a pool manages that pool's keys only; a key limited to VMs manages none.
          */
         delete: operations["revokeApiKey"];
         options?: never;
@@ -919,7 +919,7 @@ export interface paths {
         };
         /**
          * List events
-         * @description A complete record of compute and administrative operations.
+         * @description A record of compute and administrative operations. Requests to a VM's ports and refused outbound requests are not listed.
          */
         get: operations["listEvents"];
         put?: never;
@@ -1108,7 +1108,7 @@ export interface components {
              */
             wake?: boolean;
         };
-        /** @description Mutate-and-forward. Host/path/header/body values support request-time `$`-token interpolation: `$domain`, `$path`, `$method`, `$vm_id`, `$body` (the request body as received, also `${…}`-braced), `${header:NAME}` (the request's header NAME, on inbound rules), and `$$` for a literal `$`. An outbound rule's `host` may use only `$domain`, `$vm_id` and `${secret:NAME}`, so the guest's request cannot choose where it is sent. Unknown/unresolved tokens pass through unchanged. */
+        /** @description Mutate-and-forward. Host/path/header/body values support request-time `$`-token interpolation: `$domain`, `$path`, `$method`, `$vm_id`, `$body` (the request body as received, also `${…}`-braced), `${header:NAME}` (the request's header NAME, on inbound rules), and `$$` for a literal `$`. An outbound rule's `host` may use only `$domain`, `$vm_id` and `${secret:NAME}`, so the guest's request cannot choose where it is sent. Unknown/unresolved tokens pass through unchanged, except `${secret:NAME}`: a write is refused unless the policy's `secrets` holds NAME. */
         Rewrite: {
             /** @description Replacement request host. */
             host?: string;
@@ -1125,7 +1125,7 @@ export interface components {
             /** @description Replace the request body entirely with this (interpolated) value; `$body` re-injects the original body. Absent = body forwarded unchanged. */
             body?: string;
         };
-        /** @description `action.gate` performs an outbound HTTP authorization check before opening the VM's matching connection. A response status in `allow_on_status` permits the connection and applies any sibling `rewrite`; any other status denies it. Timeouts and connection failures follow `deny_on_timeout`, which defaults to deny. `path`, header values, and string leaves of `body` support `$` substitution with the documented request variables. `host` is not substituted. Injected JSON values are escaped, and gate requests reject private, link-local, and internal destinations. */
+        /** @description `action.gate` performs an outbound HTTP authorization check before opening the VM's matching connection. A response status in `allow_on_status` permits the connection and applies any sibling `rewrite`; any other status denies it. Timeouts and connection failures follow `deny_on_timeout`, which defaults to deny. `path`, header values, and string leaves of `body` support `$` substitution with the documented request variables; a write is refused unless the policy's `secrets` holds each `${secret:NAME}` they name. `host` is not substituted. Injected JSON values are escaped, and gate requests reject private, link-local, and internal destinations. */
         Gate: {
             /** @description Target endpoint INCLUDING scheme, e.g. https://authz.example.com. Not interpolated. */
             host: string;
@@ -1611,7 +1611,7 @@ export interface components {
             cancelled: boolean;
         };
         CreateSessionRequest: {
-            /** @description Environment variables to set for the session. */
+            /** @description Environment variables to set for the session. On a Linux VM, use names of ASCII letters, digits and `_` that do not start with a digit, and no value has a NUL. On a Windows VM a name is not empty and has no `=`, no name or value has a carriage return, line feed or NUL, and each variable fits in one batch-file `set` line of at most 8191 bytes once escaped. A variable that would make every run in the session fail is refused with a 400. */
             env?: {
                 [key: string]: string;
             } | null;
@@ -2189,9 +2189,9 @@ export interface components {
             /** @description Correlation identifier safe to give to support. */
             request_id: string;
             request: components["schemas"]["RequestContext"];
-            /** @description Scheduling hint in seconds, mirrored by Retry-After. Does not establish that replay is safe. */
+            /** @description Seconds to wait before sending the same request again, mirrored by Retry-After. Sent only when that is safe. */
             retry_after?: number;
-            /** @description Scheduling hint in seconds, mirrored by Retry-After. Does not establish that replay is safe. */
+            /** @description Seconds to wait before sending the same request again, mirrored by Retry-After. Sent only when that is safe. */
             retry_after_seconds?: number;
         } & components["schemas"]["ErrorExecutionContext"];
         ByteAmount: {
@@ -3214,7 +3214,7 @@ export interface components {
             rules?: {
                 [key: string]: components["schemas"]["PolicyRule"] | components["schemas"]["ScheduleRule"] | components["schemas"]["LifecycleRule"] | null;
             };
-            /** @description Secrets to write, referenced by `${secret:NAME}` in rewrite actions, match values and `auth.token`. A value replaces the secret with that name; `null` removes it. Secrets not named here are kept. Values are encrypted at rest and masked as `***` in responses; `***` is not accepted as a value. */
+            /** @description Secrets to write, referenced by `${secret:NAME}` in rewrite actions, match values and `auth.token`. A value replaces the secret with that name; `null` removes it, and a write that removes a secret a rule still names is refused. Secrets not named here are kept. Values are encrypted at rest and masked as `***` in responses; `***` is not accepted as a value. */
             secrets?: {
                 [key: string]: string | null;
             };
@@ -4086,6 +4086,11 @@ export interface components {
              * @description When the action ended.
              */
             ended_at: string | null;
+            /**
+             * Format: date-time
+             * @description When the event last changed: about every minute on a `vm_running` that goes on.
+             */
+            updated_at: string;
             /** @description How long the action took. */
             duration_ms: number | null;
             /** @description Who acted. */
@@ -4580,7 +4585,7 @@ export interface components {
     };
     requestBodies: never;
     headers: {
-        /** @description Delay in seconds before retrying a transiently unavailable request. */
+        /** @description Seconds to wait before sending the same request again. Sent only when that is safe: the request did nothing, or doing it twice acts as doing it once. */
         RetryAfter: number;
         /**
          * @description Required on 405. Comma-separated allowed HTTP methods, matching error.details.allowed_methods.

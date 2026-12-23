@@ -192,7 +192,12 @@ type CreatePoolRequest struct {
 }
 
 type CreateSessionRequest struct {
-	// Environment variables to set for the session.
+	// Environment variables to set for the session. On a Linux VM, use names of
+	// ASCII letters, digits and `_` that do not start with a digit, and no value
+	// has a NUL. On a Windows VM a name is not empty and has no `=`, no name or
+	// value has a carriage return, line feed or NUL, and each variable fits in one
+	// batch-file `set` line of at most 8191 bytes once escaped. A variable that
+	// would make every run in the session fail is refused with a 400.
 	Env map[string]string `json:"env,omitempty"`
 	// Directory the session's shell starts in, unless the image declares a WORKDIR.
 	// Omitted, it starts in the image's WORKDIR, else the run user's home
@@ -237,6 +242,9 @@ type Event struct {
 	StartedAt *string `json:"started_at"`
 	// When the action ended.
 	EndedAt *string `json:"ended_at"`
+	// When the event last changed: about every minute on a `vm_running` that goes
+	// on.
+	UpdatedAt string `json:"updated_at"`
 	// How long the action took.
 	DurationMs *int64 `json:"duration_ms"`
 	// Who acted.
@@ -1495,7 +1503,8 @@ type ListEventsOptions struct {
 
 // ListEvents calls GET /v1/events.
 //
-// A complete record of compute and administrative operations.
+// A record of compute and administrative operations. Requests to a VM's ports
+// and refused outbound requests are not listed.
 func (c *Client) ListEvents(ctx context.Context, opts ListEventsOptions) (*EventList, error) {
 	q := newQuery()
 	q.str("search", opts.Search)
@@ -1999,8 +2008,9 @@ func (c *Client) RetirePoolWorker(ctx context.Context, poolID string, workerID s
 
 // RevokeAPIKey calls DELETE /v1/api-keys/{api_key_id}.
 //
-// Revoke an API key; requests with it are refused from then on. A key limited
-// to a pool manages that pool's keys only; a key limited to VMs manages none.
+// Revoke an API key; requests with it are refused within about 30 seconds. A
+// key limited to a pool manages that pool's keys only; a key limited to VMs
+// manages none.
 func (c *Client) RevokeAPIKey(ctx context.Context, apiKeyID string) error {
 	_, err := c.do(ctx, call{
 		method: http.MethodDelete, base: c.controlURL, path: "/v1/api-keys/" + segment(apiKeyID),

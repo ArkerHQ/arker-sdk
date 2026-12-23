@@ -711,6 +711,7 @@
       },
       "patch": {
         "operationId": "patchVm",
+        "x-arker-repeatable": true,
         "tags": [
           "VMs"
         ],
@@ -1553,6 +1554,7 @@
       },
       "patch": {
         "operationId": "patchSession",
+        "x-arker-repeatable": true,
         "tags": [
           "Sessions"
         ],
@@ -1812,6 +1814,7 @@
       ],
       "post": {
         "operationId": "mintSessionPtyTicket",
+        "x-arker-repeatable": true,
         "tags": [
           "PTY"
         ],
@@ -1878,6 +1881,7 @@
       ],
       "post": {
         "operationId": "createMount",
+        "x-arker-repeatable": true,
         "tags": [
           "Filesystems"
         ],
@@ -2081,6 +2085,7 @@
       ],
       "post": {
         "operationId": "sync",
+        "x-arker-repeatable": true,
         "tags": [
           "Sync"
         ],
@@ -2550,6 +2555,7 @@
       },
       "patch": {
         "operationId": "updatePool",
+        "x-arker-repeatable": true,
         "tags": [
           "Pools"
         ],
@@ -3133,6 +3139,7 @@
       },
       "patch": {
         "operationId": "renewWorkerVmSnapshot",
+        "x-arker-repeatable": true,
         "tags": ["Pools"],
         "summary": "Renew a VM snapshot reservation",
         "description": "Extend a reservation's upload lease while the worker process still owns the same VM generation and the lease has not run out.",
@@ -3329,7 +3336,7 @@
           "API keys"
         ],
         "summary": "Revoke an API key",
-        "description": "Revoke an API key; requests with it are refused from then on. A key limited to a pool manages that pool's keys only; a key limited to VMs manages none.",
+        "description": "Revoke an API key; requests with it are refused within about 30 seconds. A key limited to a pool manages that pool's keys only; a key limited to VMs manages none.",
         "responses": {
           "204": {
             "description": "The key is revoked."
@@ -3362,7 +3369,7 @@
           "Events"
         ],
         "summary": "List events",
-        "description": "A complete record of compute and administrative operations.",
+        "description": "A record of compute and administrative operations. Requests to a VM's ports and refused outbound requests are not listed.",
         "parameters": [
           {
             "name": "search",
@@ -3796,7 +3803,7 @@
     },
     "headers": {
       "RetryAfter": {
-        "description": "Delay in seconds before retrying a transiently unavailable request.",
+        "description": "Seconds to wait before sending the same request again. Sent only when that is safe: the request did nothing, or doing it twice acts as doing it once.",
         "schema": {
           "type": "integer",
           "minimum": 0
@@ -5800,7 +5807,7 @@
       "Rewrite": {
         "type": "object",
         "additionalProperties": false,
-        "description": "Mutate-and-forward. Host/path/header/body values support request-time `$`-token interpolation: `$domain`, `$path`, `$method`, `$vm_id`, `$body` (the request body as received, also `${\u2026}`-braced), `${header:NAME}` (the request's header NAME, on inbound rules), and `$$` for a literal `$`. An outbound rule's `host` may use only `$domain`, `$vm_id` and `${secret:NAME}`, so the guest's request cannot choose where it is sent. Unknown/unresolved tokens pass through unchanged.",
+        "description": "Mutate-and-forward. Host/path/header/body values support request-time `$`-token interpolation: `$domain`, `$path`, `$method`, `$vm_id`, `$body` (the request body as received, also `${\u2026}`-braced), `${header:NAME}` (the request's header NAME, on inbound rules), and `$$` for a literal `$`. An outbound rule's `host` may use only `$domain`, `$vm_id` and `${secret:NAME}`, so the guest's request cannot choose where it is sent. Unknown/unresolved tokens pass through unchanged, except `${secret:NAME}`: a write is refused unless the policy's `secrets` holds NAME.",
         "properties": {
           "host": {
             "description": "Replacement request host.",
@@ -5844,7 +5851,7 @@
           "host",
           "allow_on_status"
         ],
-        "description": "`action.gate` performs an outbound HTTP authorization check before opening the VM's matching connection. A response status in `allow_on_status` permits the connection and applies any sibling `rewrite`; any other status denies it. Timeouts and connection failures follow `deny_on_timeout`, which defaults to deny. `path`, header values, and string leaves of `body` support `$` substitution with the documented request variables. `host` is not substituted. Injected JSON values are escaped, and gate requests reject private, link-local, and internal destinations.",
+        "description": "`action.gate` performs an outbound HTTP authorization check before opening the VM's matching connection. A response status in `allow_on_status` permits the connection and applies any sibling `rewrite`; any other status denies it. Timeouts and connection failures follow `deny_on_timeout`, which defaults to deny. `path`, header values, and string leaves of `body` support `$` substitution with the documented request variables; a write is refused unless the policy's `secrets` holds each `${secret:NAME}` they name. `host` is not substituted. Injected JSON values are escaped, and gate requests reject private, link-local, and internal destinations.",
         "properties": {
           "host": {
             "type": "string",
@@ -7381,7 +7388,7 @@
         "additionalProperties": false,
         "properties": {
           "env": {
-            "description": "Environment variables to set for the session.",
+            "description": "Environment variables to set for the session. On a Linux VM, use names of ASCII letters, digits and `_` that do not start with a digit, and no value has a NUL. On a Windows VM a name is not empty and has no `=`, no name or value has a carriage return, line feed or NUL, and each variable fits in one batch-file `set` line of at most 8191 bytes once escaped. A variable that would make every run in the session fail is refused with a 400.",
             "anyOf": [
               {
                 "type": "object",
@@ -9395,13 +9402,13 @@
           "retry_after": {
             "type": "integer",
             "minimum": 0,
-            "description": "Scheduling hint in seconds, mirrored by Retry-After. Does not establish that replay is safe.",
+            "description": "Seconds to wait before sending the same request again, mirrored by Retry-After. Sent only when that is safe.",
             "maximum": 4294967295
           },
           "retry_after_seconds": {
             "type": "integer",
             "minimum": 0,
-            "description": "Scheduling hint in seconds, mirrored by Retry-After. Does not establish that replay is safe.",
+            "description": "Seconds to wait before sending the same request again, mirrored by Retry-After. Sent only when that is safe.",
             "maximum": 4294967295
           }
         },
@@ -12249,7 +12256,7 @@
                 "null"
               ]
             },
-            "description": "Secrets to write, referenced by `${secret:NAME}` in rewrite actions, match values and `auth.token`. A value replaces the secret with that name; `null` removes it. Secrets not named here are kept. Values are encrypted at rest and masked as `***` in responses; `***` is not accepted as a value."
+            "description": "Secrets to write, referenced by `${secret:NAME}` in rewrite actions, match values and `auth.token`. A value replaces the secret with that name; `null` removes it, and a write that removes a secret a rule still names is refused. Secrets not named here are kept. Values are encrypted at rest and masked as `***` in responses; `***` is not accepted as a value."
           },
           "policies": {
             "type": [
@@ -14589,6 +14596,7 @@
           "requested_at",
           "started_at",
           "ended_at",
+          "updated_at",
           "duration_ms",
           "actor",
           "region",
@@ -14640,6 +14648,11 @@
             ],
             "format": "date-time",
             "description": "When the action ended."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the event last changed: about every minute on a `vm_running` that goes on."
           },
           "duration_ms": {
             "type": [

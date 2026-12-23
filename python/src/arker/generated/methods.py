@@ -114,7 +114,8 @@ class ClientMethods:
         limit: int | None = None,
         cursor: str | None = None,
     ) -> ListEventsResponse:
-        """A complete record of compute and administrative operations."""
+        """A record of compute and administrative operations. Requests to a VM's ports and refused outbound
+        requests are not listed."""
         return self._call(
             ListEventsResponse,
             "GET",
@@ -383,8 +384,8 @@ class ClientMethods:
         )
 
     def revoke_api_key(self, api_key_id: str) -> None:
-        """Revoke an API key; requests with it are refused from then on. A key limited to a pool manages that
-        pool's keys only; a key limited to VMs manages none."""
+        """Revoke an API key; requests with it are refused within about 30 seconds. A key limited to a pool
+        manages that pool's keys only; a key limited to VMs manages none."""
         return self._call(None, "DELETE", f"/v1/api-keys/{_segment(api_key_id)}", control=True)
 
     def update_pool(self, pool_id: str, request: UpdatePoolRequest | dict[str, Any]) -> Pool:
