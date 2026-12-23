@@ -516,7 +516,7 @@ class Arker(ClientMethods):
         info = _vm_info(self._request("GET", _vm_path(vm_id), base_url=base_url))
         return VM(self, vm_id, self._vm_base_url(info.provider, info.region, base_url), info)
 
-    # ── Filesystems (org-scoped, control-plane) ─────────────────────────
+    # ── Pools (org-scoped, control-plane) ────────────────────────────────
     def rename_pool(self, pool_id: str, name: str | None) -> Pool:
         return self.update_pool(pool_id, {"name": name})
 
@@ -528,7 +528,7 @@ class Arker(ClientMethods):
             raise ValueError(f"{pool.type} pools do not support commitments")
         return client.update_pool(pool_id, UpdatePoolRequest(commitments=[*pool.commitments, commitment]))
 
-    # ── API keys (org-scoped, control-plane) ────────────────────────────
+    # ── Requests ─────────────────────────────────────────────────────────
     def _call(
         self,
         returns: Any,
@@ -1214,7 +1214,6 @@ class VM(VmMethods):
             with contextlib.suppress(OSError):
                 os.unlink(tar_local)
 
-    # ── Mounts: bindings of a filesystem into this VM at a path ────────
     # ── Runs ──────────────────────────────────────────────────────────
     def get_run(self, run_id: str) -> RunRecord:
         """Fetch a past run.
@@ -1232,7 +1231,6 @@ class VM(VmMethods):
         )
         return _decode_run_record(wire)
 
-    # ── Sessions ──────────────────────────────────────────────────────
     # ── Interactive PTY ────────────────────────────────────────────────
     def connect_pty(
         self,
