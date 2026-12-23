@@ -1315,6 +1315,14 @@ async function testRunShowsPartialOutputBeforeCompletion(): Promise<void> {
   });
 }
 
+async function testARunEndedByAPromptPrintsItsOutput(): Promise<void> {
+  await withCapturedServer((_request, res) => jsonResponse(res, completedRun({ stdout: ">>> ", exit_code: null })), async (baseUrl) => {
+    const result = await runCli(baseUrl, ["run", "vm_1", "python3"]);
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(stdoutText(result), ">>> ");
+  });
+}
+
 async function testStructuredErrorsDoNotRepeatCode(): Promise<void> {
   await withCapturedServer((_request, res) => jsonResponse(res, {
     error: {
@@ -1626,6 +1634,7 @@ await testNoPipeReadsFileBytes();
 await testShellSetupUsesPackagedCli();
 await testShellRequiresVmOrSourceBeforeRequest();
 await testRunShowsPartialOutputBeforeCompletion();
+await testARunEndedByAPromptPrintsItsOutput();
 await testStructuredErrorsDoNotRepeatCode();
 await testFalseMutationResultsExitNonzero();
 await testRemainingHttpCommandSurface();

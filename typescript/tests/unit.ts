@@ -2617,6 +2617,19 @@ async function testWaitForRunPreservesFailureWithTruncatedTerminalOutput(): Prom
   }
 }
 
+async function testARunEndedByAPromptHasNoExitCode(): Promise<void> {
+  // `run("python3")` ends at the interpreter's prompt: it completed, with output and no status.
+  const atPrompt = { ...COMPLETED_RUN, stdout: ">>> ", exit_code: null };
+  const inline = (async () => Response.json(atPrompt)) as unknown as typeof globalThis.fetch;
+  const polled = pollingFetch(() => ({ status: 200, body: atPrompt })).fetch;
+  for (const fetch of [inline, polled]) {
+    const result = await withFakeClock(() => pollingClient(fetch).vm("vm_1").run("python3")) as CompletedRunResult;
+    assert.equal(result.exitCode, null);
+    assert.equal(result.state, "completed");
+    assert.equal(result.stdout, ">>> ");
+  }
+}
+
 async function testUnsetTimeoutNeverGivesUpOnAStillRunningRun(): Promise<void> {
   // Advance virtual time past one hour to verify that an unset timeout remains
   // unbounded.
@@ -2684,6 +2697,7 @@ async function testTimeToBackgroundZeroReturnsTheAckWithoutPolling(): Promise<vo
 await testWaitForRunEmitsOnlyNewOutputBytes();
 await testWaitForRunReportsReplacedCaptureWithoutFailingTheRun();
 await testWaitForRunPreservesFailureWithTruncatedTerminalOutput();
+await testARunEndedByAPromptHasNoExitCode();
 await testUnsetTimeoutNeverGivesUpOnAStillRunningRun();
 await testExplicitTimeoutStillBoundsTheWait();
 await testPollingGivesUpWhenTheServiceStopsAnswering();
