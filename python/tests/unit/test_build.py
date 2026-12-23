@@ -73,6 +73,8 @@ def test_build_cases_shared_by_every_sdk(case, tmp_path, monkeypatch):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content)
         path.chmod(0o755 if content.startswith("#!") else 0o644)
+    for link, leads_to in case.get("links", {}).items():
+        (tmp_path / link).symlink_to(leads_to)
 
     def download(url, timeout=None):
         if url not in case["downloads"]:

@@ -408,8 +408,8 @@ class Arker(ClientMethods):
         processes or restarts, where you can reconstruct the same key.
         The key is one-shot and bound to the VM it made: reusing it for a
         different request is a 409, and reusing it once that VM is deleted is a
-        404, never a second machine. Maximum 64 characters. A Dockerfile build
-        that fails deletes its VM, so its error carries no key.
+        404, never a second machine. Maximum 64 characters. With a Dockerfile it
+        is refused: a build is many requests, and one that fails deletes its VM.
 
         ``idempotency`` is accepted and does nothing; leave it out.
         """
@@ -465,6 +465,14 @@ class Arker(ClientMethods):
     ) -> VM:
         from .build import apply_steps
         from .build_spec import DockerfileError, parse_dockerfile
+
+        if fork_options.get("idempotency_key"):
+            raise ArkerError(
+                "bad_request",
+                "fork: idempotency_key is not supported with dockerfile: a build is many requests, so a key cannot "
+                "make it repeatable. Fork without a key, or fork the image with the key",
+                400,
+            )
 
         path = os.path.abspath(dockerfile) if os.path.isfile(dockerfile) else None
         if path is not None:

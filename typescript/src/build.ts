@@ -19,6 +19,8 @@ export class BuildError extends Error {
 
 export type BuildOptions = {
   queueingTimeout?: number;
+  /** Stops a download; the VM's own calls have their own limits. */
+  signal?: AbortSignal;
 };
 
 /** The slice of `VM` this module uses. */
@@ -33,8 +35,8 @@ function envValue(value: string): string {
   return value.includes("$") ? `"${value.replace(/[\\"`]/g, "\\$&")}"` : shellQuote(value);
 }
 
-/** What a COPY source names, relative to the context root. */
-function find(source: string, root: string): string[] {
+/** What a COPY source names, relative to the context root, and the file or directory each one leads to. */
+function find(source: string, root: string): { name: string; real: string }[] {
   const inside = (path: string): string => {
     if (nodePath.isAbsolute(path) || nodePath.normalize(path).split(nodePath.sep)[0] === "..") {
       throw new BuildError(`COPY ${source} names a path outside the build context ${root}`);
@@ -43,9 +45,11 @@ function find(source: string, root: string): string[] {
   };
   let matches = ["."];
   for (const segment of inside(source).split("/")) {
-    const pattern = new RegExp(`^${patternSource(segment)}$`);
+    // `[12]` and `[^1-9]` mean the same in a regular expression.
+    const parts = segment.split(/(\[[^\]]+\])/).map((part, i) => (i % 2 ? part : patternSource(part)));
+    const pattern = new RegExp(`^${parts.join("")}$`);
     matches = matches.flatMap((dir) => {
-      if (!/[*?]/.test(segment)) return [nodePath.join(dir, segment)];
+      if (!/[*?[]/.test(segment)) return [nodePath.join(dir, segment)];
       const path = nodePath.join(root, dir);
       if (!fs.existsSync(path) || !fs.statSync(path).isDirectory()) return [];
       // As in a shell, a wildcard does not match a leading dot: `COPY * /app`
@@ -60,16 +64,17 @@ function find(source: string, root: string): string[] {
     throw new BuildError(`COPY ${source}: no such file or directory in the build context`);
   }
   // A symlink can also lead out of the context.
-  return matches.map((match) =>
-    inside(nodePath.relative(root, fs.realpathSync(nodePath.join(root, match))) || ".")
-      .split(nodePath.sep).join("/"));
+  return matches.map((match) => {
+    const real = inside(nodePath.relative(root, fs.realpathSync(nodePath.join(root, match))) || ".");
+    return { name: match.split(nodePath.sep).join("/"), real: real.split(nodePath.sep).join("/") };
+  });
 }
 
 /** Fetch an ADD source here, not in the VM, so the image needs no curl. */
-async function download(url: string, checksum: string | undefined): Promise<Uint8Array> {
+async function download(url: string, checksum?: string, signal?: AbortSignal): Promise<Uint8Array> {
   let payload: Uint8Array;
   try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+    const response = await fetch(url, { signal });
     if (!response.ok) throw new Error(`HTTP ${response.status} ${response.statusText}`);
     payload = new Uint8Array(await response.arrayBuffer());
   } catch (error) {
@@ -152,23 +157,25 @@ export async function applySteps(
         break;
       case "ADD": {
         const [url, dest] = args as [string, string];
-        const payload = await download(url, checksum);
+        const payload = await download(url, checksum, options.signal);
         await vm.sync(target(dest, nodePath.posix.basename(decodeURIComponent(new URL(url).pathname))), payload);
         break;
       }
       case "COPY": {
         const dest = args.at(-1)!;
-        const names = args.slice(0, -1).flatMap((source) => find(source, root)).filter((name) => !ignored(name));
-        for (const name of names) {
-          const local = nodePath.join(root, name);
+        // As in Docker, .dockerignore can leave a symlink out by its own name or by what it leads to.
+        const found = args.slice(0, -1).flatMap((source) => find(source, root))
+          .filter(({ name, real }) => !ignored(name) && !ignored(real));
+        for (const { name, real } of found) {
+          const local = nodePath.join(root, real);
           const stat = fs.statSync(local);
           if (stat.isDirectory()) {
             await vm.syncDir(local, resolve(dest), {
-              ignore: (rel: string) => ignored(nodePath.posix.join(name, rel)),
+              ignore: (rel: string) => ignored(nodePath.posix.join(real, rel)),
             });
             continue;
           }
-          const path = target(dest, nodePath.posix.basename(name), names.length > 1);
+          const path = target(dest, nodePath.posix.basename(name), found.length > 1);
           await vm.sync(path, fs.readFileSync(local));
           if (stat.mode & 0o111) await run(`chmod +x ${shellQuote(path)}`);
         }

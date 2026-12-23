@@ -41,8 +41,8 @@ def _env_value(value: str) -> str:
     return f'"{escaped}"'
 
 
-def _find(source: str, root: str) -> list[str]:
-    """What a COPY source names, relative to the context root."""
+def _find(source: str, root: str) -> list[tuple[str, str]]:
+    """What a COPY source names, relative to the context root, and the file or directory each one leads to."""
 
     def inside(path: str) -> str:
         if os.path.isabs(path) or os.path.normpath(path).split(os.sep)[0] == "..":
@@ -50,12 +50,16 @@ def _find(source: str, root: str) -> list[str]:
         return path
 
     inside(source)
-    matches = [match for match in sorted(glob.glob(source, root_dir=root)) if os.path.exists(os.path.join(root, match))]
+    names = sorted(glob.glob(source.replace("[^", "[!"), root_dir=root))
+    matches = [name for name in names if os.path.exists(os.path.join(root, name))]
     if not matches:
         raise BuildError(f"COPY {source}: no such file or directory in the build context")
     # A symlink can also lead out of the context.
-    names = [inside(os.path.relpath(os.path.realpath(os.path.join(root, match)), root)) for match in matches]
-    return [name.replace(os.sep, "/") for name in names]
+    real = [inside(os.path.relpath(os.path.realpath(os.path.join(root, match)), root)) for match in matches]
+    return [
+        (os.path.normpath(match).replace(os.sep, "/"), path.replace(os.sep, "/"))
+        for match, path in zip(matches, real)
+    ]
 
 
 def _download(step: Step) -> bytes:
@@ -132,15 +136,16 @@ def apply_steps(
             vm.sync(target(step.args[1], name), _download(step))
         elif step.instruction == "COPY":
             *sources, dest = step.args
-            names = [name for source in sources for name in _find(source, root) if not ignored(name)]
-            for name in names:
-                local = os.path.join(root, name)
+            # As in Docker, .dockerignore can leave a symlink out by its own name or by what it leads to.
+            found = [pair for source in sources for pair in _find(source, root) if not any(map(ignored, pair))]
+            for name, real in found:
+                local = os.path.join(root, real)
                 if os.path.isdir(local):
                     vm.sync_dir(
-                        local, resolve(dest), ignore=lambda rel, name=name: ignored(posixpath.normpath(f"{name}/{rel}"))
+                        local, resolve(dest), ignore=lambda rel, real=real: ignored(posixpath.normpath(f"{real}/{rel}"))
                     )
                     continue
-                path = target(dest, posixpath.basename(name), len(names) > 1)
+                path = target(dest, posixpath.basename(name), len(found) > 1)
                 with open(local, "rb") as handle:
                     vm.sync(path, handle.read())
                 if os.stat(local).st_mode & 0o111:

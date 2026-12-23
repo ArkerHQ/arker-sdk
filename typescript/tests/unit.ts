@@ -2521,6 +2521,7 @@ type DockerfileCases = {
     name: string;
     dockerfile: string;
     files?: Record<string, string>;
+    links?: Record<string, string>;
     downloads?: Record<string, string>;
     calls: string[][];
     error?: string;
@@ -2568,10 +2569,11 @@ async function testDockerfileCasesSharedByEverySdk(): Promise<void> {
 
   const realFetch = globalThis.fetch;
   try {
-    for (const { name, dockerfile, files = {}, downloads = {}, calls, error } of cases.builds) {
+    for (const { name, dockerfile, files = {}, links = {}, downloads = {}, calls, error } of cases.builds) {
       globalThis.fetch = (async (url: string) =>
         url in downloads ? new Response(downloads[url]) : new Response("", { status: 404 })) as typeof fetch;
       await withBuildContext(files, async (dir) => {
+        for (const [link, target] of Object.entries(links)) fs.symlinkSync(target, nodePath.join(dir, link));
         const vm = new FakeBuildVM();
         const build = applySteps(vm, parseDockerfile(dockerfile).steps, dir);
         if (error === undefined) await build;
@@ -2612,6 +2614,17 @@ async function testAContextAndAFileReachedThroughSymlinks(): Promise<void> {
     await assert.rejects(() => applySteps(vm, steps, nodePath.join(dir, "link")), /outside the build context/);
     assert.deepEqual(vm.calls, [["write", "/keep.txt", "k"]]);
   });
+}
+
+/** The key would give back the first call's VM, to run every step on again and delete if one failed. */
+async function testADockerfileForkRefusesACallersKey(): Promise<void> {
+  const fetch = new FakeFetch();
+  await assert.rejects(
+    () => client(fetch).fork({ dockerfile: "FROM ubuntu\n", idempotencyKey: "k" }),
+    (thrown: unknown) =>
+      thrown instanceof ArkerError && thrown.code === "bad_request" && thrown.message.includes("many requests"),
+  );
+  assert.deepEqual(fetch.calls, []);
 }
 
 async function testForkDockerfileGivesBuildStepsTheQueueingWindow(): Promise<void> {
@@ -2699,6 +2712,7 @@ await testRequestsNameTheSdkAndItsPackageVersion();
 await testDockerfileCasesSharedByEverySdk();
 await testAStepThatDoesNotExitZeroEndsTheBuild();
 await testAContextAndAFileReachedThroughSymlinks();
+await testADockerfileForkRefusesACallersKey();
 await testForkDockerfileGivesBuildStepsTheQueueingWindow();
 await testAFailedDockerfileBuildDeletesTheVm();
 
