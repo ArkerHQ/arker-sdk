@@ -229,8 +229,9 @@ func (v *VM) GetRun(ctx context.Context, runID string) (*RunRecord, error) {
 	if err != nil {
 		return nil, err
 	}
+	unfinished := wire.State != "" && !terminalRunStates[wire.State]
 	return &RunRecord{
-		RunResult: *wire.result(false), Command: wire.Command, StartedAt: wire.StartedAt,
+		RunResult: *wire.result(unfinished), Command: wire.Command, StartedAt: wire.StartedAt,
 		CompletedAt: wire.CompletedAt, RetryCount: wire.RetryCount, VMID: wire.VMID,
 	}, nil
 }
