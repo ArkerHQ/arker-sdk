@@ -270,6 +270,8 @@ func TestABuildThatCannotStartForksNothing(t *testing.T) {
 		"a caller's key":                 {Dockerfile: "FROM ubuntu\n", IdempotencyKey: "k"},
 		"an image too":                   {Dockerfile: "FROM ubuntu\n", Image: "debian"},
 		"a source VM too":                {Dockerfile: "FROM ubuntu\n", SourceVMID: "vm_1"},
+		"a source org too":               {Dockerfile: "FROM ubuntu\n", SourceOrgID: "org_1"},
+		"a named source org too":         {Dockerfile: "FROM ubuntu\n", SourceOrgName: "acme"},
 		"a named source VM too":          {Dockerfile: "FROM ubuntu\n", SourceVMName: "base"},
 		"a context that is not there":    {Dockerfile: "FROM ubuntu\n", Context: filepath.Join(t.TempDir(), "gone")},
 		"a context without a Dockerfile": {Image: "ubuntu", Context: t.TempDir()},

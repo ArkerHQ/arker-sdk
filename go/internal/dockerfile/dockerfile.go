@@ -153,7 +153,10 @@ func (s *Step) readTransfer(lex lexer, arg string) error {
 		}
 	}
 	if s.Instruction == "ADD" {
-		s.Checksum = flags["--checksum"]
+		sum, given := flags["--checksum"]
+		if s.Checksum = sum; given && !checksum.MatchString(sum) {
+			return fmt.Errorf("--checksum must be <algorithm>:<hex> with sha256, sha384 or sha512, got `%s`", sum)
+		}
 		if len(s.Args) != 2 || !strings.HasPrefix(s.Args[0], "http://") && !strings.HasPrefix(s.Args[0], "https://") {
 			return fmt.Errorf("%s is not supported: only `ADD <url> <dest>` is, with a single URL source. Use COPY "+
 				"for local files; ADD would extract a local archive, which is not implemented", arg)
@@ -194,6 +197,7 @@ type lexer struct {
 
 var (
 	escapeDirective = regexp.MustCompile("(?i)^([ \t]*#[ \t]*(syntax|check)[ \t]*=.*\n)*[ \t]*#[ \t]*escape[ \t]*=[ \t]*([\\\\`])[ \t\r]*\n")
+	checksum        = regexp.MustCompile(`^sha(256|384|512):[0-9a-fA-F]+$`)
 	heredoc         = regexp.MustCompile(`(^|\s)\d*<<-?\s*[^<\s]`)
 )
 

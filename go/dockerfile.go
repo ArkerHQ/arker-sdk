@@ -30,8 +30,8 @@ func (c *Client) forkDockerfile(ctx context.Context, req ForkRequest) (*VM, erro
 		return nil, refuse("IdempotencyKey is not supported with Dockerfile: a build is many requests, so a key " +
 			"cannot make it repeatable. Fork without a key, or fork the image with the key")
 	}
-	if req.Image != "" || req.SourceVMID != "" || req.SourceVMName != "" {
-		return nil, refuse("a Dockerfile names its own image: leave out Image, SourceVMID and SourceVMName, " +
+	if req.Image+req.SourceVMID+req.SourceVMName+req.SourceOrgID+req.SourceOrgName != "" {
+		return nil, refuse("a Dockerfile names its own image: leave out Image and every Source field, " +
 			"and use Client.Fork, not VM.Fork")
 	}
 	text, root := req.Dockerfile, req.Context
@@ -206,11 +206,7 @@ func (b *build) add(ctx context.Context, step dockerfile.Step) error {
 	}
 	if step.Checksum != "" {
 		algorithm, want, _ := strings.Cut(step.Checksum, ":")
-		newHash := checksums[algorithm]
-		if newHash == nil || want == "" {
-			return fmt.Errorf("%s: --checksum must be <algorithm>:<hex> with sha256, sha384 or sha512, got %q", source, step.Checksum)
-		}
-		sum := newHash()
+		sum := checksums[algorithm]()
 		sum.Write(data)
 		if got := hex.EncodeToString(sum.Sum(nil)); !strings.EqualFold(got, want) {
 			return fmt.Errorf("%s: checksum mismatch, expected %s but the downloaded bytes are %s:%s", source, step.Checksum, algorithm, got)
