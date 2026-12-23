@@ -46,6 +46,13 @@ console.log(new TextDecoder().decode(data));
 await vm.delete();
 ```
 
+## Retries
+
+The SDK sends a request again only when that cannot do the work twice. Every
+fork carries an idempotency key, so a fork whose answer is lost is sent again and
+still makes one VM. When a call fails for good, `ArkerError.idempotencyKey` is
+the key it sent, if any: call again with it to get the same result.
+
 ## Documentation and examples
 
 Read the [Arker documentation](https://arker.ai/docs) and browse the runnable [examples](../examples).

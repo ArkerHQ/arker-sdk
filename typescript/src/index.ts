@@ -182,10 +182,6 @@ const RUN_POLL_MAX_CONSECUTIVE_FAILURES = 10;
 // set is treated as non-terminal, so an unknown future state degrades to
 // "keep polling" rather than a false completion.
 const TERMINAL_RUN_STATES: ReadonlySet<string> = new Set(["completed", "failed", "cancelled"]);
-const RETRYABLE_HTTP = new Set([429, 502, 503, 504]);
-const RETRYABLE_CODES: ReadonlySet<string> = new Set([
-  "unavailable", "capacity_unavailable", "rate_limited", "gateway_timeout",
-]);
 const ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 export type ComputeProvider = string;
 const DEFAULT_CONTROL_BASE_URL = "https://arker.ai/api";
@@ -290,23 +286,20 @@ export type ForkRequest = ApiSchema<"ForkRequest">;
  * A fork's `Idempotency-Key`, sent as an HTTP header rather than a body field.
  *
  * You do not need to set this for this SDK's own retries: `fork()` generates a
- * key per call, so a 502/504 retry replays the original fork instead of
- * building a second machine. Set it to extend that guarantee across processes,
- * where you can reconstruct the same key.
+ * key per call, so a retry returns the VM the first attempt made instead of
+ * building a second machine. If the call fails for good, its error's
+ * `idempotencyKey` is the key it sent: fork again with it to get the same VM.
+ * Set your own to extend that guarantee across processes, where you can
+ * reconstruct the same key.
  *
  * One-shot and bound to the VM it created: reusing it for a different request
  * is a 409, and reusing it once that VM is deleted is a 404 - never a second
  * machine. Maximum 64 characters.
  */
 export type ForkIdempotency = {
-  /** Use this key verbatim. The only form that survives across processes, so
-   * it is what makes YOUR retry after an unknown outcome converge instead of
-   * building a second machine. Wins over `idempotency`. */
+  /** Use this key verbatim instead of a generated one. */
   idempotencyKey?: string;
-  /** Generate a key for this call. Bound once, before the retry loop, so every
-   * attempt of a single fork presents the same one -- which is what makes the
-   * SDK's OWN retry safe, since a 502/504 is a *response* and is retried even
-   * on a mutation. Omitted, a fork sends no key and is never deduplicated. */
+  /** @deprecated Does nothing: every fork carries a key. */
   idempotency?: boolean;
 };
 export type ForkOptions = ForkRequest & { context?: string } & ForkIdempotency;
@@ -393,7 +386,8 @@ export type RunSignal = NonNullable<RunRequest["signal"]>;
 export type RunOptions = Partial<Omit<RunRequest, "command">> & {
   /**
    * Optional server-side deduplication key. Sent as the `Idempotency-Key`
-   * HTTP header. It does not enable automatic network-failure retries.
+   * HTTP header. With it, a run the server fails is sent again; a run whose
+   * connection drops is not.
    */
   idempotencyKey?: string;
   /**
@@ -606,6 +600,9 @@ export type ErrorBody = ApiSchema<"ErrorBody">;
 export class ArkerError extends Error {
   readonly code: string;
   readonly status: number;
+  /** The idempotency key the failed call sent, if any. Retry with it to get the
+   * result of the first call rather than a second one. */
+  idempotencyKey?: string;
 
   constructor(code: string, message: string, status: number,
     readonly body?: ErrorBody | SyncFileError, readonly raw?: unknown) {
@@ -734,26 +731,19 @@ export class Arker {
 
   /** @internal */
   async _fork(options: ForkRequest & ForkIdempotency, baseUrl: string): Promise<VM> {
-    // A header, not a contract field: strip it before the body is built, or
+    // Headers, not contract fields: strip them before the body is built, or
     // the server's validator rejects the unknown key and every fork 400s.
-    //
-    // Generated per call rather than required from the caller, because the
-    // retry it guards against is OURS: a 502/504 is a RESPONSE, so it is still
-    // retried on a mutation, and the origin may already have built the VM.
-    // Without a key that retry builds a SECOND machine while the first runs
-    // on, unnamed and billable. The header object is bound once, before the
-    // retry loop, so every attempt of one call presents the same key.
-    const { idempotencyKey, idempotency, ...request } = options;
-    const key = forkIdempotencyKey(idempotencyKey, idempotency);
-    const wire = await this._request<Vm>(
-      "POST",
-      "/v1/fork",
-      request,
-      baseUrl,
-      key ? { "Idempotency-Key": key } : undefined,
-      request.queueing_timeout,
-    );
-    return new VM(this, wire.vm_id, this._baseUrlFor(wire.vm_id, wire, baseUrl), wire);
+    const { idempotencyKey, idempotency: _idempotency, ...request } = options;
+    const key = idempotencyKey || `sdk-fork-${ulid()}`;
+    return reportingKey(key, async () => {
+      const wire = await this._request<Vm>("POST", "/v1/fork", request, baseUrl, {
+        key,
+        queueingSecs: request.queueing_timeout,
+        repeatable: true,
+      });
+      const vmId = stringField(wire.vm_id, "fork response.vm_id");
+      return new VM(this, vmId, this._baseUrlFor(vmId, wire, baseUrl), wire);
+    });
   }
 
   private async forkDockerfile(
@@ -962,27 +952,17 @@ export class Arker {
     path: string,
     body?: unknown,
     baseUrl = this.baseUrl,
-    extraHeaders?: Record<string, string | undefined>,
-    maxQueueingSecs?: number | null,
-    retryNetworkFailures?: boolean,
+    options?: RequestOptions,
   ): Promise<T> {
-    const url = `${baseUrl}${path}`;
-    const headers: Record<string, string> = this._authHeaders();
-    if (extraHeaders) {
-      for (const [key, value] of Object.entries(extraHeaders)) {
-        if (value !== undefined) headers[key] = value;
-      }
-    }
     return requestJson(
       method,
-      url,
+      `${baseUrl}${path}`,
       body,
-      headers,
+      this._authHeaders(),
       this.fetchImpl,
       this.http2,
       this.retry,
-      maxQueueingSecs ?? undefined,
-      retryNetworkFailures,
+      options,
     );
   }
 
@@ -1039,18 +1019,6 @@ export class Arker {
 export interface ListOpts {
   cursor?: ListVmsParameters["cursor"];
   limit?: ListVmsParameters["limit"];
-}
-
-
-/** Resolve the `Idempotency-Key` for one fork, or undefined to send no header.
- *
- * Three states, and OFF is the default: an unkeyed fork is never deduplicated,
- * which is the API's own behaviour and what a caller who says nothing gets.
- * An explicit key wins over the flag -- it is the more specific instruction,
- * and the only one the caller can act on later. */
-function forkIdempotencyKey(key: string | undefined, idempotency: boolean | undefined): string | undefined {
-  if (key) return key;
-  return idempotency ? `sdk-fork-${ulid()}` : undefined;
 }
 
 export class VM {
@@ -1141,28 +1109,28 @@ export class VM {
     // A run's policies are set with update() first, and the command runs only
     // once they are applied.
     if (policies != null) await this.update({ policies });
-    const headers = idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined;
     const request: RunRequest = { ...body, command };
-    const response = await this._client._request<unknown>(
-      "POST",
-      `${vmPath(this.id)}/runs`,
-      request,
-      this.baseUrl,
-      headers,
-      options.queueing_timeout,
-    );
-    const result = parseRunResponse(response);
-    // The server backgrounds a run that outlived its sync window. When the
-    // caller did NOT ask to skip the wait, poll getRun() to a terminal state
-    // and hand back the completed run so the synchronous call is transparent.
-    // Explicit zero is a pure pass-through - return the ack immediately.
-    if (result.type === "background" && options.time_to_background !== 0) {
-      return this._awaitRun(result.runId, options.timeout, onOutput);
-    }
-    if (result.type === "completed" && (result.stdoutBytes.length || result.stderrBytes.length)) {
-      onOutput?.({ stdout: result.stdoutBytes, stderr: result.stderrBytes });
-    }
-    return result;
+    return reportingKey(idempotencyKey, async () => {
+      const response = await this._client._request<unknown>(
+        "POST",
+        `${vmPath(this.id)}/runs`,
+        request,
+        this.baseUrl,
+        { key: idempotencyKey, queueingSecs: options.queueing_timeout },
+      );
+      const result = parseRunResponse(response);
+      // The server backgrounds a run that outlived its sync window. When the
+      // caller did NOT ask to skip the wait, poll getRun() to a terminal state
+      // and hand back the completed run so the synchronous call is transparent.
+      // Explicit zero is a pure pass-through - return the ack immediately.
+      if (result.type === "background" && options.time_to_background !== 0) {
+        return this._awaitRun(result.runId, options.timeout, onOutput);
+      }
+      if (result.type === "completed" && (result.stdoutBytes.length || result.stderrBytes.length)) {
+        onOutput?.({ stdout: result.stdoutBytes, stderr: result.stderrBytes });
+      }
+      return result;
+    });
   }
 
   /**
@@ -1497,9 +1465,7 @@ export class VM {
       `${vmPath(this.id)}/sync`,
       { op: "manifest", path },
       this.baseUrl,
-      undefined,
-      undefined,
-      true,
+      { repeatable: true },
     );
     const out = new Map<string, { hash: string; mode?: number }>();
     if (Array.isArray(payload.entries)) {
@@ -1635,9 +1601,7 @@ export class VM {
       `${vmPath(this.id)}/sync`,
       request,
       this.baseUrl,
-      undefined,
-      undefined,
-      true,
+      { repeatable: true },
     );
     if ("content" in response) return decodeBytes(response.content, response.encoding);
     const signed = await this._client._fetch(response.presigned_url);
@@ -1679,7 +1643,7 @@ export class VM {
       const error = result.error ?? undefined;
       if (!error) return result;
       lastError = serverError(error, 200, true);
-      if (!isRetryable(200, lastError, true) || attempt === attempts - 1) break;
+      if (!neverStarted(lastError) || attempt === attempts - 1) break;
       await sleep(this._client._retryDelay(attempt));
     }
     throw lastError ?? new ArkerError("internal", "write failed", 200);
@@ -2296,6 +2260,14 @@ function runToCompletedResult(run: RunRecord): CompletedRunResult {
   };
 }
 
+interface RequestOptions {
+  /** Sent as `Idempotency-Key`, the same on every attempt. */
+  key?: string;
+  queueingSecs?: number | null;
+  /** Set on a POST that cannot act twice: it only reads, or its key names the VM it made. */
+  repeatable?: boolean;
+}
+
 async function requestJson<T>(
   method: HttpMethod,
   url: string,
@@ -2304,10 +2276,10 @@ async function requestJson<T>(
   fetchImpl: FetchLike,
   http2: boolean,
   retry: RetryConfig,
-  maxQueueingSecs?: number,
-  retryNetworkFailures?: boolean,
+  { key, queueingSecs, repeatable = method === "GET" }: RequestOptions = {},
 ): Promise<T> {
   const headers = { ...requestHeaders };
+  if (key) headers["Idempotency-Key"] = key;
   let requestBody: string | undefined;
   if (body !== undefined) {
     headers["content-type"] = "application/json";
@@ -2317,10 +2289,9 @@ async function requestJson<T>(
   // queueing_timeout swaps the retry budget from attempt count to wall-clock
   // window; retry: false (attempts = 1) still means exactly one request.
   const queueingDeadline =
-    maxQueueingSecs !== undefined && maxQueueingSecs > 0 && retry.attempts > 1
-      ? Date.now() + maxQueueingSecs * 1000
+    queueingSecs && queueingSecs > 0 && retry.attempts > 1
+      ? Date.now() + queueingSecs * 1000
       : undefined;
-  const shouldRetryNetworkFailures = retryNetworkFailures ?? (method === "GET");
 
   for (let attempt = 0; ; attempt++) {
     if (queueingDeadline !== undefined && attempt > 0 && isObject(body)) {
@@ -2333,6 +2304,8 @@ async function requestJson<T>(
         withoutUndefined({ ...body, queueing_timeout: remainingSecs }),
       );
     }
+    let error: ArkerError;
+    let sendAgain = repeatable;
     try {
       const { status, ok, text } = await sendRequest(
         url,
@@ -2341,44 +2314,22 @@ async function requestJson<T>(
         http2,
       );
       const payload = parseJson(text);
-      const parsedError = extractError(payload, status);
-
-      if (isRetryable(status, parsedError, shouldRetryNetworkFailures || Boolean(headers["Idempotency-Key"]))) {
-        const delay = retryDelay(retry, attempt, parsedError);
-        if (canRetryAgain(retry, attempt, queueingDeadline, delay)) {
-          await sleep(delay);
-          continue;
-        }
-      }
-
-      if (parsedError) {
-        throw parsedError;
-      }
-      if (!ok) {
-        throw new ArkerError(
-          "internal",
-          text.slice(0, 300) || `HTTP ${status}`,
-          status,
-        );
-      }
-      if (!isObject(payload)) {
-        throw new ArkerError("internal", "response must be a JSON object", status);
-      }
-
-      return payload as T;
-    } catch (error) {
-      if (error instanceof ArkerError) throw error;
-      if (!shouldRetryNetworkFailures) {
-        throw unknownOutcomeError(method, new URL(url).pathname, error);
-      }
-      const delay = retryDelay(retry, attempt);
-      if (canRetryAgain(retry, attempt, queueingDeadline, delay)) {
-        await sleep(delay);
-        continue;
-      }
-      const message = error instanceof Error ? error.message : String(error);
-      throw new ArkerError("unavailable", message, 0);
+      const refusal = extractError(payload, status);
+      if (ok && !refusal && isObject(payload)) return payload as T;
+      error = refusal ?? new ArkerError(
+        "internal",
+        ok ? "response must be a JSON object" : text.slice(0, 300) || `HTTP ${status}`,
+        status,
+      );
+      // Every SDK follows this rule; tests/request-cases.json is the shared definition.
+      sendAgain = isRetryable(error)
+        && (repeatable || neverStarted(error) || (Boolean(key) && recoveryWork(error) === undefined));
+    } catch (cause) {
+      error = unansweredError(method, url, repeatable, key, cause);
     }
+    const delay = retryDelay(retry, attempt, error);
+    if (!sendAgain || !canRetryAgain(retry, attempt, queueingDeadline, delay)) throw error;
+    await sleep(delay);
   }
 }
 
@@ -2438,16 +2389,25 @@ function retryAfterHint(error?: ArkerError): number | undefined {
   return isObject(envelope) ? wireRetryAfter(envelope.retry_after_seconds) : undefined;
 }
 
-function isRetryable(status: number, error?: ArkerError, replaySafe = false): boolean {
-  if (error?.code === "quota_exceeded") return false;
-  const work = error?.body?.recovery?.work;
-  if (work !== undefined) {
-    if (work !== "not_started") return false;
-    replaySafe = true;
-  }
+/** Whether the same request could succeed later. */
+function isRetryable(error: ArkerError): boolean {
   // A 409 is worth repeating only when the server says when to try again.
-  if (status === 409 && retryAfterHint(error) !== undefined) return replaySafe;
-  return replaySafe && (RETRYABLE_HTTP.has(status) || Boolean(error && RETRYABLE_CODES.has(error.code)));
+  if (error.status === 409) return retryAfterHint(error) !== undefined;
+  if (error.status === 429) return error.code !== "quota_exceeded";
+  return error.status === 408 || error.status >= 500;
+}
+
+/** The API's word on whether the failed request did any work, if it says. */
+function recoveryWork({ raw }: ArkerError): unknown {
+  return isObject(raw) && isObject(raw.recovery) ? raw.recovery.work : undefined;
+}
+
+/** Whether the API says the request did no work. */
+function neverStarted(error: ArkerError): boolean {
+  const details = isObject(error.raw) && isObject(error.raw.details) ? error.raw.details : {};
+  return recoveryWork(error) === "not_started"
+    || error.code === "request_timeout"
+    || (error.code === "rate_limited" && details.limiter === "arker");
 }
 
 function retryDelay(retry: RetryConfig, attempt: number, error?: ArkerError): number {
@@ -2462,14 +2422,29 @@ function retryDelay(retry: RetryConfig, attempt: number, error?: ArkerError): nu
   return base + jitter(retry.jitterMs);
 }
 
-function unknownOutcomeError(method: HttpMethod, path: string, error: unknown): ArkerError {
-  const detail = error instanceof Error ? error.message : String(error);
+/** The error for a request that got no usable answer. */
+function unansweredError(
+  method: HttpMethod, url: string, repeatable: boolean, key: string | undefined, cause: unknown,
+): ArkerError {
+  const detail = cause instanceof Error ? cause.message : String(cause);
+  if (repeatable && !key) return new ArkerError("unavailable", detail, 0);
   return new ArkerError(
     "unavailable",
-    `Network failure during ${method} ${path}. The operation outcome is unknown. ` +
-      `Reconcile the resource state before a manual retry. Transport error: ${detail}`,
+    `Network failure during ${method} ${new URL(url).pathname}. The operation outcome is unknown. ` +
+      (key ? "Retry with the same idempotency key, or reconcile" : "Reconcile") +
+      ` the resource state before a manual retry. Transport error: ${detail}`,
     0,
   );
+}
+
+/** Runs the part of a call that sends `key`, and reports the key on its error. */
+async function reportingKey<T>(key: string | undefined, work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    if (key && error instanceof ArkerError) error.idempotencyKey ??= key;
+    throw error;
+  }
 }
 
 function jitter(maxMs: number): number { return Math.floor(Math.random() * (maxMs + 1)); }
@@ -2508,11 +2483,10 @@ function assertWriteComplete(result: SyncWriteResult, context: string): void {
 }
 
 function ulid(): string {
-  const crypto = globalThis.crypto;
-  if (!crypto?.getRandomValues) throw new Error("crypto.getRandomValues is required in this runtime");
   const time = BigInt(Date.now()) & ((1n << 48n) - 1n);
-  const rand = new Uint8Array(10);
-  crypto.getRandomValues(rand);
+  const rand = Uint8Array.from({ length: 10 }, () => Math.random() * 256);
+  // Node 18 has no global `crypto`, and every fork needs an id.
+  globalThis.crypto?.getRandomValues(rand);
   let raw = (time << 80n) | rand.reduce((acc, byte) => (acc << 8n) | BigInt(byte), 0n);
   const out: string[] = [];
   for (let i = 0; i < 26; i++) {
@@ -2662,11 +2636,10 @@ function loadHttp2(): Promise<Http2Module | null> {
   })());
 }
 
-// The contract's longest sync window (`time_to_background`). A request must
-// outlive it, or it is torn down just as the background ack arrives and run()
-// never gets to poll.
-const MAX_TIME_TO_BACKGROUND_MS = 300_000;
-const HTTP2_REQUEST_TIMEOUT_MS = MAX_TIME_TO_BACKGROUND_MS + RUN_POLL_MARGIN_MS;
+// Longer than the server's longest wait: its 300 s sync window, plus 60 s for a
+// VM that is being recovered. A shorter limit would drop a request just before
+// its answer.
+const HTTP2_REQUEST_TIMEOUT_MS = 360_000;
 const BUN_RUNTIME = Boolean((globalThis as unknown as {
   process?: { versions?: { bun?: string } };
 }).process?.versions?.bun);
@@ -2742,8 +2715,8 @@ class Http2Connection {
         ":path": path,
       });
       let status = 0;
-      let text = "";
-      stream.setEncoding("utf8");
+      let length: number | undefined;
+      const chunks: Uint8Array[] = [];
       let timeout: ReturnType<typeof setTimeout> | undefined;
       if (BUN_RUNTIME) {
         // Bun attaches stream timeouts to the shared session socket.
@@ -2758,25 +2731,25 @@ class Http2Connection {
       stream.on("response", (responseHeaders) => {
         timeout?.refresh();
         status = Number(responseHeaders[":status"]) || 0;
+        if (responseHeaders["content-length"] !== undefined) length = Number(responseHeaders["content-length"]);
       });
-      stream.on("data", (chunk: string) => {
+      stream.on("data", (chunk: Uint8Array) => {
         timeout?.refresh();
-        text += chunk;
+        chunks.push(chunk);
       });
       stream.on("end", () => {
         if (timeout) clearTimeout(timeout);
-        if (status === 0) {
-          reject(new Error("HTTP/2 stream ended before response headers"));
+        const received = Buffer.concat(chunks);
+        // A reset stream also ends, with whatever part of the body had arrived.
+        const complete = length === undefined ? !stream.rstCode : received.length === length;
+        if (status === 0 || !complete) {
+          reject(new Error("HTTP/2 stream ended before the whole response"));
           return;
         }
-        resolve({ status, ok: status >= 200 && status < 300, text });
+        resolve({ status, ok: status >= 200 && status < 300, text: received.toString("utf8") });
       });
       stream.on("error", (error) => {
         if (timeout) clearTimeout(timeout);
-        if (RETRYABLE_HTTP.has(status)) {
-          resolve({ status, ok: false, text });
-          return;
-        }
         reject(error);
       });
       let sent = 0;
@@ -2836,14 +2809,5 @@ async function sendRequest(
   if (origin && failedNegotiation && http2Connections.get(origin) === failedNegotiation) {
     http2Connections.set(origin, null);
   }
-  let text: string;
-  try {
-    text = await response.text();
-  } catch (error) {
-    if (RETRYABLE_HTTP.has(response.status)) {
-      return { status: response.status, ok: false, text: "" };
-    }
-    throw error;
-  }
-  return { status: response.status, ok: response.ok, text };
+  return { status: response.status, ok: response.ok, text: await response.text() };
 }
