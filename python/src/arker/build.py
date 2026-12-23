@@ -58,7 +58,7 @@ def _find(source: str, root: str) -> list[tuple[str, str]]:
     real = [inside(os.path.relpath(os.path.realpath(os.path.join(root, match)), root)) for match in matches]
     return [
         (os.path.normpath(match).replace(os.sep, "/"), path.replace(os.sep, "/"))
-        for match, path in zip(matches, real)
+        for match, path in zip(matches, real, strict=True)
     ]
 
 
