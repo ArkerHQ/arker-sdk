@@ -1,0 +1,288 @@
+package arker
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"hash"
+	"io/fs"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/ArkerHQ/arker-sdk/go/internal/dockerfile"
+)
+
+// forkDockerfile forks the image FROM names and applies the other instructions
+// to the new VM. The SDK drives the build because COPY reads local files.
+func (c *Client) forkDockerfile(ctx context.Context, req ForkRequest) (*VM, error) {
+	text, root := req.Dockerfile, req.Context
+	if info, err := os.Stat(req.Dockerfile); err == nil && info.Mode().IsRegular() {
+		raw, err := os.ReadFile(req.Dockerfile)
+		if err != nil {
+			return nil, err
+		}
+		text = string(raw)
+		if root == "" {
+			root = filepath.Dir(req.Dockerfile)
+		}
+	}
+	refuse := func(why string) error {
+		return &Error{Code: "bad_request", StatusCode: http.StatusBadRequest, Message: "fork: " + why}
+	}
+	image, steps, err := dockerfile.Parse(text)
+	if err != nil {
+		return nil, refuse(err.Error())
+	}
+	// Resolve symlinks, so that every file COPY finds compares with the root.
+	root, _ = filepath.Abs(root)
+	resolved, _ := filepath.EvalSymlinks(root)
+	if info, err := os.Stat(resolved); err != nil || !info.IsDir() {
+		return nil, refuse("context is not a directory: " + root)
+	}
+	ignore, err := os.ReadFile(filepath.Join(resolved, ".dockerignore"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+
+	req.Dockerfile, req.Context, req.Image = "", "", image
+	vm, err := c.Fork(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	b := build{vm: vm, root: resolved, ignored: dockerfile.Ignore(string(ignore)), queueing: req.QueueingTimeout, workdir: "/"}
+	for _, step := range steps {
+		if err := b.apply(ctx, step); err != nil {
+			err = fmt.Errorf("arker: %s step: %w", step.Instruction, err)
+			if left := vm.deleteAfterFailedBuild(ctx); left != nil {
+				err = fmt.Errorf("%w; VM %s could not be deleted: %v", err, vm.ID, left)
+			}
+			return nil, err
+		}
+	}
+	return vm, nil
+}
+
+// deleteAfterFailedBuild runs even when ctx has ended: nobody else knows the VM.
+func (v *VM) deleteAfterFailedBuild(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	err := v.Delete(ctx)
+	for retry := 0; err != nil && retry < 2 && v.client.backoff(ctx, retry, nil); retry++ {
+		err = v.Delete(ctx)
+	}
+	return err
+}
+
+// build is the state one instruction leaves for the next.
+type build struct {
+	vm       *VM
+	root     string // the context, with symlinks resolved
+	ignored  func(path string) bool
+	queueing *int
+	workdir  string
+	user     string
+}
+
+func (b *build) apply(ctx context.Context, step dockerfile.Step) error {
+	switch step.Instruction {
+	case "RUN":
+		command := step.Args[0]
+		if b.user != "" {
+			command = "su -p " + dockerfile.Quote(b.user) + " -c " + dockerfile.Quote(command)
+		}
+		return b.run(ctx, command)
+	case "ENV", "ARG":
+		// USER does not wrap these: `su` is a new process, so the session would
+		// not keep them.
+		var exports string
+		for _, pair := range step.Args {
+			if name, value, set := strings.Cut(pair, "="); set {
+				exports += " " + name + "=" + envValue(value)
+			}
+		}
+		if exports == "" {
+			return nil // an ARG with no default stays unset
+		}
+		return b.run(ctx, "export"+exports)
+	case "WORKDIR":
+		b.workdir = b.resolve(step.Args[0])
+		dir := dockerfile.Quote(b.workdir)
+		return b.run(ctx, "mkdir -p "+dir+" && cd "+dir)
+	case "USER":
+		b.user = step.Args[0]
+	case "ADD":
+		return b.add(ctx, step)
+	case "COPY":
+		return b.copy(ctx, step)
+	}
+	return nil // LABEL, EXPOSE, ENTRYPOINT and CMD do nothing on a VM
+}
+
+// run fails unless the command exits 0.
+func (b *build) run(ctx context.Context, command string) error {
+	result, err := b.vm.Run(ctx, RunRequest{Command: command, QueueingTimeout: b.queueing})
+	if err != nil {
+		return err
+	}
+	problem := "no exit status: a program an earlier instruction started may be holding the session"
+	if result.ExitCode != nil {
+		if *result.ExitCode == 0 {
+			return nil
+		}
+		problem = fmt.Sprintf("failed with exit code %d", *result.ExitCode)
+	}
+	if output := firstNonEmpty(result.FailReason, result.Stderr, result.Stdout); output != "" {
+		problem += fmt.Sprintf(": %.400s", output)
+	}
+	return errors.New(problem)
+}
+
+// envValue quotes a value but lets the shell expand a $VAR in it.
+func envValue(value string) string {
+	if !strings.Contains(value, "$") {
+		return dockerfile.Quote(value)
+	}
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "`", "\\`").Replace(value) + `"`
+}
+
+// resolve makes a path in the VM absolute, from the current WORKDIR.
+func (b *build) resolve(dest string) string {
+	if path.IsAbs(dest) {
+		return path.Clean(dest)
+	}
+	return path.Join(b.workdir, dest)
+}
+
+// target is where a file called name lands: inside a destination known to be a
+// directory, otherwise at the destination itself.
+func (b *build) target(dest, name string, several bool) string {
+	resolved := b.resolve(dest)
+	if several || strings.HasSuffix(dest, "/") || resolved == b.workdir {
+		return path.Join(resolved, name)
+	}
+	return resolved
+}
+
+var checksums = map[string]func() hash.Hash{"sha256": sha256.New, "sha384": sha512.New384, "sha512": sha512.New}
+
+// add downloads here, not in the VM, so the image needs no curl.
+func (b *build) add(ctx context.Context, step dockerfile.Step) error {
+	source, dest := step.Args[0], step.Args[1]
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := b.vm.client.http.Do(req)
+	if err != nil {
+		return err
+	}
+	status, data, err := drain(resp)
+	if err == nil && status >= http.StatusBadRequest {
+		err = errors.New("HTTP " + resp.Status)
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", source, err)
+	}
+	if step.Checksum != "" {
+		algorithm, want, _ := strings.Cut(step.Checksum, ":")
+		newHash := checksums[algorithm]
+		if newHash == nil || want == "" {
+			return fmt.Errorf("%s: --checksum must be <algorithm>:<hex> with sha256, sha384 or sha512, got %q", source, step.Checksum)
+		}
+		sum := newHash()
+		sum.Write(data)
+		if got := hex.EncodeToString(sum.Sum(nil)); !strings.EqualFold(got, want) {
+			return fmt.Errorf("%s: checksum mismatch, expected %s but the downloaded bytes are %s:%s", source, step.Checksum, algorithm, got)
+		}
+	}
+	return b.vm.WriteFile(ctx, b.target(dest, path.Base(req.URL.Path), false), data)
+}
+
+func (b *build) copy(ctx context.Context, step dockerfile.Step) error {
+	sources, dest := step.Args[:len(step.Args)-1], step.Args[len(step.Args)-1]
+	var names []string
+	for _, source := range sources {
+		found, err := b.find(source)
+		if err != nil {
+			return err
+		}
+		names = append(names, found...)
+	}
+	for _, name := range names {
+		if err := b.send(ctx, name, dest, len(names) > 1); err != nil {
+			return err
+		}
+	}
+	if step.Chown == "" {
+		return nil
+	}
+	return b.run(ctx, "chown -R "+dockerfile.Quote(step.Chown, b.resolve(dest)))
+}
+
+// send writes one file to dest, or a directory's contents into it.
+func (b *build) send(ctx context.Context, name, dest string, several bool) error {
+	local := filepath.Join(b.root, filepath.FromSlash(name))
+	info, err := os.Stat(local)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		_, err := b.vm.SyncDir(ctx, local, b.resolve(dest), SyncDirOptions{
+			Ignore: func(rel string) bool { return b.ignored(path.Join(name, rel)) },
+		})
+		return err
+	}
+	data, err := os.ReadFile(local)
+	if err != nil {
+		return err
+	}
+	target := b.target(dest, path.Base(name), several)
+	if err := b.vm.WriteFile(ctx, target, data); err != nil || info.Mode()&0o111 == 0 {
+		return err
+	}
+	return b.run(ctx, "chmod +x "+dockerfile.Quote(target))
+}
+
+// find lists what a COPY source names, relative to the context, without what
+// .dockerignore drops.
+func (b *build) find(source string) ([]string, error) {
+	outside := fmt.Errorf("%s names a path outside the build context %s", source, b.root)
+	if !filepath.IsLocal(source) {
+		return nil, outside
+	}
+	pattern := path.Clean(filepath.ToSlash(source))
+	matches, err := fs.Glob(os.DirFS(b.root), pattern)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", source, err)
+	}
+	// As in a shell, a wildcard does not match a leading dot: `COPY * /app`
+	// must not send .env.
+	dots := func(name string) int { return strings.Count("/"+name, "/.") }
+	matches = slices.DeleteFunc(matches, func(match string) bool { return dots(match) > dots(pattern) })
+	if len(matches) == 0 {
+		return nil, fmt.Errorf("%s: no such file or directory in the build context", source)
+	}
+	var names []string
+	for _, match := range matches {
+		resolved, err := filepath.EvalSymlinks(filepath.Join(b.root, match))
+		if err != nil {
+			return nil, err
+		}
+		name, err := filepath.Rel(b.root, resolved)
+		if err != nil || !filepath.IsLocal(name) {
+			return nil, outside
+		}
+		if name = filepath.ToSlash(name); !b.ignored(name) {
+			names = append(names, name)
+		}
+	}
+	return names, nil
+}

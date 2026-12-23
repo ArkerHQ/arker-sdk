@@ -61,7 +61,18 @@ Two differences from Python and TypeScript follow Go's type system:
 - **`Run` returns one `*RunResult`** with a `Type` of `"completed"` or
   `"background"` (`out.Completed()`), rather than a union of two result types.
 
-Dockerfile forks are not supported by the Go SDK.
+## Dockerfiles
+
+```go
+vm, err := client.Fork(ctx, arker.ForkRequest{Dockerfile: "app/Dockerfile"})   // or the text itself
+```
+
+`Fork` forks the image `FROM` names, applies the other instructions to the new
+VM, and deletes that VM if one fails. `COPY` reads `ForkRequest.Context`, by
+default the Dockerfile's own directory (the working directory for text), and
+leaves out what its `.dockerignore` names. Multi-stage builds, heredocs, `ADD` of
+a local file and instructions with no equivalent on a VM are refused before a VM
+is made.
 
 ## Idempotency
 

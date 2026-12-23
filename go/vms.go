@@ -37,7 +37,7 @@ type RegistryAuth struct {
 }
 
 // ForkRequest creates a VM from exactly one source: SourceVMID, SourceVMName,
-// or Image.
+// Image, or Dockerfile.
 //
 // Arker hashes the whole canonicalised request into the idempotency identity,
 // so a field that varies between two otherwise identical retries turns a replay
@@ -75,9 +75,13 @@ type ForkRequest struct {
 	Command              string            `json:"command,omitempty"`
 	ResourcesAutoscaling AutoscalingUpdate `json:"resources_autoscaling,omitempty"`
 
-	// Dockerfile is rejected by the API by design -- the SDKs build it
-	// client-side. Go does not implement that build yet; see Client.Fork.
+	// Dockerfile is the path or the text of a single-stage Dockerfile. The SDK
+	// builds it: it forks the image FROM names, applies the other instructions
+	// to the new VM, and deletes that VM if one fails.
 	Dockerfile string `json:"-"`
+	// Context is the local directory COPY reads. The default is the
+	// Dockerfile's own directory, or the working directory for Dockerfile text.
+	Context string `json:"-"`
 
 	// IdempotencyKey names this fork: forking again with the same key returns
 	// the same VM. Fork generates one when it is empty and reports it on the
@@ -136,8 +140,11 @@ func (c *Client) vmBaseURL(info *VMInfo, reachedThrough string) string {
 // makes one VM. Calling Fork again makes another, unless you pass the key the
 // error carries: see ForkRequest.IdempotencyKey.
 func (c *Client) Fork(ctx context.Context, req ForkRequest) (*VM, error) {
-	if strings.TrimSpace(req.Dockerfile) != "" {
-		return nil, errors.New("arker: Dockerfile forks are not implemented in the Go SDK; fork the base image and apply steps with VM.Run, or use the Python or TypeScript SDK")
+	if req.Dockerfile != "" {
+		return c.forkDockerfile(ctx, req)
+	}
+	if req.Context != "" {
+		return nil, errors.New("arker: Context is only valid with Dockerfile")
 	}
 	key := strings.TrimSpace(req.IdempotencyKey)
 	if key == "" {

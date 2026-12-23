@@ -16,6 +16,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/ArkerHQ/arker-sdk/go/internal/dockerfile"
 )
 
 // ReadFile reads a file out of this VM.
@@ -347,8 +349,8 @@ func (v *VM) uploadTarball(ctx context.Context, changed []*localFile, remoteRoot
 	if err := v.writeChunks(ctx, remoteTar, info.Size(), source); err != nil {
 		return err
 	}
-	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
-	command := "set -e; mkdir -p " + quote(remoteRoot) + "; tar -xf " + quote(remoteTar) + " -C " + quote(remoteRoot) + "; rm -f " + quote(remoteTar)
+	root, archive := dockerfile.Quote(remoteRoot), dockerfile.Quote(remoteTar)
+	command := "set -e; mkdir -p " + root + "; tar -xf " + archive + " -C " + root + "; rm -f " + archive
 	result, err := v.Run(ctx, RunRequest{Command: command})
 	if err != nil {
 		return err
