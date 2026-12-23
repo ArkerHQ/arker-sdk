@@ -252,6 +252,17 @@ def test_modal_official_surface(monkeypatch) -> None:
         sandbox.terminate()
 
 
+def test_a_command_with_no_exit_status_returns_a_negative_number(monkeypatch) -> None:
+    monkeypatch.setenv("ARKER_API_KEY", "ark_live_test")
+    monkeypatch.setenv("ARKER_BASE_URL", "https://test.invalid/api")
+    t = FakeTransport()
+    t.add_json(lambda method, url: url.endswith("/v1/fork"), 200, vm_payload("vm_modal"))
+    t.add_json(lambda method, url: url.endswith("/runs"), 200, {**completed(">>> "), "exit_code": None})
+    with use_transport(t):
+        process = ModalSandbox.create().exec("python3")
+    assert (process.stdout.read(), process.wait()) == (">>> ", -1)
+
+
 def test_unsupported_calls_fail_fast(monkeypatch) -> None:
     monkeypatch.setenv("ARKER_API_KEY", "ark_live_test")
     monkeypatch.setenv("ARKER_BASE_URL", "https://test.invalid/api")

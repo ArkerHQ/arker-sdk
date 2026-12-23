@@ -58,6 +58,13 @@ var PlainPTYEnv = map[string]string{
 // Ptr returns a pointer to v, for the optional fields on request structs.
 func Ptr[T any](v T) *T { return &v }
 
+func valueOf(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
 func segment(v string) string { return url.PathEscape(v) }
 
 func vmPath(vmID, suffix string) string { return "/v1/vms/" + segment(vmID) + suffix }

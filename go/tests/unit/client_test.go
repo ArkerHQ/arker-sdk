@@ -21,9 +21,10 @@ func testClient(t *testing.T, h http.HandlerFunc) (*arker.Client, func()) {
 	t.Helper()
 	srv := httptest.NewServer(h)
 	c, err := arker.New(arker.Options{
-		APIKey:  "ark_live_test",
-		BaseURL: srv.URL,
-		Retry:   &arker.Retry{Attempts: 4, BaseDelay: time.Millisecond, MaxDelay: time.Millisecond},
+		APIKey:         "ark_live_test",
+		BaseURL:        srv.URL,
+		ControlBaseURL: srv.URL,
+		Retry:          &arker.Retry{Attempts: 4, BaseDelay: time.Millisecond, MaxDelay: time.Millisecond},
 	})
 	if err != nil {
 		t.Fatalf("new client: %v", err)
@@ -96,8 +97,6 @@ func TestTwoForksDoNotShareAGeneratedKey(t *testing.T) {
 		t.Fatal("separate forks shared a key; two deliberate machines would collapse into one")
 	}
 }
-
-// ── arker.Retry safety ────────────────────────────────────────────────────────
 
 // ── Error shape ─────────────────────────────────────────────────────────
 

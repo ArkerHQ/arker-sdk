@@ -188,17 +188,18 @@ def _run_checked(vm: _VM, command: str, what: str, *, queueing_timeout: int | No
     if code == 0:
         return
     detail = ""
-    for stream in ("stderr", "stdout"):
+    for stream in ("fail_reason", "stderr", "stdout"):
         text = (getattr(result, stream, "") or "").strip()
         if text:
             detail = f": {text[:400]}"
             break
-    if code is None:
+    if code is None and getattr(result, "state", "completed") == "completed":
         raise BuildError(
             f"{what} never reached the shell (an interpreter started by an earlier "
             f"instruction is holding the session){detail}"
         )
-    raise BuildError(f"{what} failed with exit code {code}{detail}")
+    status = "no exit status" if code is None else f"exit code {code}"
+    raise BuildError(f"{what} failed with {status}{detail}")
 
 
 def apply_steps(

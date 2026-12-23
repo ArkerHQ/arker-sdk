@@ -9,6 +9,7 @@ from __future__ import annotations
 import atexit
 import base64
 import contextlib
+import copy
 import dataclasses
 import gzip
 import hashlib
@@ -25,8 +26,9 @@ import time
 import types
 import urllib.parse
 import warnings
-from collections.abc import Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from importlib.resources import files as package_files
 from typing import (
     Any,
@@ -183,12 +185,13 @@ def run_poll_budget_s(timeout: int | None) -> float | None:
 # "keep polling" rather than a false completion.
 TERMINAL_RUN_STATES = frozenset({"completed", "failed", "cancelled"})
 # The contract's longest sync window (`time_to_background`). A request must
-# outlive it, or it is given up on just as the background ack arrives and run()
-# never gets to poll.
+# outlive it and the wait for a VM that is being recovered, or it is given up on
+# just as the background ack arrives and run() never gets to poll.
 MAX_TIME_TO_BACKGROUND_S = 300
-REQUEST_TIMEOUT_S = MAX_TIME_TO_BACKGROUND_S + RUN_POLL_MARGIN_S
-RETRYABLE_HTTP = {429, 502, 503, 504}
-RETRYABLE_CODES = {"unavailable", "capacity_unavailable", "rate_limited", "gateway_timeout"}
+VM_RECOVERY_S = 60
+REQUEST_TIMEOUT_S = MAX_TIME_TO_BACKGROUND_S + VM_RECOVERY_S
+PTY_CONNECT_TIMEOUT_S = 30.0
+CLOCK_RESOLUTION_S = time.get_clock_info("monotonic").resolution
 ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 ComputeProvider = str
 DEFAULT_CONTROL_BASE_URL = "https://arker.ai/api"
@@ -260,7 +263,9 @@ class CompletedRunResult:
     stderr: str
     stdout_bytes: bytes
     stderr_bytes: bytes
-    exit_code: int
+    # None when no exit status is available, as when a prompt ended the run
+    # (expected for a REPL such as `python3`).
+    exit_code: int | None
     run_id: str | None = None  # present for executed runs; None for operation acks
     # The session this run used. A run always occupies exactly one, and it could
     # not otherwise be learned: `session_idx` is find-or-create and `session_id`
@@ -299,6 +304,9 @@ class ArkerError(Exception):
     status: int
     body: ErrorBody | SyncFileError | None = None
     raw: Any = None
+    # The key the failed call sent, if any. A fork sent again with it returns
+    # the VM the first one made.
+    idempotency_key: str | None = None
 
     def __post_init__(self) -> None:
         Exception.__init__(self, f"{self.code}: {self.message}")
@@ -332,6 +340,7 @@ class Arker:
         region: str | None = None,
         provider: ComputeProvider | None = None,
         retry: RetryOptions | dict[str, Any] | bool | None = None,
+        call_timeout: float | None = None,
     ) -> None:
         api_key = api_key or _env("ARKER_API_KEY")
         if not api_key:
@@ -360,6 +369,40 @@ class Arker:
         self._region = region
         self._provider = provider
         self._retry = _normalize_retry(retry)
+        self._call_timeout = _checked_call_timeout(call_timeout)
+        self._deadline: float | None = None
+
+    def with_options(
+        self,
+        *,
+        retry: RetryOptions | dict[str, Any] | bool | _UnsetType | None = _UNSET,
+        call_timeout: float | _UnsetType | None = _UNSET,
+    ) -> Arker:
+        """Return a copy of this client with other options, for every call made
+        through it and through the VMs it returns::
+
+            vm = arker.with_options(call_timeout=30).fork(source_vm_name="ubuntu")
+
+        ``call_timeout`` limits each whole call, in seconds: its requests, their
+        retries and the waits between them, and the polling in :meth:`VM.run`.
+        A call that reaches it raises :class:`ArkerError` with code
+        ``"timeout"``; work it started may still go on. ``None`` means no limit.
+        """
+        client = copy.copy(self)
+        if not isinstance(retry, _UnsetType):
+            client._retry = _normalize_retry(retry)
+        if not isinstance(call_timeout, _UnsetType):
+            client._call_timeout = _checked_call_timeout(call_timeout)
+        return client
+
+    def _begin(self) -> Arker:
+        """The client to make one call with: the call's time limit runs from
+        here, or from where the call this one is part of began."""
+        if self._call_timeout is None or self._deadline is not None:
+            return self
+        client = copy.copy(self)
+        client._deadline = time.monotonic() + self._call_timeout
+        return client
 
     @property
     def base_url(self) -> str:
@@ -389,12 +432,16 @@ class Arker:
 
         ``idempotency_key`` makes the fork replayable: a repeat of the same key
         returns the VM the first call created rather than building another one.
-        You do not need it for this SDK's own retries -- a fresh key is
-        generated per call for exactly that -- so supply one only to dedupe
-        across processes or restarts, where you can reconstruct the same key.
+        Every call without one generates its own, which makes this SDK's retries
+        safe, and a failed call reports the key it sent as
+        :attr:`ArkerError.idempotency_key`. Supply one to dedupe across
+        processes or restarts, where you can reconstruct the same key.
         The key is one-shot and bound to the VM it made: reusing it for a
         different request is a 409, and reusing it once that VM is deleted is a
-        404, never a second machine. Maximum 64 characters.
+        404, never a second machine. Maximum 64 characters. A Dockerfile build
+        that fails deletes its VM, so its error carries no key.
+
+        ``idempotency`` is accepted and does nothing; leave it out.
         """
         has_context = "context" in options
         context = options.pop("context", None)
@@ -415,20 +462,27 @@ class Arker:
 
     def _fork(self, options: dict[str, Any], *, base_url: str) -> VM:
         queueing_timeout = options.get("queueing_timeout")
-        # Headers, not contract fields: pop both before the body is built, or
-        # the server's validator rejects the unknown keys and every fork 400s.
-        idempotency_key = _fork_idempotency_key(options.pop("idempotency_key", None), options.pop("idempotency", None))
-        info = _vm_info(
-            self._request(
+        # Not contract fields: pop both before the body is built, or the
+        # server's validator rejects the unknown keys and every fork 400s.
+        idempotency_key = options.pop("idempotency_key", None) or f"sdk-fork-{secrets.token_hex(16)}"
+        options.pop("idempotency", None)
+        with _reporting_key(idempotency_key):
+            payload = self._request(
                 "POST",
                 "/v1/fork",
                 options,
                 base_url=base_url,
-                extra_headers=({"Idempotency-Key": idempotency_key} if idempotency_key else None),
+                idempotency_key=idempotency_key,
                 max_queueing_s=(queueing_timeout if type(queueing_timeout) is int else None),
                 preserve_nulls=True,
+                repeatable=True,
             )
-        )
+            try:
+                info = _vm_info(payload)
+            except (AttributeError, TypeError) as error:
+                raise ArkerError("internal", f"unreadable fork response: {error}", 200) from error
+            if not info.vm_id:
+                raise ArkerError("internal", "fork response has no vm_id", 200)
         return VM(self, info.vm_id, self._vm_base_url(info.provider, info.region, base_url), info)
 
     def _fork_dockerfile(
@@ -460,7 +514,7 @@ class Arker:
         if not os.path.isdir(context_root):
             raise ArkerError("bad_request", f"fork: context is not a directory: {context_root}", 400)
 
-        vm = self._fork(
+        vm = self._begin()._fork(
             {**fork_options, "image": parsed.base_image},
             base_url=base_url,
         )
@@ -472,8 +526,11 @@ class Arker:
                 queueing_timeout=fork_options.get("queueing_timeout"),
             )
         except BaseException:
+            # The VM is deleted even when the build used up the call's limit.
+            vm._client = self
             _delete_after_failed_build(vm)
             raise
+        vm._client = self
         return vm
 
     def list_vms(
@@ -650,10 +707,11 @@ class Arker:
 
     def add_pool_commitment(self, pool_id: str, commitment: PoolCommitment) -> Pool:
         """Read then replace commitments. Serialize concurrent commitment edits."""
-        pool = self.get_pool(pool_id)
+        client = self._begin()
+        pool = client.get_pool(pool_id)
         if pool.type != "managed":
             raise ValueError(f"{pool.type} pools do not support commitments")
-        return self.update_pool(pool_id, UpdatePoolRequest(commitments=[*pool.commitments, commitment]))
+        return client.update_pool(pool_id, UpdatePoolRequest(commitments=[*pool.commitments, commitment]))
 
     def list_pool_workers(self, pool_id: str) -> ListPoolWorkersResponse:
         return _decode_model(
@@ -709,10 +767,10 @@ class Arker:
         body: object | None = None,
         *,
         base_url: str | None = None,
-        extra_headers: dict[str, str] | None = None,
+        idempotency_key: str | None = None,
         max_queueing_s: int | None = None,
         preserve_nulls: bool = False,
-        retry_network_failures: bool | None = None,
+        repeatable: bool = False,
     ) -> dict[str, Any]:
         return _request_json(
             method,
@@ -721,14 +779,12 @@ class Arker:
             base_url=base_url or self.base_url,
             retry=self._retry,
             api_key=self._api_key,
-            extra_headers=extra_headers,
+            idempotency_key=idempotency_key,
             max_queueing_s=max_queueing_s,
             preserve_nulls=preserve_nulls,
-            retry_network_failures=retry_network_failures,
+            repeatable=repeatable,
+            deadline=self._begin()._deadline,
         )
-
-    def _retry_delay(self, attempt: int, error: ArkerError | None = None) -> float:
-        return _retry_delay(self._retry, attempt, error)
 
     def _vm_base_url(self, provider: str | None, region: str | None, reached_through: str | None = None) -> str:
         """Where a VM's calls go: its own region when the placement is known and
@@ -780,6 +836,24 @@ class VM:
     def __repr__(self) -> str:
         return f"VM(id={self.id!r}, name={self.name!r}, state={self.state!r})"
 
+    def with_options(
+        self,
+        *,
+        retry: RetryOptions | dict[str, Any] | bool | _UnsetType | None = _UNSET,
+        call_timeout: float | _UnsetType | None = _UNSET,
+    ) -> VM:
+        """Return a copy of this handle with other client options; see
+        :meth:`Arker.with_options`."""
+        return self._using(self._client.with_options(retry=retry, call_timeout=call_timeout))
+
+    def _begin(self) -> VM:
+        return self._using(self._client._begin())
+
+    def _using(self, client: Arker) -> VM:
+        vm = copy.copy(self)
+        vm._client = client
+        return vm
+
     def refresh(self) -> VM:
         """Re-fetch this VM and return a fresh, fully-populated handle."""
         info = _vm_info(self._client._request("GET", _vm_path(self.id), base_url=self.base_url))
@@ -818,7 +892,8 @@ class VM:
         bound) plus a margin; if that budget is exceeded run() raises an
         :class:`ArkerError` with code ``"timeout"`` (the run keeps executing
         server-side - poll :meth:`get_run` to retrieve it). With no ``timeout``
-        the run is unbounded server-side and the poll is unbounded with it.
+        the run is unbounded server-side and the poll is unbounded with it. To
+        limit the wait but not the run, use :meth:`with_options`.
 
         Pass ``time_to_background=0`` to skip the wait entirely: run() returns
         the running :class:`BackgroundRunResult` immediately and you manage
@@ -888,8 +963,9 @@ class VM:
         before the command, which runs only once the policy is applied; the
         change is kept afterwards. Prefer calling :meth:`update` yourself.
         """
+        vm = self._begin()
         if policies is not None:
-            self.update(policies=policies)
+            vm.update(policies=policies)
         body = RunRequest(
             command=command,
             session_id=session_id,
@@ -901,24 +977,24 @@ class VM:
             end_after_all_subprocesses=end_after_all_subprocesses,
             signal=signal,
         )
-        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
-        result = _run_response(
-            self._client._request(
-                "POST",
-                f"{_vm_path(self.id)}/runs",
-                body,
-                base_url=self.base_url,
-                extra_headers=headers,
-                max_queueing_s=queueing_timeout,
+        with _reporting_key(idempotency_key):
+            result = _run_response(
+                vm._client._request(
+                    "POST",
+                    f"{_vm_path(self.id)}/runs",
+                    body,
+                    base_url=self.base_url,
+                    idempotency_key=idempotency_key,
+                    max_queueing_s=queueing_timeout,
+                )
             )
-        )
-        # The server backgrounds a run that outlived its sync window. When the
-        # caller did NOT request background, poll get_run() to a terminal state
-        # and hand back the completed run so the synchronous call is
-        # transparent. Explicit zero is a pure pass-through - return the ack.
-        if isinstance(result, BackgroundRunResult) and time_to_background != 0:
-            return self._await_run(result.run_id, timeout)
-        return result
+            # The server backgrounds a run that outlived its sync window. When the
+            # caller did NOT request background, poll get_run() to a terminal state
+            # and hand back the completed run so the synchronous call is
+            # transparent. Explicit zero is a pure pass-through - return the ack.
+            if isinstance(result, BackgroundRunResult) and time_to_background != 0:
+                return vm._await_run(result.run_id, timeout)
+            return result
 
     def _await_run(self, run_id: str, timeout: int | None) -> CompletedRunResult:
         """Poll :meth:`get_run` until the run reaches a terminal state, then
@@ -930,18 +1006,19 @@ class VM:
         poll outlives the server-side kill and reports its outcome. An unset or
         ``0`` timeout is unbounded server-side, so the poll is unbounded too -
         giving up at a client-side deadline the caller never asked for would
-        abandon a run that is still going."""
+        abandon a run that is still going. The call's own limit ends it too."""
         budget_s = run_poll_budget_s(timeout)
         deadline = None if budget_s is None else time.monotonic() + budget_s
+        limit = self._client._deadline
         delay = RUN_POLL_INITIAL_S
         consecutive_failures = 0
         while True:
-            time.sleep(delay)
+            time.sleep(min(delay, _left(limit)))
             try:
                 run = self.get_run(run_id)
             except ArkerError as e:
                 consecutive_failures += 1
-                if consecutive_failures >= RUN_POLL_MAX_CONSECUTIVE_FAILURES:
+                if consecutive_failures >= RUN_POLL_MAX_CONSECUTIVE_FAILURES and _left(limit):
                     raise ArkerError(
                         "unavailable",
                         f"run {run_id}: {consecutive_failures} consecutive poll "
@@ -949,17 +1026,15 @@ class VM:
                         f'server-side - poll get_run("{run_id}") to retrieve it',
                         0,
                     ) from e
-                delay = min(RUN_POLL_MAX_S, delay * RUN_POLL_BACKOFF)
-                continue
-            consecutive_failures = 0
-            if run.state in TERMINAL_RUN_STATES:
-                return _run_to_completed_result(run)
-            if deadline is not None and time.monotonic() >= deadline:
+            else:
+                consecutive_failures = 0
+                if run.state in TERMINAL_RUN_STATES:
+                    return _run_to_completed_result(run)
+            if not (_left(limit) and _left(deadline)):
                 raise ArkerError(
                     "timeout",
-                    f"run {run_id} did not reach a terminal state within "
-                    f"{int(budget_s)}s; it continues server-side - poll "
-                    f'get_run("{run_id}") to retrieve it',
+                    f"run {run_id} did not reach a terminal state in time; it "
+                    f'continues server-side - poll get_run("{run_id}") to retrieve it',
                     0,
                 )
             delay = min(RUN_POLL_MAX_S, delay * RUN_POLL_BACKOFF)
@@ -1099,10 +1174,11 @@ class VM:
         Writes use bounded chunks. To mount a standalone filesystem into the
         VM, use ``vm.create_mount``.
         """
+        vm = self._begin()
         if data is None:
-            return self._sync_read(path)
+            return vm._sync_read(path)
         payload = data.encode("utf-8") if isinstance(data, str) else data
-        self._sync_write_inline(path, payload, is_secret=is_secret)
+        vm._sync_write_inline(path, payload, is_secret=is_secret)
         return None
 
     def _sync_read(self, path: str) -> bytes:
@@ -1112,17 +1188,21 @@ class VM:
             f"{_vm_path(self.id)}/sync",
             request,
             base_url=self.base_url,
-            retry_network_failures=True,
+            repeatable=True,
         )
         response = _decode_value(SyncReadResponse, payload)
         if isinstance(response, SyncReadInlineResponse):
             return _decode_bytes(response.content, response.encoding)
         if not isinstance(response, SyncReadPresignedResponse):
             raise ArkerError("internal", "unrecognized sync read response", 200)
-        signed = _http_client.get(response.presigned_url, timeout=REQUEST_TIMEOUT_S)
-        if signed.is_error:
-            raise ArkerError("internal", f"signed GET failed: {signed.status_code}", signed.status_code)
-        return signed.content
+        deadline = self._client._deadline
+        try:
+            status, content = _http("GET", response.presigned_url, {}, None, deadline)
+        except httpx.RequestError as error:
+            raise _no_answer_error(f"the download of {path}", error, deadline) from error
+        if status >= 400:
+            raise ArkerError("internal", f"signed GET failed: {status}", status)
+        return content
 
     def _sync_write_inline(self, path: str, data: bytes, *, is_secret: bool = False) -> None:
         self._sync_write_chunks(
@@ -1176,9 +1256,10 @@ class VM:
             if raw is None:
                 return _decode_model(SyncWriteResponse, payload).results
             last_error = _server_error(raw, 200, file=True)
-            if not _is_retryable(200, last_error, replay_safe=True) or attempt == self._client._retry.attempts - 1:
+            retryable = last_error.code == "unavailable" and _work(last_error) in (None, "not_started")
+            if not retryable or attempt == self._client._retry.attempts - 1:
                 break
-            time.sleep(self._client._retry_delay(attempt))
+            time.sleep(min(_retry_delay(self._client._retry, attempt), _left(self._client._deadline)))
         raise last_error or ArkerError("internal", "write failed", 200)
 
     # ── Directory sync (rsync-style, manifest diff) ──────────────────
@@ -1210,6 +1291,7 @@ class VM:
 
         Returns a :class:`SyncDirResult` (sent / skipped / bytes).
         """
+        vm = self._begin()
         local_root = os.path.abspath(local_dir)
         windows = _is_windows_path(remote_dir)
         remote_root = remote_dir.rstrip("\\/") if windows else "/" + remote_dir.strip("/")
@@ -1218,7 +1300,7 @@ class VM:
 
         # 1. Authoritative remote manifest: rel_path -> sha256. A directory that
         #    doesn't exist yet (or an empty VM) yields {} -> everything is sent.
-        remote, manifest_truncated = self._remote_manifest(remote_root)
+        remote, manifest_truncated = vm._remote_manifest(remote_root)
 
         # 2. Enumerate local regular files (skip symlinks - the manifest lists
         #    regular files only, so a symlink would always look "missing").
@@ -1269,7 +1351,7 @@ class VM:
         # 4. Upload the changed files in one batch. A failed operation is
         #    surfaced, and any omitted file is sent again on the next call.
         if changed:
-            self._upload_and_extract_tarball(changed, remote_root)
+            vm._upload_and_extract_tarball(changed, remote_root)
         return result
 
     def _remote_manifest(self, path: str) -> tuple[dict[str, tuple[str, int | None]], bool]:
@@ -1288,7 +1370,7 @@ class VM:
             f"{_vm_path(self.id)}/sync",
             request,
             base_url=self.base_url,
-            retry_network_failures=True,
+            repeatable=True,
         )
         response = _decode_model(SyncManifestResponse, payload)
         windows = _is_windows_path(path)
@@ -1553,6 +1635,7 @@ class VM:
         """
         if getattr(self, "pool_id", None):
             raise ValueError("Pool VMs do not support interactive shells; use run instead.")
+        vm = self._begin()
         # Plain-text by default. A PTY inherits its session's environment, so
         # this is set when the session is created - no per-command prefixing and
         # no server-side change. An explicit `env` wins over the plain defaults,
@@ -1570,7 +1653,7 @@ class VM:
             if env and not plain:
                 pass
         else:
-            sid = self.create_session(env=session_env or None).session_id
+            sid = vm.create_session(env=session_env or None).session_id
 
         params: dict[str, Any] = {
             "cols": _clamp_pty_dimension(cols) if cols is not None else None,
@@ -1583,7 +1666,7 @@ class VM:
         ticket: str | None = None
         headers: dict[str, str] | None = None
         if use_ticket:
-            payload = self._client._request(
+            payload = vm._client._request(
                 "POST",
                 f"{_vm_path(self.id)}/sessions/{_segment(sid)}/pty-ticket",
                 {},
@@ -1600,14 +1683,21 @@ class VM:
             ws_params["ticket"] = ticket
         url = _build_pty_ws_url(self.base_url, self.id, sid, ws_params)
 
-        return Pty(
-            session_id=sid,
-            url=url,
-            headers=headers,
-            on_data=on_data,
-            on_close=on_close,
-            on_error=on_error,
-        )
+        deadline = vm._client._deadline
+        try:
+            return Pty(
+                session_id=sid,
+                url=url,
+                headers=headers,
+                on_data=on_data,
+                on_close=on_close,
+                on_error=on_error,
+                connect_timeout=min(PTY_CONNECT_TIMEOUT_S, _left(deadline)),
+            )
+        except ArkerError as error:
+            if _left(deadline):
+                raise
+            raise _no_answer_error("the PTY connection", error, deadline) from error
 
 
 class Pty:
@@ -1636,7 +1726,7 @@ class Pty:
         on_data: Callable[[bytes], None] | None = None,
         on_close: Callable[[Pty.CloseEvent], None] | None = None,
         on_error: Callable[[Exception], None] | None = None,
-        connect_timeout: float = 30.0,
+        connect_timeout: float = PTY_CONNECT_TIMEOUT_S,
     ) -> None:
         try:
             import websocket  # type: ignore
@@ -1784,15 +1874,48 @@ _http_client = httpx.Client(
 atexit.register(_http_client.close)
 
 
-def _http(method: str, url: str, headers: dict[str, str], data: bytes | None) -> tuple[int, bytes]:
-    with _http_client.stream(method, url, headers=headers, content=data, timeout=REQUEST_TIMEOUT_S) as response:
+def _left(deadline: float | None) -> float:
+    """Seconds until the deadline, 0 once it has passed. A wait can end one tick
+    of the clock early, so the last tick counts as passed."""
+    left = math.inf if deadline is None else deadline - time.monotonic()
+    return left if left > CLOCK_RESOLUTION_S else 0.0
+
+
+def _http(
+    method: str, url: str, headers: dict[str, str], data: bytes | None, deadline: float | None = None
+) -> tuple[int, bytes]:
+    if deadline is None:
+        return _exchange(method, url, headers, data, None)
+    if not _left(deadline):
+        raise httpx.ReadTimeout("no time left to send the request")
+    # An HTTP timeout bounds one socket operation, and name resolution not at
+    # all, so only another thread can end the whole exchange at the deadline.
+    answer: Future[tuple[int, bytes]] = Future()
+
+    def exchange() -> None:
         try:
-            content = response.read()
-        except httpx.RequestError:
-            if response.status_code >= 400:
-                return response.status_code, b""
-            raise
-        return response.status_code, content
+            answer.set_result(_exchange(method, url, headers, data, deadline))
+        except BaseException as error:
+            answer.set_exception(error)
+
+    threading.Thread(target=exchange, name="arker-request", daemon=True).start()
+    try:
+        return answer.result(_left(deadline))
+    except FutureTimeoutError:
+        raise httpx.ReadTimeout("no complete answer in time") from None
+
+
+def _exchange(
+    method: str, url: str, headers: dict[str, str], data: bytes | None, deadline: float | None
+) -> tuple[int, bytes]:
+    timeout = min(REQUEST_TIMEOUT_S, _left(deadline))
+    with _http_client.stream(method, url, headers=headers, content=data, timeout=timeout) as response:
+        chunks = []
+        for chunk in response.iter_bytes():
+            if not _left(deadline):
+                raise httpx.ReadTimeout("no complete answer in time")
+            chunks.append(chunk)
+        return response.status_code, b"".join(chunks)
 
 
 def _request_json(
@@ -1803,19 +1926,21 @@ def _request_json(
     base_url: str,
     retry: RetryOptions,
     api_key: str | None = None,
-    extra_headers: dict[str, str] | None = None,
+    idempotency_key: str | None = None,
     max_queueing_s: int | None = None,
     preserve_nulls: bool = False,
-    retry_network_failures: bool | None = None,
+    repeatable: bool = False,
+    deadline: float | None = None,
 ) -> dict[str, Any]:
+    """Make one API call with retries, all before ``deadline``. ``repeatable``
+    marks a POST that cannot act twice: a read, or a fork, whose key names the
+    VM it made."""
     url = base_url + path
     headers = {"user-agent": USER_AGENT}
     if api_key:
         headers["authorization"] = f"Bearer {api_key}"
-    if extra_headers:
-        for key, value in extra_headers.items():
-            if value is not None:
-                headers[key] = value
+    if idempotency_key:
+        headers["Idempotency-Key"] = idempotency_key
     data = None
     payload_dict: Any = None
 
@@ -1826,48 +1951,41 @@ def _request_json(
 
     # queueing_timeout swaps the retry budget from attempt count to wall-clock
     # window; retry=False (attempts = 1) still means exactly one request.
-    deadline = time.monotonic() + max_queueing_s if max_queueing_s and retry.attempts > 1 else None
-    should_retry_network_failures = (
-        method.upper() == "GET" if retry_network_failures is None else retry_network_failures
-    )
+    window = time.monotonic() + max_queueing_s if max_queueing_s and retry.attempts > 1 else None
+    repeatable = repeatable or method == "GET"
+    mutation = not repeatable or bool(idempotency_key)
 
     attempt = 0
     while True:
-        if deadline is not None and attempt > 0 and isinstance(payload_dict, dict):
+        if window is not None and attempt > 0 and isinstance(payload_dict, dict):
             # Retries re-send the remaining window.
-            remaining = max(1, math.ceil(deadline - time.monotonic()))
+            remaining = max(1, math.ceil(window - time.monotonic()))
             data = json.dumps({**payload_dict, "queueing_timeout": remaining}).encode("utf-8")
+        cause = None
         try:
-            status, raw = _http(method, url, headers, data)
+            status, raw = _http(method, url, headers, data, deadline)
         except httpx.RequestError as error:
-            if not should_retry_network_failures:
-                raise _unknown_outcome_error(method, path, error) from error
-            delay = _retry_delay(retry, attempt)
-            if _can_retry_again(retry, attempt, deadline, delay):
-                time.sleep(delay)
-                attempt += 1
-                continue
-            raise ArkerError("unavailable", str(error), 0) from error
-
-        text = raw.decode("utf-8", "replace")
-        payload = _parse_json(text)
-        parsed_error = _extract_error(payload, status)
-        if _is_retryable(
-            status, parsed_error, replay_safe=should_retry_network_failures or bool(headers.get("Idempotency-Key"))
-        ):
-            delay = _retry_delay(retry, attempt, parsed_error)
-            if _can_retry_again(retry, attempt, deadline, delay):
-                time.sleep(delay)
-                attempt += 1
-                continue
-
-        if parsed_error:
-            raise parsed_error
-        if status >= 400:
-            raise ArkerError("internal", text[:300] or f"HTTP {status}", status)
-        if not isinstance(payload, dict):
-            raise ArkerError("internal", "response must be a JSON object", status)
-        return payload
+            cause = error
+            failure = _no_answer_error(f"{method} {path}", error, deadline, mutation=mutation, key=idempotency_key)
+            again = repeatable and failure.code != "timeout"
+        else:
+            text = raw.decode("utf-8", "replace")
+            payload = _parse_json(text)
+            failure = _extract_error(payload, status)
+            if failure is None and status < 400 and isinstance(payload, dict):
+                return payload
+            if failure is None:
+                message = "response must be a JSON object" if status < 400 else text[:300] or f"HTTP {status}"
+                failure = ArkerError("internal", message, status)
+            # A mutation is sent again only when it cannot act twice.
+            # tests/request-cases.json defines this rule for every SDK.
+            replay_safe = repeatable or _never_started(failure) or (bool(idempotency_key) and _work(failure) is None)
+            again = replay_safe and _is_retryable(failure)
+        delay = _retry_delay(retry, attempt, failure)
+        if not again or not _can_retry_again(retry, attempt, window, delay):
+            raise failure from cause
+        time.sleep(min(delay, _left(deadline)))
+        attempt += 1
 
 
 def _can_retry_again(retry: RetryOptions, attempt: int, deadline: float | None, delay_s: float) -> bool:
@@ -1899,13 +2017,27 @@ def _retry_delay(retry: RetryOptions, attempt: int, error: ArkerError | None = N
     return base + jitter
 
 
-def _unknown_outcome_error(method: str, path: str, error: Exception) -> ArkerError:
-    return ArkerError(
-        "unavailable",
-        f"Network failure during {method.upper()} {path}. The operation outcome is unknown. "
-        f"Reconcile the resource state before a manual retry. Transport error: {error}",
-        0,
-    )
+def _no_answer_error(
+    what: str, error: Exception, deadline: float | None, *, mutation: bool = False, key: str | None = None
+) -> ArkerError:
+    if _left(deadline):
+        code, message = "unavailable", f"Network failure during {what}: {error}."
+    else:
+        code, message = "timeout", f"The call reached its time limit during {what}."
+    if mutation:
+        advice = "Retry with the same idempotency key" if key else "Reconcile the resource state before a manual retry"
+        message += f" The operation outcome is unknown. {advice}."
+    return ArkerError(code, message, 0)
+
+
+@contextlib.contextmanager
+def _reporting_key(key: str | None) -> Iterator[None]:
+    """Put the key a call sent on whatever error ends it."""
+    try:
+        yield
+    except ArkerError as error:
+        error.idempotency_key = key or None
+        raise
 
 
 def _build_query(
@@ -1958,29 +2090,10 @@ def _normalize_retry(
     return RetryOptions()
 
 
-def _fork_idempotency_key(key: str | None, idempotency: bool | None) -> str | None:
-    """Resolve the `Idempotency-Key` for one fork, or None to send no header.
-
-    Three states, and OFF is the default: an unkeyed fork is never
-    deduplicated, which is the API's own behaviour and what a caller who says
-    nothing should get.
-
-    * `idempotency_key="..."` -- use it verbatim. This is the only form that
-      survives across processes, so it is the one that makes YOUR retry after
-      an `ArkerError` with an unknown outcome converge instead of building a
-      second machine.
-    * `idempotency=True` -- generate one for this call. Bound once, before the
-      retry loop, so every attempt of a single fork presents the same key. That
-      covers the SDK's OWN retry: a 502/504 is a *response*, so it is retried
-      even on a mutation, and the origin may already have built the VM.
-    * neither -- no header.
-
-    An explicit key wins over the flag: it is the more specific instruction,
-    and it is what the caller can act on later.
-    """
-    if key:
-        return key
-    return f"sdk-fork-{secrets.token_hex(16)}" if idempotency else None
+def _checked_call_timeout(seconds: float | None) -> float | None:
+    if seconds is not None and seconds <= 0:
+        raise ValueError("call_timeout must be more than 0 seconds, or None for no limit")
+    return seconds
 
 
 def _vm_path(vm_id: str) -> str:
@@ -2201,7 +2314,7 @@ def _wire_retry_after(value: Any) -> float | None:
 
 
 def _retry_after_hint(error: ArkerError | None) -> float | None:
-    return _wire_retry_after((error.raw or {}).get("retry_after_seconds")) if error else None
+    return _wire_retry_after(_object(error.raw).get("retry_after_seconds")) if error else None
 
 
 def _delete_after_failed_build(vm: VM, attempts: int = 3, base_delay_s: float = 1.0) -> None:
@@ -2218,18 +2331,30 @@ def _delete_after_failed_build(vm: VM, attempts: int = 3, base_delay_s: float = 
             time.sleep(base_delay_s * (attempt + 1))
 
 
-def _is_retryable(status: int, error: ArkerError | None, *, replay_safe: bool = False) -> bool:
-    if error and error.code == "quota_exceeded":
-        return False
-    if error and error.body and error.body.recovery:
-        work = error.body.recovery.work
-        if work != "not_started":
-            return False
-        replay_safe = True
-    # A 409 is worth repeating only when the server says when to try again.
-    if status == 409 and _retry_after_hint(error) is not None:
-        return replay_safe
-    return replay_safe and (status in RETRYABLE_HTTP or bool(error and error.code in RETRYABLE_CODES))
+def _is_retryable(error: ArkerError) -> bool:
+    """Whether the same request could succeed later."""
+    if error.status == 409:
+        return _retry_after_hint(error) is not None
+    if error.status == 429:
+        return error.code != "quota_exceeded"
+    return error.status == 408 or error.status >= 500
+
+
+def _work(error: ArkerError) -> str | None:
+    """What the API says became of the work, if it says."""
+    return _object(_object(error.raw).get("recovery")).get("work")
+
+
+def _never_started(error: ArkerError) -> bool:
+    return (
+        _work(error) == "not_started"
+        or error.code == "request_timeout"
+        or (error.code == "rate_limited" and _object(_object(error.raw).get("details")).get("limiter") == "arker")
+    )
+
+
+def _object(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
 
 
 def _ulid() -> str:
@@ -2408,15 +2533,12 @@ def _run_to_completed_result(run: RunRecord) -> CompletedRunResult:
     ``run.stdout``/``run.stderr`` are already bytes - :func:`_run_status_response`
     decodes at the wire boundary - so they pass through untouched here. Decoding
     again would corrupt base64 payloads."""
-    exit_code = run.exit_code
-    if exit_code is None:
-        exit_code = 0 if run.state == "completed" else 1
     return CompletedRunResult(
         stdout=run.stdout,
         stderr=run.stderr,
         stdout_bytes=run.stdout_bytes,
         stderr_bytes=run.stderr_bytes,
-        exit_code=exit_code,
+        exit_code=run.exit_code,
         run_id=run.run_id,
         session_id=run.session_id,
         state=run.state,

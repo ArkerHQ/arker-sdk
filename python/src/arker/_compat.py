@@ -15,6 +15,7 @@ ARKER_CLIENT_KEYS = {
     "region",
     "provider",
     "retry",
+    "call_timeout",
 }
 
 
@@ -99,7 +100,8 @@ def run_command(vm: VM, command: str, *, timeout: int | None = None) -> CommandR
     return CommandResult(
         stdout=result.stdout,
         stderr=result.stderr,
-        exit_code=result.exit_code,
+        # These interfaces require a number. As in the API, negative means no status.
+        exit_code=-1 if result.exit_code is None else result.exit_code,
     )
 
 

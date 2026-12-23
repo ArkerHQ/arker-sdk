@@ -1,0 +1,105 @@
+// Code generated from openapi.json by scripts/generate-openapi. DO NOT EDIT.
+
+package arker
+
+import (
+	"context"
+	"iter"
+	"net/http"
+)
+{{#models}}
+{{#model}}
+
+{{#vendorExtensions}}
+{{#x-doc}}
+{{{.}}}
+{{/x-doc}}
+type {{x-type}} struct {
+{{#x-embed}}
+	{{.}}
+{{/x-embed}}
+{{/vendorExtensions}}
+{{#vars}}
+{{#vendorExtensions}}
+{{#x-doc}}
+{{{.}}}
+{{/x-doc}}
+	{{x-name}} {{#x-pointer}}*{{/x-pointer}}{{#x-type}}{{{.}}}{{/x-type}}{{^x-type}}{{{dataType}}}{{/x-type}} `json:"{{baseName}}{{^required}},omitempty{{/required}}"`
+{{/vendorExtensions}}
+{{/vars}}
+}
+{{/model}}
+{{/models}}
+{{#apiInfo}}
+{{#apis}}
+{{#operations}}
+{{#operation}}
+{{#vendorExtensions}}
+{{#hasQueryParams}}
+
+// {{x-options}} narrows {{x-name}}. A zero field is not sent.
+type {{x-options}} struct {
+{{#queryParams}}
+{{#vendorExtensions}}
+{{#x-doc}}
+{{{.}}}
+{{/x-doc}}
+	{{x-name}} {{{x-type}}}
+{{/vendorExtensions}}
+{{/queryParams}}
+}
+{{/hasQueryParams}}
+
+{{{x-doc}}}
+func ({{x-receiver}}) {{x-name}}(ctx context.Context{{#x-args}}, {{{.}}}{{/x-args}}{{#hasQueryParams}}, opts {{x-options}}{{/hasQueryParams}}) {{#x-returns}}({{{.}}}, error){{/x-returns}}{{^x-returns}}error{{/x-returns}} {
+{{#hasQueryParams}}
+	q := newQuery()
+{{#queryParams}}
+	q.{{vendorExtensions.x-write}}("{{baseName}}", opts.{{vendorExtensions.x-name}})
+{{/queryParams}}
+{{/hasQueryParams}}
+{{#x-out}}
+	var out {{{.}}}
+{{/x-out}}
+	{{#x-absent-ok}}status{{/x-absent-ok}}{{^x-absent-ok}}_{{/x-absent-ok}}, err := {{x-client}}.do(ctx, call{
+		method: http.Method{{httpMethod}}, {{#x-base}}base: {{.}}, {{/x-base}}path: {{#hasQueryParams}}q.on({{/hasQueryParams}}{{{x-path}}}{{#hasQueryParams}}){{/hasQueryParams}},
+{{#x-body}}
+		body: {{{.}}},
+{{/x-body}}
+{{#x-out}}
+		out: &out,
+{{/x-out}}
+	})
+{{#x-absent-ok}}
+	if status == http.StatusNotFound {
+		return {{#x-returns}}{{{x-empty}}}, {{/x-returns}}nil
+	}
+{{/x-absent-ok}}
+	return {{#x-returns}}{{{x-value}}}, {{/x-returns}}err
+}
+{{#x-pages}}
+
+// All{{rows}} walks every page of {{x-name}}, from opts.Cursor on. It stops
+// after the first error.
+func ({{x-receiver}}) All{{rows}}(ctx context.Context, opts {{x-options}}) iter.Seq2[{{item}}, error] {
+	return pages(opts.Cursor, func(cursor string) ([]{{item}}, string, error) {
+		next := opts
+{{#query_in_cursor}}
+		if cursor != opts.Cursor { // the cursor holds the query it continues
+			next = {{x-options}}{Limit: opts.Limit}
+		}
+{{/query_in_cursor}}
+		next.Cursor = cursor
+		page, err := {{x-self}}.{{x-name}}(ctx, next)
+		if err != nil {
+			return nil, "", err
+		}
+		return page.{{rows}}, {{next}}, nil
+	})
+}
+{{/x-pages}}
+{{/vendorExtensions}}
+{{/operation}}
+{{/operations}}
+{{/apis}}
+{{/apiInfo}}
