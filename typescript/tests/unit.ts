@@ -2521,6 +2521,7 @@ type DockerfileCases = {
     name: string;
     dockerfile: string;
     files?: Record<string, string>;
+    links?: Record<string, string>;
     downloads?: Record<string, string>;
     calls: string[][];
     error?: string;
@@ -2568,10 +2569,11 @@ async function testDockerfileCasesSharedByEverySdk(): Promise<void> {
 
   const realFetch = globalThis.fetch;
   try {
-    for (const { name, dockerfile, files = {}, downloads = {}, calls, error } of cases.builds) {
+    for (const { name, dockerfile, files = {}, links = {}, downloads = {}, calls, error } of cases.builds) {
       globalThis.fetch = (async (url: string) =>
         url in downloads ? new Response(downloads[url]) : new Response("", { status: 404 })) as typeof fetch;
       await withBuildContext(files, async (dir) => {
+        for (const [link, target] of Object.entries(links)) fs.symlinkSync(target, nodePath.join(dir, link));
         const vm = new FakeBuildVM();
         const build = applySteps(vm, parseDockerfile(dockerfile).steps, dir);
         if (error === undefined) await build;
