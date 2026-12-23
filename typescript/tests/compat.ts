@@ -335,6 +335,12 @@ async function testInternalArkerProvider(): Promise<void> {
   await sandbox.runCommand("sleep 1", { timeout: 1_500 });
   const runBody = JSON.parse(fetch.calls[2]!.body!) as Record<string, unknown>;
   assert.equal(runBody.timeout, 2);
+
+  fetch.addJson((method, url) => method === "POST" && url.endsWith("/vm_created/runs"), 200, {
+    state: "completed", stdout: ">>> ", stdout_encoding: "utf-8", stderr: "", stderr_encoding: "utf-8", exit_code: null,
+  });
+  const atPrompt = await sandbox.runCommand("python3");
+  assert.deepEqual([atPrompt.stdout, atPrompt.exitCode], [">>> ", -1]);
 }
 
 async function testInternalArkerProviderDefaultsToAwsUsEast1(): Promise<void> {
