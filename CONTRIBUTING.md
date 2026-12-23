@@ -43,16 +43,19 @@ bindings:
 ./scripts/sync-openapi --source-file <path-to-upstream>/openapi.json
 ```
 
-The Go types and methods are generated into `go/generated.go`, which needs
-`gofmt` on the `PATH`. `scripts/go_contract.py` holds what the contract does not
-say about them, such as a Go name, and names the calls that are written by hand.
-A few more are built from generated ones, such as `RenamePool` in `go/pools.go`.
+One OpenAPI Generator run writes every SDK's methods: `go/generated.go`,
+`python/src/arker/generated/methods.py` and `typescript/src/generated/methods.ts`.
+It needs `gofmt` on the `PATH`. `scripts/sdk_operations.py` holds what the contract
+does not say, once for all three, and names the few calls each SDK writes by hand.
+A new operation or parameter therefore reaches every SDK in the sync that adds it.
+Names that only one language needs are in `scripts/go_contract.py` and
+`scripts/method_contract.py`, and the printed code is in `scripts/sdk-templates`.
 
 Fix description wording upstream, or the next sync reverts it. Do not edit
 `openapi.json` or the generated models directly.
 
-When a sync adds a query parameter, the Python and TypeScript query-parameter
-tests fail until their method takes and sends it. The Go method gets it by itself.
+When a sync adds a field to a call written by hand, each SDK's hand-written-calls
+test fails until its method sends it.
 
 ## Validation
 

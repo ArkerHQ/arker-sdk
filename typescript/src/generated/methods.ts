@@ -1,11 +1,10 @@
 // Generated from openapi.json by scripts/generate-openapi. Do not edit.
-import type { VM, VmList } from "../index.js";
 import type { components, operations } from "./api-types.js";
 
 type Schemas = components["schemas"];
 type Query<Name extends keyof operations> = NonNullable<operations[Name]["parameters"]["query"]>;
 
-export interface CallOptions {
+export interface CallRequest {
   query?: Record<string, unknown>;
   body?: unknown;
   /** Sent to the control plane, not to the client's region. */
@@ -14,23 +13,19 @@ export interface CallOptions {
 
 const segment = encodeURIComponent;
 
-interface PageOptions {
-  cursor?: string | null;
-  limit?: number | null;
-}
-
-async function* pages<Options extends PageOptions, Page extends { next_cursor?: string | null }, Row>(
-  opts: Options, fetch: (opts: Options | PageOptions) => Promise<Page>, rows: (page: Page) => Row[],
-  queryInCursor = false,
+export async function* pages<
+  Options extends { cursor?: string | null; limit?: number | null }, Page extends { next_cursor?: string | null }, Row,
+>(
+  opts: Options, fetch: (opts: Options) => Promise<Page>, rows: (page: Page) => Row[], queryInCursor = false,
 ): AsyncGenerator<Row, void, undefined> {
-  let next: Options | PageOptions = opts;
+  let next = opts;
   while (true) {
     const page = await fetch(next);
     yield* rows(page);
     const cursor = page.next_cursor;
     if (!cursor || cursor === next.cursor) return;
     // A cursor can hold the query it continues, and is then sent without it.
-    next = queryInCursor ? { limit: opts.limit, cursor } : { ...opts, cursor };
+    next = { ...(queryInCursor ? { limit: opts.limit } as Options : opts), cursor };
   }
 }
 
@@ -176,51 +171,10 @@ export interface ListSessionsOptions {
   state?: Query<"listSessions">["state"];
 }
 
-export interface ListVmsOptions {
-  /** Opaque pagination cursor returned by the previous page's `next_cursor`. */
-  cursor?: Query<"listVms">["cursor"];
-  /** Maximum items per page. Service caps may apply. */
-  limit?: Query<"listVms">["limit"];
-  /**
-   * Narrow to a customer-facing service region (e.g. `us-west`). When omitted, the response aggregates
-   * across every configured service region.
-   */
-  region?: Query<"listVms">["region"];
-  /** Narrow results to a provider. */
-  provider?: Query<"listVms">["provider"];
-  /**
-   * List public VMs owned by this organization. Use `ArkerHQ` with `public=true` for the public template
-   * catalog.
-   */
-  orgId?: Query<"listVms">["org_id"];
-  /** Filter by public visibility. Use with `org_id=ArkerHQ` to list the public template catalog. */
-  public?: Query<"listVms">["public"];
-  /** Filter by VM lifecycle state. */
-  state?: Query<"listVms">["state"];
-  /**
-   * Match a concrete VM platform ID exactly. A public template matches when any compatible_platforms
-   * entry has this ID.
-   */
-  platform?: Query<"listVms">["platform"];
-  /** Include VMs created at or after this RFC 3339 timestamp. An explicit UTC offset is required. */
-  createdAfter?: Query<"listVms">["created_after"];
-  /** Include VMs created before this RFC 3339 timestamp. An explicit UTC offset is required. */
-  createdBefore?: Query<"listVms">["created_before"];
-  /** Filter the caller organization’s VMs by pool membership. */
-  poolId?: Query<"listVms">["pool_id"];
-  /**
-   * Match VMs whose metadata holds each given key with exactly that value, as
-   * `metadata[team]=infra&metadata[env]=prod`.
-   */
-  metadata?: Query<"listVms">["metadata"];
-}
-
 
 export abstract class ClientMethods {
   /** @internal */
-  abstract _call<T>(method: string, path: string, options?: CallOptions): Promise<T>;
-  /** @internal */
-  abstract _vmList(page: Schemas["ListVmsResponse"]): VmList;
+  abstract _call<T>(method: string, path: string, request?: CallRequest): Promise<T>;
 
   /**
    * Create an API key, optionally limited to VMs or one pool. The key has its creator's role and is
@@ -354,20 +308,6 @@ export abstract class ClientMethods {
   }
 
   /**
-   * List VMs visible to the authenticated caller, optionally filtered by region, provider, owner,
-   * visibility, lifecycle state, platform, creation time, or metadata. All filters compose with AND
-   * semantics.
-   */
-  async listVms(opts: ListVmsOptions = {}): Promise<VmList> {
-    return this._vmList(await this._call("GET", `/v1/vms`, { query: { cursor: opts.cursor, limit: opts.limit, region: opts.region, provider: opts.provider, org_id: opts.orgId, public: opts.public, state: opts.state, platform: opts.platform, created_after: opts.createdAfter, created_before: opts.createdBefore, pool_id: opts.poolId, metadata: opts.metadata }, control: true }));
-  }
-
-  /** Walk every page of the listing above, from `cursor` on. */
-  allVms(opts: ListVmsOptions = {}): AsyncGenerator<VM, void, undefined> {
-    return pages(opts, (page) => this.listVms(page), (page) => page.vms);
-  }
-
-  /**
    * Requires an organization administrator with an unrestricted credential. For self-hosted pools,
    * revoke_all_pool_keys must be true. This withdraws shared credentials for all workers in the pool and
    * interrupts peers until they have new keys. For BYOC, set it to false to retire only this host.
@@ -384,7 +324,7 @@ export abstract class ClientMethods {
    * pool's keys only; a key limited to VMs manages none.
    */
   async revokeApiKey(apiKeyId: string): Promise<void> {
-    return this._call("DELETE", `/v1/api-keys/${segment(apiKeyId)}`, { control: true });
+    await this._call("DELETE", `/v1/api-keys/${segment(apiKeyId)}`, { control: true });
   }
 
   /**
@@ -407,7 +347,7 @@ export abstract class ClientMethods {
 export abstract class VmMethods {
   abstract readonly id: string;
   /** @internal */
-  abstract _call<T>(method: string, path: string, options?: CallOptions): Promise<T>;
+  abstract _call<T>(method: string, path: string, request?: CallRequest): Promise<T>;
 
   /** Request cancellation of an in-flight run. */
   async cancelRun(runId: string): Promise<Schemas["CancelRunResponse"]> {
@@ -522,7 +462,7 @@ export abstract class VmMethods {
    * in the ordered list get ids `rule-0`, `rule-1`, ..., skipping any id a kept rule has, and priorities
    * that keep their order. Public base VMs are immutable.
    */
-  async setPolicies(doc: Schemas["PolicyWriteRequest"]): Promise<Schemas["PolicyDoc"]> {
+  async setPolicies(doc: Schemas["PolicyWriteRequest"] | Schemas["PolicyDoc"]): Promise<Schemas["PolicyDoc"]> {
     return this._call("PUT", `/v1/vms/${segment(this.id)}/policies`, { body: doc });
   }
 
@@ -532,7 +472,7 @@ export abstract class VmMethods {
    * is ready.
    */
   async restart(): Promise<void> {
-    return this._call("POST", `/v1/vms/${segment(this.id)}/restart`);
+    await this._call("POST", `/v1/vms/${segment(this.id)}/restart`);
   }
 
 }

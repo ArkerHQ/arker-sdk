@@ -8,8 +8,7 @@ from dataclasses import dataclass
 
 # Calls each SDK writes by hand: they stream, send files or carry a key.
 HAND_WRITTEN = {"fork", "createRun", "sync", "attachSessionPty", "mintSessionPtyTicket"}
-# Calls each SDK wraps by hand, in a VM handle or decoded output. In Python and
-# TypeScript only the handles of listVms are: see `_vm_list` in the templates.
+# Calls each SDK wraps by hand, in a VM handle or decoded output.
 WRAPPED = {"getRun", "getVm", "listVms", "patchVm"}
 
 CONTROL_PLANE = {"listEvents", "listOrgRuns", "listPools", "listRegions", "listVms", "whoami"}

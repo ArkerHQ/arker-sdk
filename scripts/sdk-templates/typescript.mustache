@@ -1,11 +1,10 @@
 // Generated from openapi.json by scripts/generate-openapi. Do not edit.
-import type { VM, VmList } from "../index.js";
 import type { components, operations } from "./api-types.js";
 
 type Schemas = components["schemas"];
 type Query<Name extends keyof operations> = NonNullable<operations[Name]["parameters"]["query"]>;
 
-export interface CallOptions {
+export interface CallRequest {
   query?: Record<string, unknown>;
   body?: unknown;
   /** Sent to the control plane, not to the client's region. */
@@ -14,38 +13,32 @@ export interface CallOptions {
 
 const segment = encodeURIComponent;
 
-interface PageOptions {
-  cursor?: string | null;
-  limit?: number | null;
-}
-
-async function* pages<Options extends PageOptions, Page extends { next_cursor?: string | null }, Row>(
-  opts: Options, fetch: (opts: Options | PageOptions) => Promise<Page>, rows: (page: Page) => Row[],
-  queryInCursor = false,
+export async function* pages<
+  Options extends { cursor?: string | null; limit?: number | null }, Page extends { next_cursor?: string | null }, Row,
+>(
+  opts: Options, fetch: (opts: Options) => Promise<Page>, rows: (page: Page) => Row[], queryInCursor = false,
 ): AsyncGenerator<Row, void, undefined> {
-  let next: Options | PageOptions = opts;
+  let next = opts;
   while (true) {
     const page = await fetch(next);
     yield* rows(page);
     const cursor = page.next_cursor;
     if (!cursor || cursor === next.cursor) return;
     // A cursor can hold the query it continues, and is then sent without it.
-    next = queryInCursor ? { limit: opts.limit, cursor } : { ...opts, cursor };
+    next = { ...(queryInCursor ? { limit: opts.limit } as Options : opts), cursor };
   }
 }
 {{#apiInfo}}{{#apis}}{{#operations}}{{#operation}}{{#vendorExtensions.x-typescript-client}}{{>typescript_options}}{{/vendorExtensions.x-typescript-client}}{{#vendorExtensions.x-typescript-vm}}{{>typescript_options}}{{/vendorExtensions.x-typescript-vm}}{{/operation}}{{/operations}}{{/apis}}{{/apiInfo}}
 
 export abstract class ClientMethods {
   /** @internal */
-  abstract _call<T>(method: string, path: string, options?: CallOptions): Promise<T>;
-  /** @internal */
-  abstract _vmList(page: Schemas["ListVmsResponse"]): VmList;
+  abstract _call<T>(method: string, path: string, request?: CallRequest): Promise<T>;
 {{#apiInfo}}{{#apis}}{{#operations}}{{#operation}}{{#vendorExtensions.x-typescript-client}}{{>typescript_method}}{{/vendorExtensions.x-typescript-client}}{{/operation}}{{/operations}}{{/apis}}{{/apiInfo}}
 }
 
 export abstract class VmMethods {
   abstract readonly id: string;
   /** @internal */
-  abstract _call<T>(method: string, path: string, options?: CallOptions): Promise<T>;
+  abstract _call<T>(method: string, path: string, request?: CallRequest): Promise<T>;
 {{#apiInfo}}{{#apis}}{{#operations}}{{#operation}}{{#vendorExtensions.x-typescript-vm}}{{>typescript_method}}{{/vendorExtensions.x-typescript-vm}}{{/operation}}{{/operations}}{{/apis}}{{/apiInfo}}
 }

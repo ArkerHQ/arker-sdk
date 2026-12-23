@@ -1,7 +1,7 @@
 
 {{{doc}}}
   async {{name}}({{{signature}}}): Promise<{{{returns}}}> {
-    return {{{call}}};
+    {{#answers}}return{{/answers}}{{^answers}}await{{/answers}} {{{call}}};
   }
 {{#pages}}
 

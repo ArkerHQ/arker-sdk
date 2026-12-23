@@ -66,6 +66,15 @@ await limited.run("make test"); // throws ArkerError with code "timeout" or "can
 `callTimeoutMs` and `retry` can also be passed to `new Arker()`. A stopped `run()`
 stops waiting; the command itself keeps running in the VM.
 
+## Lists
+
+`listVms()` and the other `list` methods return one page. The `all` methods walk
+every page:
+
+```ts
+for await (const vm of arker.allVms({ state: "running" })) console.log(vm.id, vm.name);
+```
+
 ## Documentation and examples
 
 Read the [Arker documentation](https://arker.ai/docs) and browse the runnable [examples](../examples).

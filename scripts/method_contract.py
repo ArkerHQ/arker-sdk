@@ -136,6 +136,7 @@ class TypeScriptMethods:
         call = [f'"{op.http}"', f"`{path_expression(op, '${segment(%s)}', 'this.id', camel)}`"]
         extra = []
         out: dict = {"name": op.name, "returns": f'Schemas["{op.answer}"]' if op.answer else "void"}
+        out["answers"] = bool(op.answer)
         if op.query:
             out["options"] = f"{op.id[0].upper()}{op.id[1:]}Options"
             out["fields"] = []
@@ -165,7 +166,8 @@ class TypeScriptMethods:
                 optional = "properties" in schema and not schema.get("required")
                 name = "doc" if op.id == "putVmPolicies" else "request"
                 default = " = {}" if optional and op.http == "POST" else ""
-                arguments.append(f'{name}: Schemas["{op.body}"]{default}')
+                taken = f'Schemas["{op.body}"] | {out["returns"]}' if op.http == "PUT" else f'Schemas["{op.body}"]'
+                arguments.append(f"{name}: {taken}{default}")
                 extra.append(f"body: {name}")
         if op.control:
             extra.append("control: true")
@@ -174,14 +176,12 @@ class TypeScriptMethods:
         out["signature"] = ", ".join(arguments)
         out["doc"] = self.comment(op.description, "  ")
         out["call"] = f"this._call({', '.join(call)})"
-        if op.id == "listVms":
-            out |= {"returns": "VmList", "call": f"this._vmList(await {out['call']})"}
         if op.rows:
             item = self.contract["components"]["schemas"][op.answer]["properties"][op.rows]["items"]["$ref"]
             out["pages"] = {
                 "name": rows_method(op),
                 "list": op.name,
-                "item": "VM" if op.id == "listVms" else f'Schemas["{item.rsplit("/", 1)[1]}"]',
+                "item": f'Schemas["{item.rsplit("/", 1)[1]}"]',
                 "rows": op.rows,
                 "query_in_cursor": op.id in QUERY_IN_CURSOR,
             }
@@ -190,10 +190,10 @@ class TypeScriptMethods:
 
 def methods(contract: dict, op: Operation) -> dict:
     """The operation's method in each language, on the class it belongs to."""
-    if op.id in WRAPPED - {"listVms"}:
-        return {}
     owner = "vm" if op.on_vm else "client"
-    return {
-        f"x-python-{owner}": PythonMethods(contract).method(op),
-        f"x-typescript-{owner}": TypeScriptMethods(contract).method(op),
-    }
+    out = {}
+    if op.id not in WRAPPED - {"listVms"}:  # `_vm_list` makes the handles
+        out[f"x-python-{owner}"] = PythonMethods(contract).method(op)
+    if op.id not in WRAPPED:
+        out[f"x-typescript-{owner}"] = TypeScriptMethods(contract).method(op)
+    return out

@@ -59,6 +59,16 @@ vm = arker.with_options(call_timeout=30, retry=False).fork(source_vm_name="ubunt
 vm.with_options(call_timeout=600).run("make test")
 ```
 
+## Lists
+
+`list_vms()` and the other `list_` methods return one page. The `all_` methods
+walk every page:
+
+```python
+for vm in arker.all_vms(state="running"):
+    print(vm.id, vm.name)
+```
+
 ## Documentation and examples
 
 Read the [Arker documentation](https://arker.ai/docs) and browse the runnable [examples](../examples).
