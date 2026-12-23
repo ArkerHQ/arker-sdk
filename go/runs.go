@@ -95,25 +95,6 @@ type RunResult struct {
 // Completed reports whether this result carries a finished run.
 func (r *RunResult) Completed() bool { return r.Type == "completed" }
 
-// runWire is the on-the-wire run shape shared by POST /runs and GET /runs/{id}:
-// output arrives as strings tagged by an encoding.
-type runWire struct {
-	RunID          string `json:"run_id"`
-	SessionID      string `json:"session_id"`
-	Command        string `json:"command"`
-	State          string `json:"state"`
-	StartedAt      string `json:"started_at"`
-	CompletedAt    string `json:"completed_at"`
-	ExitCode       *int   `json:"exit_code"`
-	FailReason     string `json:"fail_reason"`
-	Stdout         string `json:"stdout"`
-	StdoutEncoding string `json:"stdout_encoding"`
-	Stderr         string `json:"stderr"`
-	StderrEncoding string `json:"stderr_encoding"`
-	RetryCount     int    `json:"retry_count"`
-	VMID           string `json:"vm_id"`
-}
-
 func decodeOutput(text, encoding string) []byte {
 	if encoding == "base64" {
 		if raw, err := base64.StdEncoding.DecodeString(text); err == nil {
@@ -184,7 +165,7 @@ func (v *VM) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 	var wire runWire
 	status, err := v.client.do(ctx, call{
 		method: http.MethodPost, path: v.path("/runs"), base: v.baseURL,
-		body: req, key: strings.TrimSpace(req.IdempotencyKey), out: &wire,
+		body: req, key: strings.TrimSpace(req.IdempotencyKey), out: &wire, queueing: req.QueueingTimeout,
 	})
 	if err != nil {
 		return nil, err
@@ -244,159 +225,12 @@ func (v *VM) awaitRun(ctx context.Context, runID string, timeout *int) (*RunResu
 // GetRun fetches a past or in-flight run. Output grows while a run is still
 // going, so a long task can be followed live rather than read only at the end.
 func (v *VM) GetRun(ctx context.Context, runID string) (*RunRecord, error) {
-	var wire runWire
-	if _, err := v.do(ctx, http.MethodGet, v.path("/runs/"+segment(runID)), nil, &wire); err != nil {
+	wire, err := v.getRun(ctx, runID)
+	if err != nil {
 		return nil, err
 	}
 	return &RunRecord{
 		RunResult: *wire.result(false), Command: wire.Command, StartedAt: wire.StartedAt,
 		CompletedAt: wire.CompletedAt, RetryCount: wire.RetryCount, VMID: wire.VMID,
 	}, nil
-}
-
-// CancelRun stops a run.
-func (v *VM) CancelRun(ctx context.Context, runID string) (bool, error) {
-	var out struct {
-		Cancelled bool `json:"cancelled"`
-	}
-	_, err := v.do(ctx, http.MethodDelete, v.path("/runs/"+segment(runID)), nil, &out)
-	return out.Cancelled, err
-}
-
-// RunSummary is one row of a run listing: metadata without the output.
-type RunSummary struct {
-	RunID       string `json:"run_id"`
-	SessionID   string `json:"session_id,omitempty"`
-	Command     string `json:"command,omitempty"`
-	State       string `json:"state"`
-	StartedAt   string `json:"started_at,omitempty"`
-	CompletedAt string `json:"completed_at,omitempty"`
-	ExitCode    *int   `json:"exit_code,omitempty"`
-	FailReason  string `json:"fail_reason,omitempty"`
-	VMID        string `json:"vm_id,omitempty"`
-	VMName      string `json:"vm_name,omitempty"`
-	SourceOrgID string `json:"source_org_id,omitempty"`
-	Region      string `json:"region,omitempty"`
-	Provider    string `json:"provider,omitempty"`
-}
-
-// RunList is one page of runs.
-type RunList struct {
-	Runs       []RunSummary `json:"runs"`
-	NextCursor string       `json:"next_cursor,omitempty"`
-}
-
-// ListRunsOptions narrows a VM's run listing.
-type ListRunsOptions struct {
-	Cursor         string
-	Limit          int
-	State          string
-	StartedAfter   string
-	StartedBefore  string
-	CompletedAfter string
-}
-
-// ListRuns pages this VM's runs.
-func (v *VM) ListRuns(ctx context.Context, opts ListRunsOptions) (*RunList, error) {
-	q := newQuery()
-	q.str("cursor", opts.Cursor)
-	q.num("limit", opts.Limit)
-	q.str("state", opts.State)
-	q.str("started_after", opts.StartedAfter)
-	q.str("started_before", opts.StartedBefore)
-	q.str("completed_after", opts.CompletedAfter)
-	var out RunList
-	_, err := v.do(ctx, http.MethodGet, q.on(v.path("/runs")), nil, &out)
-	return &out, err
-}
-
-// OrgRunRow is one row of the org-wide activity listing. It is NOT a
-// RunSummary: /v1/runs answers with request-level telemetry (timings, sizes,
-// which executor served it), while a VM's own listing answers with runs.
-type OrgRunRow struct {
-	Source             string  `json:"source,omitempty"`
-	TMs                int64   `json:"t_ms"`
-	RequestID          string  `json:"request_id"`
-	RunID              string  `json:"run_id"`
-	VMID               string  `json:"vm_id"`
-	SessionID          string  `json:"session_id"`
-	Region             string  `json:"region"`
-	Provider           string  `json:"provider"`
-	Status             int     `json:"status"`
-	TotalMs            float64 `json:"total_ms"`
-	QueueMs            float64 `json:"queue_ms"`
-	ExecutorDurationMs int64   `json:"executor_duration_ms"`
-	ExecutorKind       string  `json:"executor_kind"`
-	ExecutorCPUMs      int64   `json:"executor_cpu_ms"`
-	ExecutorMemMB      int64   `json:"executor_mem_mb"`
-	VMVCPUs            int     `json:"vm_vcpus"`
-	VMMemoryMiB        int     `json:"vm_memory_mib"`
-	Path               string  `json:"path"`
-	Method             string  `json:"method"`
-	Command            string  `json:"command"`
-	SourceVMID         string  `json:"source_vm_id"`
-	ExitCode           *int    `json:"exit_code"`
-	Endpoint           string  `json:"endpoint"`
-	APIKeyPrefix       string  `json:"api_key_prefix"`
-	BodyBytesIn        int64   `json:"body_bytes_in"`
-	BodyBytesOut       int64   `json:"body_bytes_out"`
-	BodyIn             string  `json:"body_in"`
-	BodyOut            string  `json:"body_out"`
-}
-
-// OrgRunList is one page of org-wide activity. It echoes the window it was
-// resolved with -- the server fills in defaults the caller left unset, so this
-// is the only way to learn what window actually answered.
-type OrgRunList struct {
-	Since  int64       `json:"since"`
-	Until  int64       `json:"until"`
-	Limit  int         `json:"limit"`
-	Offset int         `json:"offset"`
-	Lite   bool        `json:"lite"`
-	Rows   []OrgRunRow `json:"rows"`
-}
-
-// ListOrgRunsOptions narrows the org-wide run listing.
-type ListOrgRunsOptions struct {
-	Since     *int
-	Until     *int
-	VM        string
-	VMIDs     []string
-	Search    string
-	Limit     int
-	Offset    int
-	Lite      *bool
-	Runtime   string
-	Endpoint  string
-	Actions   []string
-	Status    []string
-	StatusMin *int
-	StatusMax *int
-	Sort      string
-	Dir       string
-}
-
-// ListRuns lists run activity across every VM in the org, through the control
-// plane. Paging is by Offset; this endpoint has no cursor.
-func (c *Client) ListRuns(ctx context.Context, opts ListOrgRunsOptions) (*OrgRunList, error) {
-	q := newQuery()
-	q.numPtr("since", opts.Since)
-	q.numPtr("until", opts.Until)
-	q.str("vm", opts.VM)
-	q.csv("vms", opts.VMIDs)
-	q.str("search", opts.Search)
-	q.num("limit", opts.Limit)
-	q.num("offset", opts.Offset)
-	q.boolPtr("lite", opts.Lite)
-	q.str("runtime", opts.Runtime)
-	q.str("endpoint", opts.Endpoint)
-	q.csv("actions", opts.Actions)
-	q.csv("status", opts.Status)
-	q.numPtr("status_min", opts.StatusMin)
-	q.numPtr("status_max", opts.StatusMax)
-	q.str("sort", opts.Sort)
-	q.str("dir", opts.Dir)
-	var out OrgRunList
-	_, err := c.control(ctx, q.on("/v1/runs"), &out)
-	return &out, err
 }
