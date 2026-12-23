@@ -22,7 +22,7 @@ def load_dockerignore(context_root: str) -> Callable[[str], bool]:
     try:
         with open(os.path.join(context_root, ".dockerignore"), encoding="utf-8") as handle:
             lines = [line.strip() for line in handle]
-    except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
+    except FileNotFoundError:
         lines = []
 
     rules: list[tuple[re.Pattern[str], bool]] = []

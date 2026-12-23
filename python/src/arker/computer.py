@@ -465,12 +465,19 @@ class Arker(ClientMethods):
     ) -> VM:
         from .build import apply_steps
         from .build_spec import DockerfileError, parse_dockerfile
+        from .dockerignore import load_dockerignore
 
         if fork_options.get("idempotency_key"):
             raise ArkerError(
                 "bad_request",
                 "fork: idempotency_key is not supported with dockerfile: a build is many requests, so a key cannot "
                 "make it repeatable. Fork without a key, or fork the image with the key",
+                400,
+            )
+        if any(fork_options.get(source) for source in ("image", "source_vm_id", "source_vm_name")):
+            raise ArkerError(
+                "bad_request",
+                "fork: a dockerfile names its own image: leave out image, source_vm_id and source_vm_name",
                 400,
             )
 
@@ -491,6 +498,7 @@ class Arker(ClientMethods):
         )
         if not os.path.isdir(context_root):
             raise ArkerError("bad_request", f"fork: context is not a directory: {context_root}", 400)
+        load_dockerignore(context_root)  # one that cannot be read must not cost a VM
 
         vm = self._begin()._fork(
             {**fork_options, "image": parsed.base_image},

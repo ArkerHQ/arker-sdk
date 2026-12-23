@@ -105,7 +105,9 @@ def apply_steps(
             return
         problem = f"failed with exit code {result.exit_code}"
         if result.exit_code is None:
-            problem = "ended with no exit status: a program an earlier step started may be holding the session"
+            problem = "ended with no exit status"
+            if not result.fail_reason:
+                problem += ": a program an earlier step started may be holding the session"
         detail = (result.fail_reason or result.stderr or result.stdout or "").strip()[:400]
         raise BuildError(f"{step.instruction} step {problem}{detail and ': '}{detail}")
 

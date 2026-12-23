@@ -785,6 +785,7 @@ export class Arker extends ClientMethods {
   ): Promise<VM> {
     const { applySteps } = await import("./build.js");
     const { DockerfileError, parseDockerfile } = await import("./buildSpec.js");
+    const { loadDockerignore } = await import("./dockerignore.js");
     const fs = await import("node:fs");
     const nodePath = await import("node:path");
 
@@ -793,6 +794,13 @@ export class Arker extends ClientMethods {
         "bad_request",
         "fork: idempotencyKey is not supported with dockerfile: a build is many requests, so a key cannot " +
           "make it repeatable. Fork without a key, or fork the image with the key",
+        400,
+      );
+    }
+    if (forkOptions.image || forkOptions.source_vm_id || forkOptions.source_vm_name) {
+      throw new ArkerError(
+        "bad_request",
+        "fork: a dockerfile names its own image: leave out image, source_vm_id and source_vm_name",
         400,
       );
     }
@@ -825,6 +833,7 @@ export class Arker extends ClientMethods {
     if (!fs.existsSync(contextRoot) || !fs.statSync(contextRoot).isDirectory()) {
       throw new ArkerError("bad_request", `fork: context is not a directory: ${contextRoot}`, 400);
     }
+    loadDockerignore(contextRoot); // one that cannot be read must not cost a VM
 
     const client = this._forCall();
     const vm = await client._fork(
