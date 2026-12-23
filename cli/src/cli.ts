@@ -998,11 +998,15 @@ function requirePathKind(path: string, label: string, kind: "file" | "directory"
 }
 
 function readJsonObject(path: string, label: string): Record<string, unknown> {
-  const raw = readTextFile(path, label);
+  return parseJsonObject(readTextFile(path, label), label);
+}
+
+function parseJsonObject(raw: string, label: string): Record<string, unknown> {
   let value: unknown;
   try {
     value = JSON.parse(raw);
   } catch {
+    // The parser's message can quote the document, secrets and all.
     die(`${label} is not valid JSON`);
   }
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -1352,16 +1356,7 @@ async function cmdPolicies(args: ParsedArgs, client: Arker): Promise<void> {
       } else {
         return die("provide the policy document via --file <path> or on stdin");
       }
-      let doc: unknown;
-      try {
-        doc = JSON.parse(raw);
-      } catch (err) {
-        return die(`policy document is not valid JSON: ${(err as Error).message}`);
-      }
-      if (!doc || typeof doc !== "object" || Array.isArray(doc)) {
-        return die("policy document must be a JSON object");
-      }
-      const policies = doc as PolicyDoc;
+      const policies = parseJsonObject(raw, "policy document") as PolicyDoc;
       hidePolicySecrets(policies);
       return out(await client.vm(vm).setPolicies(policies));
     }

@@ -1052,9 +1052,9 @@ async function testPoliciesSetFileReadsPipesAndRejectsDirectories(): Promise<voi
 
 async function testPoliciesSetRejectsInvalidJson(): Promise<void> {
   await withCapturedServer((_request, res) => jsonResponse(res, { ok: true }), async (baseUrl) => {
-    const bad = await runCli(baseUrl, ["policies", "set", "vm_1"], { stdin: "{not json" });
+    const bad = await runCli(baseUrl, ["policies", "set", "vm_1"], { stdin: '{"secrets":{"API_TOKEN":hunter2}}' });
     assert.notEqual(bad.code, 0);
-    assert.match(bad.stderr, /not valid JSON/);
+    assert.equal(bad.stderr, "arker: policy document is not valid JSON\n");
 
     const arr = await runCli(baseUrl, ["policies", "set", "vm_1"], { stdin: "[1,2]" });
     assert.notEqual(arr.code, 0);
