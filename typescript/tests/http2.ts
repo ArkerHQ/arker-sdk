@@ -1,14 +1,14 @@
 // Exercises the real node:http2 transport (skipped by every other suite, which injects
 // a custom fetch and so disables HTTP/2). Drives the SDK against a local h2 server to
-// cover the happy path, connection multiplexing, and that a server-aborted stream
-// settles the caller instead of hanging.
+// cover the happy path, connection multiplexing, and what happens to a connection once a
+// request on it fails.
 
 import assert from "node:assert/strict";
 import http2 from "node:http2";
 import http from "node:http";
 import { type AddressInfo } from "node:net";
 
-import { Arker, type CompletedRunResult } from "../src/index.js";
+import { Arker, ArkerError, type CompletedRunResult } from "../src/index.js";
 
 // A completed-run body shaped like the real API response.
 const RUN_BODY = JSON.stringify({
@@ -202,34 +202,92 @@ async function testHttp2AnswersParallelLargeRequests(): Promise<void> {
   }
 }
 
-async function testAbortedRequestSettlesWithoutHanging(): Promise<void> {
-  let streamCount = 0;
+// A connection can go silent without closing. A retry on it would wait just as long.
+async function testAReadRetriesASilentConnectionOverANewOne(): Promise<void> {
+  const server = http2.createServer();
+  const sessions = trackSessions(server);
+  const connections: (http2.Http2Session | undefined)[] = [];
+  server.on("stream", (stream: http2.ServerHttp2Stream) => {
+    if (!connections.includes(stream.session)) connections.push(stream.session);
+    if (stream.session === connections[0]) return;
+    stream.respond({ ":status": 200, "content-type": "application/json" });
+    stream.end(JSON.stringify({ vm_id: "vm_1" }));
+  });
+  const port = await listen(server);
+  // Shrinks the minutes-long time limit of a request.
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = ((callback: () => void, ms?: number) =>
+    realSetTimeout(callback, ms && ms >= 300_000 ? 50 : ms)) as typeof setTimeout;
+  try {
+    const arker = new Arker({
+      apiKey: "ark_live_test", baseUrl: `http://127.0.0.1:${port}/api`,
+      retry: { attempts: 2, baseDelayMs: 1, jitterMs: 0 },
+    });
+    assert.equal((await arker.getVm("vm_1")).id, "vm_1");
+    assert.equal(connections.length, 2);
+    for (let i = 0; i < 100 && sessions.size > 1; i++) await sleep(20);
+    assert.equal(sessions.size, 1, "the silent connection is closed once nothing runs on it");
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+    await shutdown(server, sessions);
+  }
+}
+
+async function testAFailedStreamLeavesTheOthersOnItsConnectionRunning(): Promise<void> {
+  const streams: http2.ServerHttp2Stream[] = [];
+  const server = http2.createServer();
+  const sessions = trackSessions(server);
+  const answer = (stream: http2.ServerHttp2Stream) => {
+    stream.respond({ ":status": 200, "content-type": "application/json" });
+    stream.end(RUN_BODY);
+  };
+  server.on("stream", (stream: http2.ServerHttp2Stream) => {
+    streams.push(stream);
+    if (streams.length === 2) stream.close(); // resets this stream only
+    if (streams.length === 3) answer(stream);
+  });
+  const port = await listen(server);
+  try {
+    const vm = h2client(port).vm("vm_1");
+    const running = vm.run("first");
+    while (streams.length < 1) await sleep(1);
+    await assert.rejects(vm.run("reset"), (error: unknown) => error instanceof ArkerError);
+    await vm.run("after the reset");
+    assert.equal(sessions.size, 2, "a new request must not reuse the connection");
+    answer(streams[0]!);
+    assert.equal((await running as CompletedRunResult).exitCode, 0);
+  } finally {
+    await shutdown(server, sessions);
+  }
+}
+
+async function testATimeLimitAndACancelStopTheStream(): Promise<void> {
+  const resets: Promise<void>[] = [];
+  const controller = new AbortController();
   const server = http2.createServer();
   const sessions = trackSessions(server);
   server.on("stream", (stream: http2.ServerHttp2Stream) => {
-    streamCount++;
-    if (streamCount === 1) {
-      // First request succeeds, so the client marks this origin as HTTP/2.
-      stream.respond({ ":status": 200, "content-type": "application/json" });
-      stream.end(RUN_BODY);
-      return;
-    }
-    // Second request: abort it mid-flight with no response (RST_STREAM).
-    stream.close();
+    stream.on("error", () => {});
+    resets.push(new Promise((resolve) => stream.on("close", resolve)));
+    if (resets.length === 2) controller.abort();
   });
   const port = await listen(server);
-
-  const arker = h2client(port);
-  await arker.vm("vm_1").run("printf hi"); // confirm h2 on this origin first
-
-  // The aborted request must SETTLE (reject), not hang.
-  const outcome = await Promise.race([
-    arker.vm("vm_1").run("printf hi").then(() => "resolved", () => "rejected"),
-    sleep(3000).then(() => "HUNG"),
-  ]);
-  assert.equal(outcome, "rejected", "an aborted HTTP/2 stream must reject, not hang");
-
-  await shutdown(server, sessions);
+  try {
+    const arker = h2client(port);
+    for (const [code, options] of [
+      ["timeout", { callTimeoutMs: 50 }],
+      ["cancelled", { signal: controller.signal }],
+    ] as const) {
+      await assert.rejects(
+        arker.withOptions(options).vm("vm_1").run("sleep 999"),
+        (error: unknown) => error instanceof ArkerError && error.code === code && error.status === 0,
+      );
+    }
+    assert.equal(resets.length, 2);
+    await Promise.race([Promise.all(resets), sleep(3000).then(() => assert.fail("the server still holds a stream"))]);
+  } finally {
+    await shutdown(server, sessions);
+  }
 }
 
 async function testHttp1MutationWorksWithoutAnEarlierRead(): Promise<void> {
@@ -251,47 +309,15 @@ async function testHttp1MutationWorksWithoutAnEarlierRead(): Promise<void> {
   }
 }
 
-async function testFirstHttp2MutationFailureDoesNotReplayOrDisableHttp2(): Promise<void> {
-  let requests = 0;
-  let connections = 0;
-  const server = http2.createServer();
-  const sessions = trackSessions(server);
-  server.on("connection", () => connections++);
-  server.on("stream", (stream: http2.ServerHttp2Stream) => {
-    requests++;
-    if (requests === 1) {
-      stream.close();
-      return;
-    }
-    stream.respond({ ":status": 200, "content-type": "application/json" });
-    stream.end(RUN_BODY);
-  });
-  const port = await listen(server);
-  const arker = h2client(port);
-  try {
-    await assert.rejects(
-      () => arker.vm("vm_1").run("printf once", { idempotencyKey: "one-attempt" }),
-      (error: unknown) => error instanceof Error,
-    );
-    await sleep(20);
-    assert.equal(requests, 1, "a dispatched HTTP/2 mutation must not be retried");
-    assert.equal(connections, 1, "a dispatched HTTP/2 mutation must not fall back to fetch");
-    const result = await arker.vm("vm_1").run("printf after-reconcile");
-    assert.equal((result as CompletedRunResult).exitCode, 0);
-    assert.equal(requests, 2, "an ambiguous failure must not disable HTTP/2 for later requests");
-  } finally {
-    await shutdown(server, sessions);
-  }
-}
-
 await testHttp2HappyPath();
 await testHttp2DeclaresContentLength();
 await testHttp2MultiplexesConcurrentRequests();
 await testHttp2GrantsALargeReceiveWindow();
 await testHttp2ReceivesABodyLargerThanTheDefaultWindow();
 await testHttp2AnswersParallelLargeRequests();
-await testAbortedRequestSettlesWithoutHanging();
-await testFirstHttp2MutationFailureDoesNotReplayOrDisableHttp2();
+await testAReadRetriesASilentConnectionOverANewOne();
+await testAFailedStreamLeavesTheOthersOnItsConnectionRunning();
+await testATimeLimitAndACancelStopTheStream();
 await testHttp1MutationWorksWithoutAnEarlierRead();
 
 console.log("PASS http2");
