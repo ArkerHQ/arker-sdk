@@ -31,7 +31,7 @@ type dockerfileCases struct {
 	}
 	Builds []struct {
 		Name, Dockerfile, Error string
-		Files, Downloads        map[string]string
+		Files, Links, Downloads map[string]string
 		Calls                   [][]string
 	}
 }
@@ -96,6 +96,11 @@ func TestDockerfileBuildCasesSharedByEverySDK(t *testing.T) {
 					if err := os.Chmod(filepath.Join(dir, name), 0o755); err != nil {
 						t.Fatal(err)
 					}
+				}
+			}
+			for link, target := range tc.Links {
+				if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
+					t.Fatal(err)
 				}
 			}
 			c, calls := buildServer(t, tc.Downloads, succeed)

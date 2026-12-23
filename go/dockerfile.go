@@ -211,17 +211,17 @@ func (b *build) add(ctx context.Context, step dockerfile.Step) error {
 }
 
 func (b *build) copy(ctx context.Context, step dockerfile.Step) error {
-	sources, dest := step.Args[:len(step.Args)-1], step.Args[len(step.Args)-1]
-	var names []string
-	for _, source := range sources {
-		found, err := b.find(source)
+	patterns, dest := step.Args[:len(step.Args)-1], step.Args[len(step.Args)-1]
+	var sources []source
+	for _, pattern := range patterns {
+		found, err := b.find(pattern)
 		if err != nil {
 			return err
 		}
-		names = append(names, found...)
+		sources = append(sources, found...)
 	}
-	for _, name := range names {
-		if err := b.send(ctx, name, dest, len(names) > 1); err != nil {
+	for _, src := range sources {
+		if err := b.send(ctx, src, dest, len(sources) > 1); err != nil {
 			return err
 		}
 	}
@@ -232,15 +232,15 @@ func (b *build) copy(ctx context.Context, step dockerfile.Step) error {
 }
 
 // send writes one file to dest, or a directory's contents into it.
-func (b *build) send(ctx context.Context, name, dest string, several bool) error {
-	local := filepath.Join(b.root, filepath.FromSlash(name))
+func (b *build) send(ctx context.Context, src source, dest string, several bool) error {
+	local := filepath.Join(b.root, filepath.FromSlash(src.real))
 	info, err := os.Stat(local)
 	if err != nil {
 		return err
 	}
 	if info.IsDir() {
 		_, err := b.vm.SyncDir(ctx, local, b.resolve(dest), SyncDirOptions{
-			Ignore: func(rel string) bool { return b.ignored(path.Join(name, rel)) },
+			Ignore: func(rel string) bool { return b.ignored(path.Join(src.real, rel)) },
 		})
 		return err
 	}
@@ -248,45 +248,50 @@ func (b *build) send(ctx context.Context, name, dest string, several bool) error
 	if err != nil {
 		return err
 	}
-	target := b.target(dest, path.Base(name), several)
+	target := b.target(dest, path.Base(src.name), several)
 	if err := b.vm.WriteFile(ctx, target, data); err != nil || info.Mode()&0o111 == 0 {
 		return err
 	}
 	return b.run(ctx, "chmod +x "+dockerfile.Quote(target))
 }
 
-// find lists what a COPY source names, relative to the context, without what
-// .dockerignore drops.
-func (b *build) find(source string) ([]string, error) {
-	outside := fmt.Errorf("%s names a path outside the build context %s", source, b.root)
-	if !filepath.IsLocal(source) {
+// source is a path in the context, and the file or directory it leads to: they
+// differ for a symlink.
+type source struct{ name, real string }
+
+// find lists what a COPY source names, without what .dockerignore drops.
+func (b *build) find(arg string) ([]source, error) {
+	outside := fmt.Errorf("%s names a path outside the build context %s", arg, b.root)
+	if !filepath.IsLocal(arg) {
 		return nil, outside
 	}
-	pattern := path.Clean(filepath.ToSlash(source))
+	pattern := path.Clean(filepath.ToSlash(arg))
 	matches, err := fs.Glob(os.DirFS(b.root), pattern)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", source, err)
+		return nil, fmt.Errorf("%s: %w", arg, err)
 	}
 	// As in a shell, a wildcard does not match a leading dot: `COPY * /app`
 	// must not send .env.
 	dots := func(name string) int { return strings.Count("/"+name, "/.") }
 	matches = slices.DeleteFunc(matches, func(match string) bool { return dots(match) > dots(pattern) })
 	if len(matches) == 0 {
-		return nil, fmt.Errorf("%s: no such file or directory in the build context", source)
+		return nil, fmt.Errorf("%s: no such file or directory in the build context", arg)
 	}
-	var names []string
+	var found []source
 	for _, match := range matches {
 		resolved, err := filepath.EvalSymlinks(filepath.Join(b.root, match))
 		if err != nil {
 			return nil, err
 		}
-		name, err := filepath.Rel(b.root, resolved)
-		if err != nil || !filepath.IsLocal(name) {
+		real, err := filepath.Rel(b.root, resolved)
+		if err != nil || !filepath.IsLocal(real) {
 			return nil, outside
 		}
-		if name = filepath.ToSlash(name); !b.ignored(name) {
-			names = append(names, name)
+		// As in Docker, .dockerignore can leave a symlink out by its own name
+		// or by what it leads to.
+		if real = filepath.ToSlash(real); !b.ignored(match) && !b.ignored(real) {
+			found = append(found, source{match, real})
 		}
 	}
-	return names, nil
+	return found, nil
 }
