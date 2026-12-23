@@ -213,6 +213,7 @@ func (c *Client) AllVMs(ctx context.Context, opts ListVMsOptions) iter.Seq2[*VM,
 // pages yields the rows of every page that fetch returns, following its cursor.
 func pages[T any](cursor string, fetch func(cursor string) ([]T, string, error)) iter.Seq2[T, error] {
 	return func(yield func(T, error) bool) {
+		cursor := cursor // ranging again starts again
 		for {
 			rows, next, err := fetch(cursor)
 			if err != nil {

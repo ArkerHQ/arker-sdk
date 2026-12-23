@@ -17,6 +17,7 @@ WRAPPED = {"getRun", "getVm", "listVms", "patchVm"}
 # What the contract does not say.
 CONTROL_PLANE = {"listEvents", "listOrgRuns", "listPools", "listRegions", "listVms", "whoami"}
 CONTROL_PLANE_TAGS = {"API keys"}
+QUERY_IN_CURSOR = {"listEvents"}  # the next page takes its cursor and `limit`, no filters
 ABSENT_OK = {"deleteFilesystem", "deleteMount", "deleteSession", "deleteVm", "listSessions"}  # gone reads as done
 NO_ANSWER = {"deleteFilesystem", "deleteMount", "deleteSession", "deleteVm", "patchSession"}
 ANSWER_FIELD = {"cancelRun": "cancelled", "listRegions": "regions"}  # returned in place of its envelope
@@ -315,6 +316,7 @@ class GoContract:
                 "rows": go_name(rows),
                 "item": self.shaped[item]["x-type"],
                 "next": "valueOf(page.NextCursor)" if pointer else "page.NextCursor",
+                "query_in_cursor": op_id in QUERY_IN_CURSOR,
             }
         return out
 

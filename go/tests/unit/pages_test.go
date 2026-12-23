@@ -55,3 +55,28 @@ func TestAllWalksEveryPageWithTheSameFilters(t *testing.T) {
 		t.Fatalf("a page that fails must end the walk with its error: %v, %v", ids, err)
 	}
 }
+
+func TestAllEventsSendsOnlyTheLimitWithACursor(t *testing.T) {
+	var asked []string
+	c, done := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.URL.RawQuery)
+		next := "null"
+		if r.URL.Query().Get("cursor") == "" {
+			next = `"two"`
+		}
+		fmt.Fprintf(w, `{"events":[{"id":"e%d"}],"next_cursor":%s}`, len(asked), next)
+	})
+	defer done()
+	events := c.AllEvents(context.Background(), arker.ListEventsOptions{States: []string{"failed"}, Limit: 1})
+	for range 2 { // ranging again starts again
+		asked = nil
+		for _, err := range events {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !slices.Equal(asked, []string{"limit=1&states=failed", "cursor=two&limit=1"}) {
+			t.Fatalf("asked %q", asked)
+		}
+	}
+}
