@@ -31,7 +31,7 @@ func (v *VM) ReadFile(ctx context.Context, path string) ([]byte, error) {
 	}
 	if _, err := v.client.do(ctx, call{
 		method: http.MethodPost, path: v.path("/sync"), base: v.baseURL,
-		body: map[string]string{"op": "read", "path": path}, out: &out, retryNetwork: true,
+		body: map[string]string{"op": "read", "path": path}, out: &out, repeatable: true,
 	}); err != nil {
 		return nil, err
 	}
@@ -288,7 +288,7 @@ func (v *VM) remoteManifest(ctx context.Context, path string) (map[string]string
 	}
 	if _, err := v.client.do(ctx, call{
 		method: http.MethodPost, path: v.path("/sync"), base: v.baseURL,
-		body: map[string]string{"op": "manifest", "path": path}, out: &out, retryNetwork: true,
+		body: map[string]string{"op": "manifest", "path": path}, out: &out, repeatable: true,
 	}); err != nil {
 		return nil, false, err
 	}

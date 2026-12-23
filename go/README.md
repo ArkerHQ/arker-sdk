@@ -51,8 +51,11 @@ Dockerfile forks are not supported by the Go SDK.
 
 ## Idempotency
 
-Every `Fork` carries an idempotency key. For retries outside the SDK, set
-`ForkRequest.IdempotencyKey` to a value stable across processes.
+Every `Fork` carries an idempotency key, so a fork whose answer is lost is sent
+again and still makes one VM. If it fails for good, the error's `IdempotencyKey`
+is the key it carried: fork again with it to get the same VM. For retries from
+another process, set `ForkRequest.IdempotencyKey` to a value stable across
+processes.
 
 ```go
 key := "provision-" + installationID + "-" + machineID   // deterministic
@@ -72,10 +75,10 @@ arker.IsNotFound(err)   // 404
 arker.IsConflict(err)   // 409
 ```
 
-`UnknownOutcomeError` means a **mutation** failed at the transport layer, so
-whether the server acted is unknown. The SDK does not retry those: the work may
-be done, and retrying blind is how one fork becomes two VMs. Reads are retried
-normally, as are responses the server marks retryable (and 429/502/503/504,
+`UnknownOutcomeError` means a **mutation** got no usable answer, so whether the
+server acted is unknown. Except for a fork, whose key makes it safe
+to send again, the SDK does not retry those: the work may be done. Reads are
+retried normally, as are responses the server marks retryable (and 429/502/503/504,
 and a 409 that says when to try again).
 
 ## Sessions
