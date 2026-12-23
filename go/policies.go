@@ -1,9 +1,7 @@
 package arker
 
 import (
-	"context"
 	"encoding/json"
-	"net/http"
 )
 
 // PolicyMatch selects the traffic a PolicyEntry applies to.
@@ -223,21 +221,4 @@ type PolicyUpdate struct {
 	Rules    map[string]*PolicyRule `json:"rules,omitempty"`
 	Secrets  map[string]*string     `json:"secrets,omitempty"`
 	Policies []PolicyEntry          `json:"policies,omitempty"`
-}
-
-// GetPolicies reads this VM's network policy.
-func (v *VM) GetPolicies(ctx context.Context) (*PolicyDoc, error) {
-	var doc PolicyDoc
-	_, err := v.do(ctx, http.MethodGet, v.path("/policies"), nil, &doc)
-	return &doc, err
-}
-
-// SetPolicies replaces this VM's network rules with the ordered list in doc and
-// returns what was stored. Schedule rules are kept, and so are secrets doc does
-// not name. An empty doc removes every network rule, which allows all traffic.
-// To change rules by id, use Update with a PolicyUpdate.
-func (v *VM) SetPolicies(ctx context.Context, doc PolicyDoc) (*PolicyDoc, error) {
-	var out PolicyDoc
-	_, err := v.do(ctx, http.MethodPut, v.path("/policies"), doc, &out)
-	return &out, err
 }

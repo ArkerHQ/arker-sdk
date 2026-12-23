@@ -4,6 +4,7 @@ package arker
 
 import (
 	"context"
+	"iter"
 	"net/http"
 )
 {{#models}}
@@ -36,46 +37,61 @@ type {{x-type}} struct {
 {{#vendorExtensions}}
 {{#hasQueryParams}}
 
-// {{x-name}}Options narrows {{x-name}}. A zero field is not sent.
-type {{x-name}}Options struct {
+// {{x-options}} narrows {{x-name}}. A zero field is not sent.
+type {{x-options}} struct {
 {{#queryParams}}
 {{#vendorExtensions}}
 {{#x-doc}}
 {{{.}}}
 {{/x-doc}}
-	{{x-name}} {{#isString}}string{{/isString}}{{^isString}}int{{/isString}}
+	{{x-name}} {{{x-type}}}
 {{/vendorExtensions}}
 {{/queryParams}}
 }
 {{/hasQueryParams}}
 
 {{{x-doc}}}
-func ({{x-receiver}}) {{x-name}}(ctx context.Context{{#x-args}}, {{{.}}}{{/x-args}}{{#hasQueryParams}}, opts {{x-name}}Options{{/hasQueryParams}}) {{#returnType}}(*{{{.}}}, error){{/returnType}}{{^returnType}}error{{/returnType}} {
+func ({{x-receiver}}) {{x-name}}(ctx context.Context{{#x-args}}, {{{.}}}{{/x-args}}{{#hasQueryParams}}, opts {{x-options}}{{/hasQueryParams}}) {{#x-returns}}({{{.}}}, error){{/x-returns}}{{^x-returns}}error{{/x-returns}} {
 {{#hasQueryParams}}
 	q := newQuery()
 {{#queryParams}}
-	q.{{#isString}}str{{/isString}}{{^isString}}num{{/isString}}("{{baseName}}", opts.{{vendorExtensions.x-name}})
+	q.{{vendorExtensions.x-write}}("{{baseName}}", opts.{{vendorExtensions.x-name}})
 {{/queryParams}}
 {{/hasQueryParams}}
-{{#returnType}}
+{{#x-out}}
 	var out {{{.}}}
-{{/returnType}}
+{{/x-out}}
 	{{#x-absent-ok}}status{{/x-absent-ok}}{{^x-absent-ok}}_{{/x-absent-ok}}, err := {{x-client}}.do(ctx, call{
 		method: http.Method{{httpMethod}}, {{#x-base}}base: {{.}}, {{/x-base}}path: {{#hasQueryParams}}q.on({{/hasQueryParams}}{{{x-path}}}{{#hasQueryParams}}){{/hasQueryParams}},
 {{#x-body}}
 		body: {{{.}}},
 {{/x-body}}
-{{#returnType}}
+{{#x-out}}
 		out: &out,
-{{/returnType}}
+{{/x-out}}
 	})
 {{#x-absent-ok}}
 	if status == http.StatusNotFound {
-		return nil
+		return {{#x-returns}}{{{x-empty}}}, {{/x-returns}}nil
 	}
 {{/x-absent-ok}}
-	return {{#returnType}}&out, {{/returnType}}err
+	return {{#x-returns}}{{{x-value}}}, {{/x-returns}}err
 }
+{{#x-pages}}
+
+// All{{rows}} walks every page of {{x-name}}, from opts.Cursor on. It stops
+// after the first error.
+func ({{x-receiver}}) All{{rows}}(ctx context.Context, opts {{x-options}}) iter.Seq2[{{item}}, error] {
+	return pages(opts.Cursor, func(cursor string) ([]{{item}}, string, error) {
+		opts.Cursor = cursor
+		page, err := {{x-self}}.{{x-name}}(ctx, opts)
+		if err != nil {
+			return nil, "", err
+		}
+		return page.{{rows}}, {{next}}, nil
+	})
+}
+{{/x-pages}}
 {{/vendorExtensions}}
 {{/operation}}
 {{/operations}}

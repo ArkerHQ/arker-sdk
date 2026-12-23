@@ -30,14 +30,28 @@ calls do not require a placement. VM operations require a regional endpoint.
 | Client | VM |
 | --- | --- |
 | `VM` `Fork` `GetVM` `ListVMs` | `Refresh` `Fork` `Update` `Delete` `Restart` |
-| `ListRuns` `ListRegions` `Whoami` | `Run` `ListRuns` `GetRun` `CancelRun` |
+| `ListEvents` `ListRuns` | `Run` `ListRuns` `GetRun` `CancelRun` |
 | `ListFilesystems` `CreateFilesystem` | `ListSessions` `CreateSession` `GetSession` |
 | `GetFilesystem` `DeleteFilesystem` | `UpdateSession` `DeleteSession` |
-| `ListPools` `GetPool` `ListPoolWorkers` `RetirePoolWorker` | |
-| `CreatePool` `UpdatePool` `RenamePool` `DeletePool` `AddPoolCommitment` | |
-| `BaseURL` `ControlBaseURL` `Provider` `Region` | `GetPolicies` `SetPolicies` |
-| package-level `DiscoverRegions` | `ReadFile` `WriteFile` `SyncDir` |
-| | `ListMounts` `CreateMount` `DeleteMount` `ConnectPTY` |
+| `ListPools` `GetPool` `ListPoolWorkers` `RetirePoolWorker` | `GetMetrics` |
+| `CreatePool` `UpdatePool` `RenamePool` `DeletePool` `AddPoolCommitment` | `GetPolicies` `SetPolicies` |
+| `CreateAPIKey` `ListAPIKeys` `RevokeAPIKey` | `ReadFile` `WriteFile` `SyncDir` |
+| `ListRegions` `Whoami` `Health` | `ListMounts` `CreateMount` `DeleteMount` |
+| `BaseURL` `ControlBaseURL` `Provider` `Region` | `ConnectPTY` |
+| package-level `DiscoverRegions` | |
+
+A `List` call returns one page. `AllVMs`, `AllEvents`, `AllFilesystems` and
+`AllPools` on the client, and `AllRuns`, `AllSessions` and `AllMounts` on a VM,
+walk every page:
+
+```go
+for vm, err := range client.AllVMs(ctx, arker.ListVMsOptions{State: "running"}) {
+	if err != nil {
+		return err
+	}
+	fmt.Println(vm.ID)
+}
+```
 
 Two differences from Python and TypeScript follow Go's type system:
 
