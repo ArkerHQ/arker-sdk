@@ -5,7 +5,7 @@
  * `docker build` does is what it follows. Multi-stage builds, a local `ADD`, an
  * `ARG` in `FROM` and every directive with no equivalent on a VM are refused by
  * name. `$NAME` is left as written: the shell expands it in `RUN`, `ENV`, `ARG`
- * and the heredocs of a `COPY`, and nothing does elsewhere.
+ * and the heredocs of a `COPY` whose end is not quoted, and nothing does elsewhere.
  */
 
 /** A Dockerfile this SDK will not build, with the reason named. */
