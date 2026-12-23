@@ -2816,6 +2816,8 @@ class Http2Connection {
   /** Whether the origin speaks HTTP/2. */
   private readonly negotiated: Promise<boolean>;
   private requests = 0;
+  /** Set when a request got no answer: the connection may be dead. */
+  private suspect = false;
   private readonly session: Http2Session;
 
   constructor(http2: Http2Module, origin: string) {
@@ -2836,7 +2838,7 @@ class Http2Connection {
   }
 
   get usable(): boolean {
-    return !this.session.closed && !this.session.destroyed;
+    return !this.suspect && !this.session.closed && !this.session.destroyed;
   }
 
   /** The answer, or undefined when the origin does not speak HTTP/2, so nothing was sent. */
@@ -2847,8 +2849,15 @@ class Http2Connection {
     try {
       const negotiated = await Promise.race([whenAborted(init.signal), this.negotiated]);
       return negotiated ? await this.exchange(path, init) : undefined;
+    } catch (error) {
+      this.suspect = true;
+      throw error;
     } finally {
-      if (--this.requests === 0) this.session.unref();
+      // The requests still running on a suspect connection may yet be answered.
+      if (--this.requests === 0) {
+        this.session.unref();
+        if (this.suspect) this.session.destroy();
+      }
     }
   }
 
