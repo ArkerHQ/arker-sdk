@@ -53,6 +53,7 @@ def test_calls_send_every_declared_body_property(operation: str, monkeypatch: py
         assert sent.value.body <= spec.body
         carried |= sent.value.body
     assert spec.current_body <= carried
+    assert not spec.query, "nothing sends these query parameters"
 
 
 def test_connect_pty_sends_every_declared_query_parameter(monkeypatch: pytest.MonkeyPatch) -> None:
