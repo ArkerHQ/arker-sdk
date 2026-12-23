@@ -86,6 +86,25 @@ test('withOptions reaches the VMs it returns and leaves the original alone', asy
   assert.throws(() => arker.withOptions({ callTimeoutMs: 0 }), /callTimeoutMs/);
 });
 
+test('only the call limits how long ADD downloads', async () => {
+  const controller = new AbortController();
+  let download: AbortSignal | null | undefined;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = ((_url: string, init: RequestInit) => {
+    download = init.signal;
+    controller.abort();
+    return silence();
+  }) as typeof fetch;
+  try {
+    const { arker } = client(() => json({ vm_id: 'vm_1' }));
+    const build = arker.withOptions({ signal: controller.signal }).fork({ dockerfile: 'FROM x\nADD https://example.com/f /f' });
+    await assert.rejects(build, { code: 'cancelled' });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.equal(download?.reason?.code, 'cancelled');
+});
+
 test('a stopped Dockerfile build deletes its VM', async () => {
   const { arker, requests } = client((request) => (request.endsWith('/runs') ? silence() : json({ vm_id: 'vm_1' })));
   await assert.rejects(arker.withOptions({ callTimeoutMs: 100 }).fork({ dockerfile: 'FROM base\nRUN make' }), { code: 'timeout' });

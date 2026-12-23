@@ -19,6 +19,8 @@ export class BuildError extends Error {
 
 export type BuildOptions = {
   queueingTimeout?: number;
+  /** Stops a download; the VM's own calls have their own limits. */
+  signal?: AbortSignal;
 };
 
 /** The slice of `VM` this module uses. */
@@ -69,10 +71,10 @@ function find(source: string, root: string): { name: string; real: string }[] {
 }
 
 /** Fetch an ADD source here, not in the VM, so the image needs no curl. */
-async function download(url: string, checksum: string | undefined): Promise<Uint8Array> {
+async function download(url: string, checksum?: string, signal?: AbortSignal): Promise<Uint8Array> {
   let payload: Uint8Array;
   try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+    const response = await fetch(url, { signal });
     if (!response.ok) throw new Error(`HTTP ${response.status} ${response.statusText}`);
     payload = new Uint8Array(await response.arrayBuffer());
   } catch (error) {
@@ -155,7 +157,7 @@ export async function applySteps(
         break;
       case "ADD": {
         const [url, dest] = args as [string, string];
-        const payload = await download(url, checksum);
+        const payload = await download(url, checksum, options.signal);
         await vm.sync(target(dest, nodePath.posix.basename(decodeURIComponent(new URL(url).pathname))), payload);
         break;
       }

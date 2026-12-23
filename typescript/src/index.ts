@@ -827,7 +827,7 @@ export class Arker extends ClientMethods {
     );
     const queueingTimeout = forkOptions.queueing_timeout as number | undefined;
     try {
-      await client._limits().run(() => applySteps(vm, parsed.steps, contextRoot, { queueingTimeout }));
+      await client._limits().run((signal) => applySteps(vm, parsed.steps, contextRoot, { queueingTimeout, signal }));
     } catch (error) {
       // What stopped the build must not stop the cleanup, nor the cleanup delay a stopped call.
       const cleanup = deleteAfterFailedBuild(
