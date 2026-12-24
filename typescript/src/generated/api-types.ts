@@ -988,7 +988,7 @@ export interface components {
          */
         SessionState: "idle" | "pending" | "running";
         /**
-         * @description Lifecycle state for a run. `pending` means the run was accepted but is not running: it has not started yet because an earlier run on the same session is still in flight, or its VM is suspended and it continues when the VM starts. It is not terminal, and a client should keep polling. `running` means the command is in progress. `completed` means the command finished; `exit_code` reports its result. `failed` means the service could not start or finish the command, with a client-safe explanation in `fail_reason`. `cancelled` means the run was cancelled before it finished. A cancel request does that, and so do other requests and events, such as a terminal attaching to its session, a delete of its session or VM, or a restart of its VM.
+         * @description Lifecycle state for a run. `pending` means the run was accepted but is not running: it has not started yet because an earlier run on the same session is still in flight, another request is still starting its VM, or its VM is suspended and it continues when the VM starts. It is not terminal, and a client should keep polling. `running` means the command is in progress. `completed` means the command finished; `exit_code` reports its result. `failed` means the service could not start or finish the command, with a client-safe explanation in `fail_reason`. `cancelled` means the run was cancelled before it finished. A cancel request does that, and so do other requests and events, such as a terminal attaching to its session, a delete of its session or VM, or a restart of its VM.
          * @enum {string}
          */
         RunState: "pending" | "running" | "completed" | "failed" | "cancelled";
@@ -1410,7 +1410,7 @@ export interface components {
              * @description Alias for `time_to_background`. `true` is exactly `time_to_background: 0` (return a pollable run immediately); `false` leaves the default sync window. Send only one of the two - supplying both is rejected, because they can disagree. Prefer `time_to_background`, which can also bound the wait instead of only switching it off.
              */
             background?: boolean | null;
-            /** @description Maximum time in seconds this request may wait to start before failing with `unavailable`. Omit this field or pass `0` to fail immediately when the run cannot start. This is independent of `timeout` and `time_to_background`. */
+            /** @description Maximum time in seconds this request may wait for capacity to start the run. A busy host ends the wait after a few seconds. The request then fails with `capacity_unavailable`, unless the VM can be moved to a host with capacity. `0` does not wait for capacity. If you omit this field, the wait is limited by `time_to_background`. If another request is already starting the VM, the run waits up to about 30 seconds for that start, whatever this value is. If the VM is still starting after that, a run that omits this field, or sets it longer than `time_to_background`, is queued and runs once the VM has started. The request returns `202 pending` if `time_to_background` ends first. Any other value, `0` included, fails with `resource_busy`. A queued run fails if there is still no capacity after about 10 minutes. This is independent of `timeout`. */
             queueing_timeout?: number | null;
             /**
              * @description Output marker used to determine when interactive execution is complete.
@@ -1454,7 +1454,7 @@ export interface components {
             session_id?: string | null;
             /** @description Unique run identifier. */
             run_id: string;
-            /** @description Lifecycle state - "pending" for a run still queued behind another run of its session, an attached terminal, or capacity; "running" for one executing. */
+            /** @description Lifecycle state - "pending" for a run still queued behind another run of its session, an attached terminal, another request starting the VM, or capacity; "running" for one executing. */
             state?: string;
         };
         Run: {
@@ -5146,7 +5146,7 @@ export interface operations {
                     "application/json": components["schemas"]["RunResponse"];
                 };
             };
-            /** @description Accepted - the run has not finished. The body carries `run_id` and `state`, not output: `"pending"` while the run waits behind another run of its session, an attached terminal, or capacity, and `"running"` once it executes; poll `GET /v1/vms/{id}/runs/{run_id}` for the result. Returned for `time_to_background: 0` and whenever the command outstays `time_to_background`. A 2xx here means the request was accepted, not that the work is done. */
+            /** @description Accepted - the run has not finished. The body carries `run_id` and `state`, not output: `"pending"` while the run waits behind another run of its session, an attached terminal, another request starting the VM, or capacity, and `"running"` once it executes; poll `GET /v1/vms/{id}/runs/{run_id}` for the result. Returned for `time_to_background: 0` and whenever the command outstays `time_to_background`. A 2xx here means the request was accepted, not that the work is done. */
             202: {
                 headers: {
                     [name: string]: unknown;
