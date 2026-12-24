@@ -750,14 +750,15 @@ type RunSummary struct {
 	Command string `json:"command,omitempty"`
 	// Lifecycle state for a run. `pending` means the run was accepted but is not
 	// running: it has not started yet because an earlier run on the same session is
-	// still in flight, or its VM is suspended and it continues when the VM starts.
-	// It is not terminal, and a client should keep polling. `running` means the
-	// command is in progress. `completed` means the command finished; `exit_code`
-	// reports its result. `failed` means the service could not start or finish the
-	// command, with a client-safe explanation in `fail_reason`. `cancelled` means
-	// the run was cancelled before it finished. A cancel request does that, and so
-	// do other requests and events, such as a terminal attaching to its session, a
-	// delete of its session or VM, or a restart of its VM.
+	// still in flight, another request is still starting its VM, or its VM is
+	// suspended and it continues when the VM starts. It is not terminal, and a
+	// client should keep polling. `running` means the command is in progress.
+	// `completed` means the command finished; `exit_code` reports its result.
+	// `failed` means the service could not start or finish the command, with a
+	// client-safe explanation in `fail_reason`. `cancelled` means the run was
+	// cancelled before it finished. A cancel request does that, and so do other
+	// requests and events, such as a terminal attaching to its session, a delete of
+	// its session or VM, or a restart of its VM.
 	State string `json:"state"`
 	// RFC 3339 timestamp when execution or the session started.
 	StartedAt string `json:"started_at"`
@@ -789,14 +790,15 @@ type runWire struct {
 	Command string `json:"command,omitempty"`
 	// Lifecycle state for a run. `pending` means the run was accepted but is not
 	// running: it has not started yet because an earlier run on the same session is
-	// still in flight, or its VM is suspended and it continues when the VM starts.
-	// It is not terminal, and a client should keep polling. `running` means the
-	// command is in progress. `completed` means the command finished; `exit_code`
-	// reports its result. `failed` means the service could not start or finish the
-	// command, with a client-safe explanation in `fail_reason`. `cancelled` means
-	// the run was cancelled before it finished. A cancel request does that, and so
-	// do other requests and events, such as a terminal attaching to its session, a
-	// delete of its session or VM, or a restart of its VM.
+	// still in flight, another request is still starting its VM, or its VM is
+	// suspended and it continues when the VM starts. It is not terminal, and a
+	// client should keep polling. `running` means the command is in progress.
+	// `completed` means the command finished; `exit_code` reports its result.
+	// `failed` means the service could not start or finish the command, with a
+	// client-safe explanation in `fail_reason`. `cancelled` means the run was
+	// cancelled before it finished. A cancel request does that, and so do other
+	// requests and events, such as a terminal attaching to its session, a delete of
+	// its session or VM, or a restart of its VM.
 	State string `json:"state"`
 	// RFC 3339 timestamp when execution or the session started.
 	StartedAt string `json:"started_at"`
