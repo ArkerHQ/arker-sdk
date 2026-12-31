@@ -71,7 +71,8 @@ function toFileEntries(stdout: string): FileEntry[] {
   return entries;
 }
 
-class ArkerComputeSandbox implements SandboxInterface {
+export class ArkerComputeSandbox implements SandboxInterface {
+  readonly instanceId: string;
   readonly sandboxId: string;
   readonly provider = "arker";
   readonly filesystem: SandboxFileSystem;
@@ -80,6 +81,7 @@ class ArkerComputeSandbox implements SandboxInterface {
     private readonly vm: VM,
     private readonly destroyVm: (sandboxId: string) => Promise<void>,
   ) {
+    this.instanceId = vm.id;
     this.sandboxId = vm.id;
     this.filesystem = {
       readFile: async (path) => decode(await this.vm.sync(path)),
@@ -176,6 +178,11 @@ class ArkerComputeSandbox implements SandboxInterface {
       "getUrl is not supported: the Arker VM API does not expose tunnel URLs",
       422,
     );
+  }
+
+  // Newer computesdk versions require this method. No shim exposes it.
+  async startProcess(): Promise<never> {
+    throw new ArkerError("unsupported_operation", "startProcess is not supported by the Arker compatibility layer", 422);
   }
 
   async destroy(): Promise<void> {

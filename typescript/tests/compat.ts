@@ -1,11 +1,19 @@
 import assert from "node:assert/strict";
 
-import type { CommandResult, FileEntry, RunCommandOptions, SandboxInfo, SandboxInterface } from "computesdk";
+import { compute as compute4124, type SandboxInterface as SandboxInterface4124 } from "computesdk-4.1.24";
+import {
+  compute,
+  type CommandResult,
+  type FileEntry,
+  type RunCommandOptions,
+  type SandboxInfo,
+  type SandboxInterface,
+} from "computesdk";
 
 import { Daytona } from "../src/daytona.js";
 import { Sandbox as E2BSandbox } from "../src/e2b.js";
 import { ModalClient } from "../src/modal.js";
-import { createArkerComputeProvider } from "../src/compat/arker-provider.js";
+import { ArkerComputeSandbox, createArkerComputeProvider } from "../src/compat/arker-provider.js";
 import { setCompatComputeFactoryForTests } from "../src/compat/runtime.js";
 
 type CapturedComputeConfig = {
@@ -274,6 +282,34 @@ class FakeFetch {
   };
 }
 
+// Fails to compile when the sandbox lacks a member that computesdk 4.1.24 requires.
+const asSandbox4124 = (sandbox: ArkerComputeSandbox): SandboxInterface4124 => sandbox;
+
+async function testProviderRunsInEachComputesdk(): Promise<void> {
+  const vmUrl = "https://arker.invalid/api/v1/vms/vm_1";
+  for (const factory of [compute, compute4124 as unknown as typeof compute]) {
+    const fetch = new FakeFetch();
+    fetch.addJson((method, url) => method === "POST" && url === "https://arker.invalid/api/v1/fork", 200, { vm_id: "vm_1" });
+    fetch.addJson((method, url) => method === "POST" && url === `${vmUrl}/runs`, 200, {
+      stdout: "hi", stdout_encoding: "utf-8", stderr: "", stderr_encoding: "utf-8", exit_code: 0,
+    });
+    fetch.addJson((method, url) => method === "DELETE" && url === vmUrl, 200, {});
+    const provider = createArkerComputeProvider({
+      apiKey: "ark_live_test", baseUrl: "https://arker.invalid/api", retry: false, fetch: fetch.fetch,
+    });
+
+    const sdk = factory({ providers: [provider as any] });
+    const created = await sdk.sandbox.create({});
+    assert.ok(created instanceof ArkerComputeSandbox);
+    const sandbox = asSandbox4124(created);
+    assert.equal(sandbox.instanceId, "vm_1");
+    assert.equal((await sandbox.runCommand("printf hi")).stdout, "hi");
+    await assert.rejects(() => sandbox.startProcess("sleep 1"), { code: "unsupported_operation" });
+    await sdk.sandbox.destroy(sandbox.instanceId);
+    assert.equal(fetch.calls.length, 3);
+  }
+}
+
 async function testInternalArkerProvider(): Promise<void> {
   const fetch = new FakeFetch();
   fetch.addJson(
@@ -408,6 +444,7 @@ await testDaytonaGetNotFound();
 await testE2BSurface();
 await testModalSurface();
 await testInternalArkerProvider();
+await testProviderRunsInEachComputesdk();
 await testInternalArkerProviderDefaultsToUbuntuSmall();
 await testInternalArkerProviderDefaultsToAwsUsEast1();
 
