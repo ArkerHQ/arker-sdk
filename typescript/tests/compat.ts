@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 
 import type { CommandResult, FileEntry, RunCommandOptions, SandboxInfo, SandboxInterface } from "computesdk";
 
+import { spawnSync } from "node:child_process";
+
 import { Daytona } from "../src/daytona.js";
 import { Sandbox as E2BSandbox } from "../src/e2b.js";
 import { ModalClient } from "../src/modal.js";
@@ -139,6 +141,32 @@ async function testDaytonaSurface(): Promise<void> {
     );
   } finally {
     fake.cleanup();
+  }
+}
+
+async function testModalEnvReachesTheShell(): Promise<void> {
+  // One script per exec, then one shell that runs them all, as a VM session does.
+  const commands: string[] = [];
+  const fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const body = String(input).endsWith("/runs") ? JSON.parse(init!.body as string) : undefined;
+    if (body) commands.push(body.command);
+    return Response.json(body
+      ? { stdout: "", stdout_encoding: "utf-8", stderr: "", stderr_encoding: "utf-8", exit_code: 0 }
+      : { vm_id: "vm_1" });
+  };
+  const value = `a  b "c" 'd' $HOME \\ \`id\` *\nnext`;
+  const client = new ModalClient({ arker: { apiKey: "ark_live_test", baseUrl: "https://arker.invalid/api", retry: false, fetch } });
+  const sandbox = await client.sandboxes.create();
+  const print = `printf '%s|' "$FOO"; printf '%s|' "$FOO" # done`;
+  await sandbox.exec(["sh", "-c", print], { env: { FOO: value } });
+  await sandbox.exec(["sh", "-c", print], { env: { FOO: value }, workdir: "/" });
+  await sandbox.exec(["printenv", "FOO"], { env: { FOO: "plain" } });
+  await sandbox.exec(["sh", "-c", `printf '%s' "after:$FOO"`]);
+
+  for (const shell of ["sh", "bash"]) {
+    const result = spawnSync(shell, [], { input: `${commands.join("\n")}\n`, encoding: "utf8", env: { PATH: process.env.PATH, HOME: "/home/test" } });
+    assert.equal(result.stderr, "");
+    assert.equal(result.stdout, `${`${value}|`.repeat(4)}plain\nafter:`);
   }
 }
 
@@ -403,6 +431,7 @@ async function testInternalArkerProviderDefaultsToUbuntuSmall(): Promise<void> {
   }
 }
 
+await testModalEnvReachesTheShell();
 await testDaytonaSurface();
 await testDaytonaGetNotFound();
 await testE2BSurface();

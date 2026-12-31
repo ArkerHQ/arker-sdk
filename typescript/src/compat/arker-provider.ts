@@ -123,10 +123,12 @@ class ArkerComputeSandbox implements SandboxInterface {
     let fullCommand = command;
 
     if (options?.env && Object.keys(options.env).length > 0) {
-      const envPrefix = Object.entries(options.env)
-        .map(([key, value]) => `${key}=${shellQuote(String(value))}`)
+      const assignments = Object.entries(options.env)
+        .map(([key, value]) => shellQuote(`${key}=${value}`))
         .join(" ");
-      fullCommand = `${envPrefix} ${fullCommand}`;
+      // Exported first, so the command can expand the variables. The subshell
+      // keeps them out of later commands, which run in the same session.
+      fullCommand = `(export ${assignments} || exit\n${fullCommand}\n)`;
     }
     if (options?.cwd) fullCommand = `cd ${shellQuote(options.cwd)} && ${fullCommand}`;
     if (options?.background) fullCommand = `nohup sh -lc ${shellQuote(fullCommand)} > /dev/null 2>&1 &`;
