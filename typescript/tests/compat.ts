@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 
 import { compute as compute4124, type SandboxInterface as SandboxInterface4124 } from "computesdk-4.1.24";
 import {
@@ -113,43 +111,6 @@ function assertArkerFirst(config: CapturedComputeConfig, fallbackName: string): 
   assert.equal(config.fallbackOnError, true);
   assert.equal(config.providers[0]!.name, "arker");
   assert.equal(config.providers[1]!.name, fallbackName);
-}
-
-// Fails to compile when the sandbox lacks a member that computesdk 4.1.24 requires.
-const asSandbox4124 = (sandbox: ArkerComputeSandbox): SandboxInterface4124 => sandbox;
-
-async function testProviderRunsInEachComputesdk(): Promise<void> {
-  const requests: string[] = [];
-  const server = createServer((request, response) => {
-    requests.push(`${request.method} ${request.url}`);
-    request.resume();
-    response.setHeader("content-type", "application/json");
-    response.end(JSON.stringify(
-      request.url!.endsWith("/fork") ? { vm_id: "vm_1" }
-        : request.url!.endsWith("/runs")
-          ? { stdout: "hi", stdout_encoding: "utf-8", stderr: "", stderr_encoding: "utf-8", exit_code: 0 }
-          : {},
-    ));
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`;
-  try {
-    for (const factory of [compute, compute4124 as unknown as typeof compute]) {
-      requests.length = 0;
-      const sdk = factory({ providers: [createArkerComputeProvider({ apiKey: "ark_live_test", baseUrl }) as any] });
-      const created = await sdk.sandbox.create({});
-      assert.ok(created instanceof ArkerComputeSandbox);
-      const sandbox = asSandbox4124(created);
-      assert.equal(sandbox.instanceId, "vm_1");
-      assert.equal((await sandbox.runCommand("printf hi")).stdout, "hi");
-      await assert.rejects(() => sandbox.startProcess("sleep 1"), { code: "unsupported_operation" });
-      await sdk.sandbox.destroy(sandbox.instanceId);
-      assert.deepEqual(requests, ["POST /api/v1/fork", "POST /api/v1/vms/vm_1/runs", "DELETE /api/v1/vms/vm_1"]);
-    }
-  } finally {
-    server.closeAllConnections();
-    server.close();
-  }
 }
 
 async function testDaytonaSurface(): Promise<void> {
@@ -319,6 +280,34 @@ class FakeFetch {
     assert.notEqual(index, -1, `no scripted response for ${method} ${url}`);
     return this.script.splice(index, 1)[0]!.response;
   };
+}
+
+// Fails to compile when the sandbox lacks a member that computesdk 4.1.24 requires.
+const asSandbox4124 = (sandbox: ArkerComputeSandbox): SandboxInterface4124 => sandbox;
+
+async function testProviderRunsInEachComputesdk(): Promise<void> {
+  const vmUrl = "https://arker.invalid/api/v1/vms/vm_1";
+  for (const factory of [compute, compute4124 as unknown as typeof compute]) {
+    const fetch = new FakeFetch();
+    fetch.addJson((method, url) => method === "POST" && url === "https://arker.invalid/api/v1/fork", 200, { vm_id: "vm_1" });
+    fetch.addJson((method, url) => method === "POST" && url === `${vmUrl}/runs`, 200, {
+      stdout: "hi", stdout_encoding: "utf-8", stderr: "", stderr_encoding: "utf-8", exit_code: 0,
+    });
+    fetch.addJson((method, url) => method === "DELETE" && url === vmUrl, 200, {});
+    const provider = createArkerComputeProvider({
+      apiKey: "ark_live_test", baseUrl: "https://arker.invalid/api", retry: false, fetch: fetch.fetch,
+    });
+
+    const sdk = factory({ providers: [provider as any] });
+    const created = await sdk.sandbox.create({});
+    assert.ok(created instanceof ArkerComputeSandbox);
+    const sandbox = asSandbox4124(created);
+    assert.equal(sandbox.instanceId, "vm_1");
+    assert.equal((await sandbox.runCommand("printf hi")).stdout, "hi");
+    await assert.rejects(() => sandbox.startProcess("sleep 1"), { code: "unsupported_operation" });
+    await sdk.sandbox.destroy(sandbox.instanceId);
+    assert.equal(fetch.calls.length, 3);
+  }
 }
 
 async function testInternalArkerProvider(): Promise<void> {
